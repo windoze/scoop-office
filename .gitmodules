@@ -1,0 +1,3 @@
+[submodule "vendor/scoop-text"]
+	path = vendor/scoop-text
+	url = https://github.com/scoop-lang/scoop-text.git

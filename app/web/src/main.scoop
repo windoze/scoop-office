@@ -1,0 +1,262 @@
+package scoop.examples.wordlite
+
+import scoop.document.layout.emptyDocumentLayout
+import scoop.office.docx.*
+import scoop.text.*
+import scoop.text.layout.*
+import scoop.text.layout.skia.*
+import scoop.window.TextMovement
+
+// Browser proofing uses the shared rules and in-memory vocabulary.
+internal fun loadDictionary(vocabulary: Vocabulary) {}
+
+private fun movement(key: String): TextMovement = when (key) {
+    case "Left" -> TextMovement.Left
+    case "Right" -> TextMovement.Right
+    case "WordLeft" -> TextMovement.WordLeft
+    case "WordRight" -> TextMovement.WordRight
+    case "Up" -> TextMovement.Up
+    case "Down" -> TextMovement.Down
+    case "Home" -> TextMovement.LineStart
+    case "End" -> TextMovement.LineEnd
+    case "DocumentStart" -> TextMovement.DocumentStart
+    case "DocumentEnd" -> TextMovement.DocumentEnd
+    case "PageUp" -> TextMovement.PageUp
+    case "PageDown" -> TextMovement.PageDown
+    else -> throw IllegalArgumentException()
+}
+
+private fun sendBox(kind: Int, page: Long, r: LayoutRect) {
+    @Unsafe {
+        rect(kind, page.toInt(), r.x, r.y, r.width, r.height)
+    }
+}
+
+/** Only the worker owns fonts, history and the layout cache. Raster requests
+ * carry a generation so scrolling cannot paint a page from a previous edit. */
+internal class WebEditor {
+    private val studio: Studio = Studio(Some(fontPack([FontEntry("sans-serif", incoming(2))])))
+    private val pages: WebPages = WebPages(studio)
+    private val panels = Panels()
+    private var actions: Actions = Actions(Editor(sample()), Some(studio.layout))
+    private val editor: Editor get() = actions.editor
+    private var generation = 1
+
+    fun close() {
+        studio.close()
+    }
+
+    private fun open(doc: Story) {
+        // Validate before replacing the current editor and its undo history.
+        if (doc.paper.width > 3000.0 || doc.paper.height > 3000.0)
+            throw IllegalArgumentException(Some("此页面超出浏览器栅格尺寸限制"))
+        actions = Actions(Editor(doc), Some(studio.layout))
+        pages.reset(true)
+        generation += 1
+    }
+
+    private fun geometry(book: Book) {
+        val pos = editor.selection.cursor
+        when (book.locate(pos)) {
+            case Some(val piece) -> {
+                val cursor = piece.caret(pos)
+                if (cursor != None) sendBox(1, piece.page, cursor!!)
+            }
+
+            case None -> Unit
+        }
+        if (editor.range.start != editor.range.end) {
+            for (item in book.pieces) {
+                if (item.repeated) continue
+                for (b in item.boxes(editor.range))
+                    sendBox(0, item.page, item.rect(b.rect))
+            }
+        }
+    }
+
+    private fun describe() {
+        val paper = editor.doc.paper
+        val style = editor.current
+        val a = editor.selection.anchor
+        val b = editor.selection.cursor
+        if (editor.range.start != editor.range.end) reply(1, editor.doc.text(editor.range))
+        @Unsafe {
+            selectionInfo(
+                a.offset.toInt(), if (a.affinity == Affinity.Upstream) 1 else 0,
+                b.offset.toInt(), if (b.affinity == Affinity.Upstream) 1 else 0
+            )
+        }
+        @Unsafe {
+            state(
+                generation, editor.doc.input.text.charLength.toInt(),
+                paper.width, paper.height, style.font.size,
+                if (style.font.weight >= 600) 1 else 0,
+                if (style.font.slant == Slant.Italic) 1 else 0,
+                style.paintId.toInt(), (if (editor.tracking) 1 else 0) +
+                    (if (editor.canUndo) 2 else 0) +
+                    (if (editor.canRedo) 4 else 0)
+            )
+        }
+        if (actions.message != "") reply(0, actions.message)
+    }
+
+    private fun execute(command: Int) {
+        val page = argument(0).toLong()
+        val text = String.fromUtf8(incoming(1))
+        val e = editor
+        actions.message = ""
+        val before = e.documentVersion
+        when (command) {
+            case 0 -> Unit
+            case 1 ->
+                open(
+                    importDocument(
+                        officeText(incoming(0), if (text == "") "docx" else text),
+                        Some(studio.layout)
+                    )
+                )
+
+            case 2 -> {
+                output(exportText(e.doc, if (text == "") "docx" else text))
+                return
+            }
+
+            case 3 -> {
+                if (argument(1).toInt() != generation) return
+                val chosen = if (argument(2) == 1.0)
+                    pages.visible(e.doc, page, generation)
+                else
+                    pages.lookup(page)
+                val sheet = chosen ?: return
+                if (sheet.contains(page))
+                    output(studio.png(sheet, page), sheet.bodyPage(page) ?: page)
+                return
+            }
+
+            case 4 -> {
+                // The browser can retain a bitmap longer than the preview cache.
+                val book = pages.lookup(page) ?:
+                    pages.visible(e.doc, page, generation) ?:
+                    throw IllegalStateException(Some("本页正在排版"))
+                val p = book.hit(page, LayoutPoint(argument(1), argument(2)))
+                if (p != None) e.move(p!!, argument(3) != 0.0)
+            }
+
+            case 5 -> {
+                val book = pages.lookup(page) ?:
+                    Book(e.doc, [], emptyDocumentLayout(), [], waiting = true)
+                actions.move(book, movement(text), argument(1) != 0.0)
+            }
+
+            case 6 -> e.type(text)
+            case 7 -> e.erase(argument(1) != 0.0, argument(2) != 0.0)
+            case 8 -> actions.run(text, page, String.fromUtf8(incoming(0)))
+
+            case 9 -> {
+                actions.query = text
+                if (argument(1) == 2.0) {
+                    val n = e.replaceAll(text, String.fromUtf8(incoming(0)))
+                    actions.message = "已替换 " + n.toString() + " 处"
+                } else
+                    actions.run(if (argument(1) == 0.0) "下一处" else "上一处", page)
+            }
+
+            case 10 -> {
+                val size = argument(1)
+                if (size >= 6.0 && size <= 96.0) e.format { s -> s.{font: s.font.{size: size}} }
+            }
+
+            case 11 -> insertPicture(e, incoming(0))
+
+            case 12 -> {
+                val pad = FormulaPad(e.doc.input, e.range, text)
+                actions.message = pad.commit(e, Some(studio.layout))
+            }
+
+            case 13 -> open(sample())
+            case 14 -> open(story(plainParagraph(SourceStamp(1L, 1L), "", body)))
+            case 15 -> open(readStory(String.fromUtf8(incoming(0)), Some(studio.layout)))
+
+            case 16 -> {
+                reply(3, saveStory(e.doc))
+                return
+            }
+
+            case 17 -> {
+                val item = formulaAt(e.doc, e.range) ?:
+                    throw IllegalArgumentException(Some("请先选中公式"))
+                reply(3, item.alternateText)
+                return
+            }
+
+            case 18 -> {
+                val item = formulaAt(e.doc, e.range) ?:
+                    throw IllegalArgumentException(Some("请先选中公式"))
+                actions.message = FormulaPad(e.doc.input, item.range, text)
+                    .commit(e, Some(studio.layout))
+            }
+
+            case 19 -> {
+                if (generation == argument(1).toInt()) pages.paginate(e.doc, generation)
+                return
+            }
+
+            case 20 -> {
+                if (generation == argument(1).toInt()) {
+                    val book = pages.lookup(page) ?: return
+                    geometry(book)
+                }
+                return
+            }
+
+            case 21 ->
+                e
+                    .select(
+                        Position(
+                            page,
+                            if (argument(1) != 0.0) Affinity.Upstream else Affinity.Downstream
+                        ),
+                        Position(
+                            argument(2).toLong(),
+                            if (argument(3) != 0.0) Affinity.Upstream else Affinity.Downstream
+                        )
+                    )
+
+            case 22 -> {
+                pages.anchor(page, argument(1), argument(2), argument(3))
+                return
+            }
+
+            case 23 -> {
+                pages.restore(page, argument(1), argument(2), argument(3))
+                return
+            }
+
+            case 24 -> {
+                reply(3, panels.open(text, incoming(0)))
+                return
+            }
+
+            case 25 -> {
+                output(panels.save(text, String.fromUtf8(incoming(0))))
+                return
+            }
+
+            else -> throw IllegalArgumentException()
+        }
+        if (e === editor && before != e.documentVersion) {
+            pages.reset(false)
+            generation += 1
+        }
+        describe()
+    }
+
+    fun dispatch(command: Int): Int {
+        try {
+            execute(command)
+        } catch (ex: Exception) {
+            reply(2, ex.message ?: "无法处理文档或执行此操作")
+        }
+        return 1
+    }
+}

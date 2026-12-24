@@ -1,0 +1,14 @@
+/build/
+/dist/
+/node_modules/
+/target/
+/artifacts/
+**/Cone.lock
+.DS_Store
+__pycache__/
+*.p12
+*.p8
+*.keychain-db
+.env*
+*.log
+.playwright-cli/

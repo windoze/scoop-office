@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Scoop Office</title>
+  <link rel="icon" href="./mark.svg">
+  <link rel="stylesheet" href="./editor.css">
+  <link rel="stylesheet" href="./workspace.css">
+  <link rel="stylesheet" href="./slides.css">
+  <link rel="stylesheet" href="./office.css">
+  <script type="module" src="./editor.mjs"></script>
+</head>
+<body data-family="text">
+  <section id="home" aria-label="Scoop Office 起始页" tabindex="-1">
+    <div class="mast">
+      <div class="home-width">
+        <img src="./mark.svg" width="37" height="37" alt=""><strong>Scoop Office</strong>
+        <div class="space"></div>
+        <button id="help" data-icon="keyboard" title="快捷键">快捷键</button>
+        <span class="sep"></span>
+        <a href="./licenses/index.html" target="_blank" rel="noopener" data-icon="info" title="关于与许可">关于</a>
+      </div>
+    </div>
+    <div class="home-width launch">
+      <div class="section-heading">
+        <h1>开始创作</h1>
+        <button id="choose" class="primary" data-icon="folder">打开文件</button>
+      </div>
+      <div id="create"></div>
+      <div class="section-heading">
+        <h2>当前工作区</h2>
+        <div id="filters" role="group" aria-label="文档类型">
+          <button data-filter="all" aria-pressed="true">全部</button>
+          <button data-filter="text" aria-pressed="false">文字</button>
+          <button data-filter="sheet" aria-pressed="false">表格</button>
+          <button data-filter="slide" aria-pressed="false">演示</button>
+        </div>
+      </div>
+      <div id="sessions"></div>
+      <button id="drop" data-icon="upload">
+        <span>拖入文件，或<b>从本机选择</b></span>
+        <small>支持 Office、OpenDocument 和 WPS 兼容格式</small>
+      </button>
+      <div class="privacy" data-icon="lock">文件仅在本机处理，关闭窗口前请保存</div>
+      <div id="waiting" role="status" hidden>正在准备编辑器…</div>
+    </div>
+    <dialog id="keys">
+      <form method="dialog">
+        <h2>键盘快捷键</h2>
+        <p>打开文件 <kbd><span class="modifier"></span> + O</kbd></p>
+        <p>保存副本 <kbd><span class="modifier"></span> + S</kbd></p>
+        <p>撤销 <kbd><span class="modifier"></span> + Z</kbd></p>
+        <p>重做 <kbd><span class="modifier"></span> + Shift + Z</kbd></p>
+        <p>查找文字 <kbd><span class="modifier"></span> + F</kbd></p>
+        <p>返回起始页 <kbd><span class="modifier"></span> + Shift + H</kbd></p>
+        <div><button class="primary">关闭</button></div>
+      </form>
+    </dialog>
+  </section>
+  <div id="toast" role="status" hidden></div>
+  <header inert>
+    <div class="top">
+      <button id="go-home" title="返回起始页" aria-label="返回起始页">
+        <img src="./mark.svg" width="31" height="31" alt="">
+        <strong>Scoop Office</strong>
+      </button>
+      <div id="switches" role="group" aria-label="工作区">
+        <button data-app="text" data-icon="doc" aria-pressed="true">文字</button>
+        <button data-app="sheet" data-icon="表格" aria-pressed="false">表格</button>
+        <button data-app="slide" data-icon="slide" aria-pressed="false">演示</button>
+      </div>
+      <span class="sep"></span>
+      <input id="name" value="河岸街区观察笔记" autocomplete="off" spellcheck="false" aria-label="文件名">
+      <span id="status" role="status">载入排版引擎…</span>
+      <div class="space"></div>
+      <button id="open" data-icon="folder">打开</button>
+      <button id="mode" data-icon="eye" aria-pressed="false">只读</button>
+      <select id="formats" aria-label="下载格式"><option value="docx">DOCX</option></select>
+      <button id="download" class="primary" data-icon="download">下载</button>
+    </div>
+    <nav aria-label="文档工具">
+      <button id="files" aria-expanded="false" data-icon="menu">文件</button>
+      <div id="tabs"></div>
+      <div id="panel-actions" class="edit">
+        <button id="panel-undo" data-icon="撤销" title="撤销"></button>
+        <button id="panel-redo" data-icon="重做" title="重做"></button>
+      </div>
+      <div id="panel-tools" role="toolbar" aria-label="内容工具栏"></div>
+      <div class="space"></div>
+      <button id="search" data-icon="search" title="查找与替换 (Ctrl + F)">查找</button>
+    </nav>
+    <div id="ribbon" role="toolbar" aria-label="编辑工具"></div>
+    <div id="fileMenu" hidden>
+      <button id="file-new" data-file="new" data-icon="plus">新建空白文档</button>
+      <button data-file="example" data-icon="doc">打开示例文档</button>
+      <button data-file="open" data-icon="folder">打开本地文件</button>
+      <hr>
+      <button id="file-export" data-file="export" data-icon="download">下载 DOCX</button>
+      <button data-file="save" data-icon="save">下载 Word Lite 源文件</button>
+      <button data-file="png" data-icon="image">下载本页 PNG</button>
+      <hr>
+      <a href="./licenses/index.html" data-icon="info" target="_blank" rel="noopener">关于与开源许可</a>
+    </div>
+  </header>
+  <main>
+    <section id="surface" aria-label="表格或演示编辑区"></section>
+    <aside aria-label="页面缩略图">
+      <div><b>页面</b><span id="total"></span><div class="space"></div><button id="fold" data-icon="close" aria-label="收起缩略图"></button></div>
+      <section id="thumbs"></section>
+    </aside>
+    <div id="viewport" tabindex="0" aria-label="文档视图">
+      <div id="paper"></div>
+      <div id="loading" role="status"><div class="spin"></div>正在准备文档和中文字体…</div>
+    </div>
+    <form id="find" hidden>
+      <label>查找<input id="query" type="search" required autocomplete="off" aria-label="查找文字"></label>
+      <label class="edit">替换<input id="replacement" autocomplete="off" aria-label="替换文字"></label>
+      <div>
+        <span id="found" aria-live="polite"></span><div class="space"></div>
+        <button type="button" id="prev" data-icon="up" title="上一处"></button>
+        <button id="next" data-icon="down" title="下一处"></button>
+        <button type="button" class="edit" id="replace">全部替换</button>
+        <button type="button" id="dismiss" data-icon="close" title="关闭查找"></button>
+      </div>
+    </form>
+  </main>
+  <footer>
+    <button id="side" data-icon="side" title="页面缩略图"></button>
+    <span class="sep"></span>
+    <label>第 <input id="page" inputmode="numeric" aria-label="转到页码" value="1"> / <span id="count">–</span> 页</label>
+    <span class="sep"></span><span id="chars"></span>
+    <div class="space"></div>
+    <span id="private" data-icon="lock">文件仅在本机处理</span>
+    <span class="sep"></span>
+    <button id="smaller" data-icon="minus" title="缩小"></button>
+    <input id="zoom" type="range" min="40" max="200" value="100" step="5" aria-label="缩放比例">
+    <button id="larger" data-icon="plus" title="放大"></button>
+    <button id="scale" title="还原为 100%">100%</button>
+    <button id="fit" data-icon="fit" title="适合宽度"></button>
+  </footer>
+  <input hidden type="file" id="source" accept=".docx,.doc,.odt,.wps,.xlsx,.xls,.ods,.et,.pptx,.ppt,.odp,.dps,.wordlite,.json">
+  <input hidden type="file" id="picture" accept="image/jpeg,image/png">
+  <textarea id="ime" aria-label="文档编辑区" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
+  <dialog id="prompt">
+    <form method="dialog">
+      <h2 id="promptTitle"></h2>
+      <input id="payload" autofocus maxlength="2048" autocomplete="off" required>
+      <small id="hint"></small>
+      <div><button value="cancel" formnovalidate>取消</button><button value="ok" class="primary">确定</button></div>
+    </form>
+  </dialog>
+</body>
+</html>

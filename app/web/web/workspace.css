@@ -1,0 +1,52 @@
+#switches, #panel-actions, #panel-tools, .formula-row, .book-tabs { display:flex; align-items:center }
+#switches { flex:none; padding:3px; border-radius:10px; background:#eef2f4; gap:3px; margin-inline:7px 5px }
+#switches button { height:29px; color:#59707a; font-weight:500; font-size:13px }
+#switches [aria-pressed=true] { color:var(--accent); background:white; box-shadow:0 1px 5px #233f501c; font-weight:650 }
+#formats { height:35px; font-size:12px; font-weight:600; margin-right:-3px; cursor:pointer }
+#name { width:clamp(120px,18vw,320px) }
+#fileMenu { top:90px; max-height:calc(100dvh - 105px); overflow:auto }
+#surface { flex:1; min-width:0; min-height:0; display:flex; flex-direction:column; overflow:hidden; background:white }
+#panel-actions { gap:2px; flex:none }
+#panel-tools { gap:6px; flex:none; font-size:13px }
+#panel-tools button,#panel-actions button { height:30px }
+body[data-family=text] :is(#surface,#panel-tools,#panel-actions),
+body:not([data-family=text]) :is(#viewport, main>aside, footer, #tabs, #search, #ribbon, [data-file=save], [data-file=png]) { display:none }
+body:not([data-family=text]) nav { background:#f9fbfc; border-top:1px solid #ebeff1; padding-block:6px }
+body[data-family=sheet] { --accent:#06734f; --wash:#def3ea }
+body[data-family=slide] { --accent:#b2492e; --wash:#fff0ea }
+body[data-family=slide] button.primary:hover:not(:disabled) { background:#933919 }
+#panel-actions button { padding-inline:6px }
+#panel-tools .swatch { padding-inline:8px; display:flex; gap:6px; align-items:center; cursor:pointer }
+.swatch input[type=color] { width:23px; height:23px; padding:0; border:0; cursor:pointer; background:transparent }
+#sheet-info { color:var(--quiet); margin-left:6px; font-size:12px; white-space:nowrap }
+.formula-row { height:40px; flex:none; gap:8px; padding-inline:14px; border-bottom:1px solid var(--rule) }
+.formula-row input { border-color:transparent; padding:4px; border-radius:4px; font-size:13px }
+.formula-row #address { width:100px; text-align:center; font-variant-numeric:tabular-nums; color:#2a514c; font-weight:600 }
+.formula-row i { font:italic bold 17px Georgia,serif; color:#748b93 }
+.formula-row #cell-input { flex:1 }
+.grid-view { position:relative; flex:1; overflow:auto; overscroll-behavior:contain; outline:none!important; user-select:none; font-variant-numeric:tabular-nums }
+.grid-space { position:relative; min-width:100%; min-height:100%; overflow:hidden }
+.grid-title,.grid-cell,.sheet-art { position:absolute; overflow:hidden; display:block; white-space:nowrap; text-overflow:ellipsis; line-height:29px; padding:0 8px; border-right:1px solid #e0e7e9; border-bottom:1px solid #e0e7e9 }
+.grid-title { background:#f2f6f7; text-align:center; color:#526974; font-size:12px; z-index:3 }
+.grid-title.marked { background:#d9eee5; color:#076546; font-weight:600 }
+.grid-title.corner { z-index:4 }
+.grid-cell { font-size:13px; cursor:cell }
+.grid-cell.chosen { box-shadow:inset 0 0 0 100vh #0f92631c }
+.grid-cell.current { outline:2px solid var(--accent); outline-offset:-2px; z-index:1 }
+.grid-cell.current::after { content:""; position:absolute; right:0; bottom:0; width:6px; height:6px; background:var(--accent) }
+.sheet-art { z-index:2; padding:0; pointer-events:none; border:1px solid #c6ddd4; color:var(--quiet); background:#f0f6f4 }
+.sheet-art img { width:100%; height:100%; object-fit:contain }
+.book-tabs { flex:none; height:42px; background:#f4f7f8; border-top:1px solid var(--rule); overflow:auto; padding:0 20px; gap:3px }
+.book-tabs button { height:100%; border-radius:0; border-bottom:3px solid transparent; padding-inline:16px; color:#516771 }
+.book-tabs button[aria-pressed=true] { background:white; color:var(--accent); border-bottom-color:var(--accent); font-weight:bold }
+@media(max-width:1080px) { #status { display:none } }
+@media(max-width:810px) {
+  .top { flex-wrap:wrap }
+  #switches { order:1; width:100%; margin:2px 0; justify-content:space-evenly }
+  #switches button { flex:1; gap:6px }
+  #fileMenu { top:124px }
+  #name { width:0; min-width:42px }
+  #formats { padding:3px 4px }
+  #panel-tools { gap:3px }
+}
+@media(max-width:570px) { #switches button {font-size:13px} #sheet-info {display:none} }

@@ -1,0 +1,132 @@
+package scoop.examples.wordlite
+
+@Extern(name = "word_bind")
+private fun bind(
+    call: FunPtr<(Ptr<Unit>, Int) -> Int>,
+    context: Ptr<Unit>,
+    retire: FunPtr<(Ptr<Unit>) -> Int>,
+    owner: Ptr<Unit>
+)
+
+@Extern(name = "word_parameter")
+private fun parameter(index: Int): Double
+
+@Extern(name = "word_read")
+private fun read(text: Int, destination: Ptr<Byte>?, capacity: Int): Int
+
+internal fun argument(index: Int): Double {
+    @Unsafe {
+        return parameter(index)
+    }
+}
+
+internal fun incoming(field: Int): Array<Byte> {
+    val limit = if (field == 1) 4194304 else 67108864
+    @Unsafe {
+        val size = read(field, None, 0)
+        if (size < 0 || size > limit) throw IllegalArgumentException()
+        if (size == 0) return []
+        val bytes = MutableArray<Byte>(size.toLong()) { _ -> 0.toByte() }
+        bytes
+            .withDataPointer { p, n ->
+                @Unsafe {
+                    if (read(field, Some(p), n.toInt()) != size) throw IllegalStateException()
+                }
+            }
+        return bytes.toArray()
+    }
+}
+
+/** Keep the document owner alive until app.close() retires the worker. */
+fun main() {
+    val reader = WebEditor()
+    @Unsafe {
+        val calls = foreignCallback<(Ptr<Unit>, Int) -> Int>(
+            { command: Int -> reader.dispatch(command) }, 0, ForeignCallbackMode.Reusable
+        )
+        var mounted = false
+        try {
+            val stop = foreignCallback<(Ptr<Unit>) -> Int>(
+                {
+                    try {
+                        reader.close()
+                    } finally {
+                        @Unsafe {
+                            releaseForeignCallback(calls)
+                        }
+                    }
+                    1
+                }, 0, ForeignCallbackMode.OneShot
+            )
+            try {
+                bind(calls.function, calls.context, stop.function, stop.context)
+                mounted = true
+            } finally {
+                if (!mounted) releaseForeignCallback(stop)
+            }
+        } finally {
+            if (!mounted) releaseForeignCallback(calls)
+        }
+    }
+}
+
+@Extern(name = "word_bytes")
+private fun bytes(p: Ptr<Byte>, length: Int, bodyPage: Int)
+
+@Extern(name = "word_string")
+private fun send(field: Int, p: Ptr<UInt8>, length: Int)
+
+@Extern(name = "word_rect")
+internal fun rect(caret: Int, page: Int, x: Double, y: Double, width: Double, height: Double)
+
+@Extern(name = "word_state")
+internal fun state(
+    generation: Int,
+    chars: Int,
+    width: Double,
+    height: Double,
+    size: Double,
+    bold: Int,
+    italic: Int,
+    flags: Int,
+    tracking: Int
+)
+
+internal fun output(data: Array<Byte>, bodyPage: Long = -1L) {
+    @Unsafe {
+        data
+            .withDataPointer { p, n ->
+                @Unsafe {
+                    bytes(p, n.toInt(), bodyPage.toInt())
+                }
+            }
+    }
+}
+
+internal fun reply(field: Int, text: String) {
+    @Unsafe {
+        text
+            .withUtf8Bytes { p, n ->
+                @Unsafe {
+                    send(field, p, n.toInt())
+                }
+            }
+    }
+}
+
+@Extern(name = "word_pages")
+internal fun pageStatus(
+    version: Int,
+    count: Int,
+    estimate: Int,
+    start: Int,
+    end: Int,
+    complete: Int,
+    notify: Int
+)
+
+@Extern(name = "word_position")
+internal fun selectionInfo(anchor: Int, left: Int, cursor: Int, right: Int)
+
+@Extern(name = "word_anchor")
+internal fun anchorInfo(offset: Int, value: Double)

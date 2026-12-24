@@ -1,0 +1,53 @@
+import { chromium } from "playwright-core";
+import assert from "node:assert/strict";
+import { tmpdir } from "node:os";
+import { join, resolve, extname } from "node:path";
+import { createServer } from "node:http";
+import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
+import { gunzipSync } from "node:zlib";
+import { asset } from "../desktop/files.cjs";
+import workspace from "../app/web/tests/workspace.mjs";
+import paging from "../app/web/tests/browser.mjs";
+
+const root = resolve("build/web");
+const types = { ".mjs":"text/javascript", ".wasm":"application/wasm", ".css":"text/css",
+  ".svg":"image/svg+xml", ".html":"text/html", ".otf":"font/otf", ".json":"application/json" };
+const server = createServer(async (req, res) => {
+  try {
+    const file = asset(root, "scoop-office://app" + req.url);
+    const bytes = await readFile(file);
+    res.writeHead(200, { "Content-Type":types[extname(file)] ?? "application/octet-stream" });
+    res.end(bytes);
+  } catch { res.writeHead(404).end(); }
+});
+const work = await mkdtemp(join(tmpdir(),"scoop-browser-"));
+const old = process.cwd();
+let browser;
+try {
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  for (const name of ["mixed.wordlite","table.wordlite"]) {
+    await writeFile(join(work,name),gunzipSync(await readFile("app/web/tests/fixtures/" + name + ".gz")));
+  }
+  process.chdir(work);
+  browser = await chromium.launch({ channel:"chrome" });
+  const page = await browser.newPage({ viewport:{width:1366,height:900} });
+  const url = "http://127.0.0.1:" + server.address().port + "/index.html";
+  await page.goto(url);
+  await page.click("[data-filter=slide]");
+  assert.equal(await page.locator("#sessions button:visible").count(), 1);
+  await page.click("[data-new=sheet]");
+  await page.waitForFunction(() => document.querySelector("#name").value === "未命名工作簿");
+  await page.click("#go-home");
+  await page.click("#help");
+  await page.keyboard.press("Escape");
+  assert(await page.isVisible("#home"));
+  await page.goto(url + "?app=text");
+  console.log(await workspace(page));
+  console.table((await paging(page)).map(({file, reading, pages, first, seekMs, editMs}) =>
+    ({file, reading, pages, first, seekMs, editMs})));
+} finally {
+  process.chdir(old);
+  await browser?.close();
+  server.close();
+  await rm(work, {recursive:true,force:true});
+}

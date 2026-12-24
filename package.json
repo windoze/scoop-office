@@ -1,0 +1,28 @@
+{
+  "name": "scoop-office",
+  "productName": "Scoop Office",
+  "description": "A local-first editor for documents, workbooks and presentations",
+  "version": "0.1.0",
+  "private": true,
+  "author": "Windoze <windoze@users.noreply.github.com>",
+  "license": "MIT OR Apache-2.0",
+  "homepage": "https://github.com/windoze/scoop-office",
+  "main": "desktop/main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "icons": "node scripts/icons.mjs",
+    "check": "node app/web/check.mjs build/web",
+    "test": "node --test tests/*.test.mjs",
+    "bundle": "npm run icons && electron-builder --config packaging/bundle.yml --publish never",
+    "smoke": "node tests/smoke.mjs",
+    "browser": "node tests/browser.mjs",
+    "convert": "node desktop/convert.cjs"
+  },
+  "devDependencies": {
+    "@resvg/resvg-js": "2.6.2",
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0",
+    "playwright-core": "1.66.1",
+    "@electron/osx-sign": "2.7.3"
+  }
+}

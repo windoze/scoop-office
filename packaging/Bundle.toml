@@ -1,0 +1,25 @@
+# Optional native text editor and diagnostic CLI. The full suite uses bundle.yml.
+[bundle]
+schema = 1
+identifier = "org.scooplang.office.native"
+name = "scoop-office-native"
+display-name = "Scoop Office Native"
+version = "0.1.0"
+description = "Native Scoop text editor, page inspector and document converter"
+license = "MIT OR Apache-2.0"
+publisher = "Scoop Office contributors"
+icons = ["../build/icons/512x512.png"]
+
+[bundle.macos]
+formats = ["app"]
+
+[bundle.windows]
+formats = ["nsis"]
+vc-runtime = "system"
+
+[bundle.linux]
+formats = ["deb"]
+categories = ["Office"]
+
+[bundle.linux.deb]
+maintainer = "Windoze <windoze@users.noreply.github.com>"

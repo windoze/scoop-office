@@ -1,0 +1,588 @@
+import { icon } from "./icons.mjs";
+
+const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+const color = (value, defaultColor = "transparent") => /^[a-f0-9]{6}$/i.test(value) ? "#" + value : defaultColor;
+const safeImage = src => /^data:image\/(?:png|jpeg|gif|webp);base64,[a-z0-9+/]+=*$/i.test(src);
+const shape = (kind, x, y, width, height, options = {}) => ({
+  kind, x, y, width, height, text:"", size:18, color:"1D343B", font:"Arial", fill:"", stroke:"",
+  bold:false, italic:false, rotation:0, align:"left", ...options
+});
+const page = (name = "", background = "FFFFFF", notes = "", shapes = []) => ({ name, background, notes, hidden:false, shapes });
+const positions = new WeakMap();
+
+// The sample uses exactly the same editable objects as an opened file.
+export function slideExample(blank = false) {
+  const deck = { width:960, height:540, slides:[page()] };
+  if (blank) return deck;
+  const ink = "1D363B", rust = "C65133", paper = "FAF7EF", teal = "48887C", sand = "DBB171";
+  const box = (x, y, w, h, fill) => shape("rect", x, y, w, h, { fill });
+  const dot = (x, y, d, fill) => shape("ellipse", x, y, d, d, { fill });
+  const label = (text, x, y, w, size, color = ink, bold = false) =>
+    shape("text", x, y, w, size * 1.55 + 8, { text, size, color, bold });
+  const footer = n => [
+    box(54, 470, 852, 1, "BDC2B9"), label("河岸街区研究小组", 48, 482, 280, 13),
+    label("0" + n + "   /   03", 838, 482, 100, 13, ink, true)
+  ];
+  deck.slides = [
+    page("沿河而行", paper, "从一条河岸步道出发，看看日常步行中有哪些值得保留的停留点。", [
+      label("FIELD NOTES    /    01", 48, 47, 310, 14, rust, true),
+      label("沿河而行", 43, 152, 450, 76, ink, true),
+      label("一公里河岸的步行观察", 48, 264, 434, 25),
+      box(55, 366, 50, 5, rust),
+      dot(609, 54, 238, "E86D48"), box(511, 257, 69, 90, sand),
+      box(580, 157, 80, 190, "396860"), box(660, 230, 46, 117, ink),
+      box(706, 193, 124, 154, "EDCC90"), box(830, 260, 70, 87, "8FBCAF"),
+      box(601, 180, 9, 98, paper), box(629, 180, 9, 98, paper), box(511, 347, 389, 17, ink),
+      box(544, 376, 306, 8, teal), box(600, 399, 244, 7, "8FBCAF"), box(714, 421, 94, 4, teal),
+      ...footer(1)
+    ]),
+    page("三处停留点", paper, "分别介绍桥下、林荫道和码头的步行体验。", [
+      label("WALKING ROUTE    /    02", 48, 44, 345, 14, rust, true),
+      label("三处值得停留的地方", 45, 91, 850, 44, ink, true),
+      box(78, 246, 774, 3, "BBC8C1"),
+      ...[["桥下广场","宽阔的平台，适合等人。",rust], ["林荫步道","树荫下，步速慢了下来。",teal],
+        ["老码头","临水的长椅可以看日落。",ink]].flatMap(([heading, body, fill], i) => {
+        const x = 54 + i * 296;
+        return [dot(x, 221, 52, fill), label("0" + (i+1), x+8, 230, 52, 17, "FFFFFF", true),
+          label(heading, x-6, 275, 255, 26, ink, true), label(body, x-6, 323, 270, 17)];
+      }),
+      ...footer(2)
+    ]),
+    page("观察记录", paper, "示例记录来自三段步道，在演示前可双击修改。", [
+      label("OBSERVATIONS    /    03", 48, 44, 320, 14, rust, true),
+      label("哪里更适合坐下来？", 45, 91, 850, 44, ink, true),
+      label("有遮阴的座位占比", 48, 178, 372, 19),
+      ...[["桥下广场",84,rust],["林荫步道",72,teal],["老码头",35,sand]].flatMap(([name, n, fill], i) => {
+        const y = 243 + i * 64;
+        return [label(name, 48, y-6, 145, 19), box(204, y, 562, 24, "E6E6DB"),
+          box(204, y, n*5.62, 24, fill), label(n+"%", 784, y-6, 120, 19, ink, true)];
+      }),
+      ...footer(3)
+    ])
+  ];
+  return deck;
+}
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function drawShape(item, index) {
+  const node = el("div", "sl-object");
+  node.dataset.shape = index;
+  const family = String(item.font || "Arial").replace(/[^\p{L}\p{N} ._-]/gu, "").slice(0,120);
+  const align = ["left","center","right","justify"].includes(item.align) ? item.align : "left";
+  Object.assign(node.style, {
+    left:item.x + "px", top:item.y + "px",
+    width: Math.max(item.width, 1) + "px", height: Math.max(item.height, 1) + "px",
+    transform:item.rotation ? "rotate(" + item.rotation + "deg)" : "", backgroundColor:color(item.fill),
+    boxShadow:item.stroke ? "inset 0 0 0 1px " + color(item.stroke) : "",
+    borderRadius:item.kind === "ellipse" ? "50%" : item.kind === "roundRect" ? "12px" : "",
+    color:color(item.color,"#1d343b"), fontFamily:'"' + family + '", "PingFang SC", "Microsoft YaHei", sans-serif',
+    fontSize:clamp(item.size || 18,1,1000) + "px", fontWeight:item.bold ? "700" : "400",
+    fontStyle:item.italic ? "italic" : "normal", textAlign:align
+  });
+  if (item.kind === "picture" || item.kind === "object") {
+    const placeholder = el("div", "sl-passive", item.label || item.text || (item.kind === "picture" ? "图片" : "嵌入对象"));
+    node.append(placeholder);
+    if (item.image && safeImage(item.image)) {
+      const pic = new Image();
+      pic.draggable = false;
+      pic.alt = item.label || "";
+      pic.onload = () => placeholder.replaceWith(pic);
+      pic.src = item.image;
+    }
+  } else if (item.kind === "table") {
+    const table = el("table", "sl-table");
+    for (const row of item.text.split("\n")) {
+      const tr = table.insertRow();
+      for (const cell of row.split("\t")) tr.insertCell().textContent = cell;
+    }
+    node.append(table);
+  } else if (item.kind === "line") {
+    const line = el("span", "sl-line");
+    const width = Math.max(0, item.width), height = Math.max(0, item.height);
+    line.style.backgroundColor = color(item.stroke,"#536a6f");
+    line.style.width = Math.hypot(width,height) + "px";
+    line.style.transform = "rotate(" + Math.atan2(height,width) + "rad)";
+    node.append(line);
+  } else if (item.text) node.append(el("div", "sl-label", item.text));
+  return node;
+}
+
+export function mountSlides({host, toolbar, model, reading, change, notify}) {
+  const { width, height, slides } = model;
+  const abort = new AbortController();
+  const { signal } = abort;
+  let index = positions.get(model) || 0, selected, editing, gesture, scale = 1, playing = false;
+  let writing = false, thumbs = [];
+  const slide = () => slides[index];
+  const control = (text, title, fn, symbol, cls = "") => {
+    const b = el("button", "sl-btn " + cls, text);
+    b.type = "button";
+    b.title = title;
+    b.setAttribute("aria-label", title);
+    if (symbol) b.prepend(icon(symbol));
+    b.onclick = fn;
+    return b;
+  };
+  const tool = (...args) => {
+    const b = control(...args);
+    toolbar.append(b);
+    return b;
+  };
+  const divider = () => toolbar.append(el("span","sep"));
+  const root = el("div","sl-work");
+  const rail = el("div","sl-rail");
+  const list = el("div","sl-list");
+  const heading = el("div","sl-head","幻灯片");
+  const total = el("span","sl-total");
+  heading.append(total);
+  rail.append(heading, list);
+  const pane = el("div","sl-pane");
+  const stage = el("div","sl-stage");
+  stage.tabIndex = 0;
+  stage.setAttribute("aria-label","幻灯片画布");
+  const frame = el("div","sl-frame");
+  const canvas = el("div","sl-canvas");
+  const bottom = el("div","sl-bottom");
+  const notes = el("textarea","sl-notes");
+  notes.placeholder = "单击添加演讲者备注";
+  notes.setAttribute("aria-label","演讲者备注");
+  notes.readOnly = reading;
+  notes.hidden = reading;
+  const count = el("span","sl-position");
+  const prev = control("‹","上一张",() => step(-1));
+  const next = control("›","下一张",() => step(1));
+  const toggle = control("备注","显示或收起备注", () => {
+    notes.hidden = !notes.hidden;
+    toggle.setAttribute("aria-pressed",!notes.hidden);
+  });
+  toggle.setAttribute("aria-pressed",!notes.hidden);
+  const help = el("span","sl-help",reading ? "只读浏览" : "双击编辑文字，拖动调整位置");
+  const exit = control("退出放映","退出放映",() => present(false),"close");
+  const play = tool("放映","从当前页放映",() => present(true),null,"sl-play");
+  bottom.append(prev, count, next, el("span","space"), help, toggle, exit);
+  frame.append(canvas);
+  stage.append(frame);
+  pane.append(stage,notes,bottom);
+  root.append(rail,pane);
+  host.replaceChildren(root);
+  const readonly = () => reading || playing;
+  const canText = item => item && !["object","picture","line"].includes(item.kind);
+  const controls = [];
+  let removeSlide, copySlide, size, bold, italic, ink, fill, background;
+  let clipboard;
+  function options() {
+    play.disabled = !slide();
+    if (reading) return;
+    for (const [node, textOnly] of controls) node.disabled = !selected || (textOnly && !canText(selected));
+    size.value = selected ? Math.round(selected.size * 10) / 10 : "";
+    bold.setAttribute("aria-pressed",!!selected?.bold);
+    italic.setAttribute("aria-pressed",!!selected?.italic);
+    ink.value = color(selected?.color,"#1D343B");
+    fill.value = color(selected?.fill,"#FFFFFF");
+    background.value = color(slide()?.background,"#FFFFFF");
+    background.disabled = !slide();
+    copySlide.disabled = !slide();
+    removeSlide.disabled = slides.length < 2;
+  }
+  function patch(target, values) {
+    if (readonly() || !target || Object.keys(values).every(k => values[k] === target[k])) return;
+    const prior = Object.fromEntries(Object.keys(values).map(key => [key, target[key]]));
+    change(() => Object.assign(target,values), () => Object.assign(target,prior));
+  }
+  function format(values) { if (canText(selected)) patch(selected,{...values,formatted:true}); }
+  function editValue(target,values) {
+    // Keep native composition and caret state while the host records history.
+    writing = true;
+    try { patch(target,values); } finally { writing = false; }
+  }
+  notes.oninput = () => editValue(slide(),{notes:notes.value});
+  function insertSlide(copy) {
+    if (readonly()) return;
+    const at = slide() ? index + 1 : 0;
+    // Source IDs address the immutable imported data, including passive objects.
+    const added = copy && slide() ? structuredClone(slide()) : page();
+    selected = undefined;
+    index = at;
+    change(() => slides.splice(at,0,added), () => slides.splice(at,1));
+    reveal();
+  }
+  function deleteSlide() {
+    if (readonly() || slides.length <= 1) return;
+    const at = index, old = slide();
+    selected = undefined;
+    change(() => slides.splice(at,1), () => slides.splice(at,0,old));
+    reveal();
+  }
+  function removeShape() {
+    if (readonly() || !selected) return;
+    const list = slide().shapes, prior = selected, at = list.indexOf(prior);
+    selected = undefined;
+    if (at >= 0) change(() => list.splice(at,1), () => list.splice(at,0,prior));
+  }
+  function addShape(item, edit = false) {
+    if (readonly()) return;
+    if (!slide()) insertSlide(false);
+    const list = slide().shapes, at = list.length;
+    selected = item;
+    change(() => list.push(item), () => list.splice(at,1));
+    if (edit) begin(true);
+    else stage.focus({preventScroll:true});
+  }
+  function add(kind) {
+    const text = kind === "text";
+    const w = width*(text ? .4 : .2), h = text ? Math.max(height*.1,46) : Math.min(w,height*.25);
+    addShape(shape(kind, (width-w)/2, (height-h)/2, w, h, text ?
+      {text:"输入文字",size:24} : {fill:"E8AC79"}),text);
+  }
+  function copyItem(item) {
+    const copy = structuredClone(item);
+    copy.x += 12;
+    copy.y += 12;
+    addShape(copy);
+  }
+  const file = el("input");
+  file.type = "file";
+  file.accept = "image/png,image/jpeg";
+  file.hidden = true;
+  file.onchange = () => {
+    const source = file.files[0], target = slide();
+    file.value = "";
+    if (!source) return;
+    if (source.size > 16 * 1024 * 1024 || !["image/png","image/jpeg"].includes(source.type))
+      return notify("请选择不超过 16 MiB 的 PNG 或 JPEG 图片");
+    const reader = new FileReader();
+    reader.onerror = () => notify("读取图片失败");
+    reader.onload = async () => {
+      if (signal.aborted) return;
+      const img = new Image();
+      img.src = reader.result;
+      try { await img.decode(); } catch { notify("无法解码图片"); return; }
+      if (signal.aborted || target !== slide()) return;
+      const factor = Math.min(width*.7 / img.naturalWidth, height*.7 / img.naturalHeight, 1);
+      const w = img.naturalWidth*factor, h = img.naturalHeight*factor;
+      addShape(shape("picture",(width-w)/2,(height-h)/2,w,h,{image:img.src,insertedImage:img.src}));
+    };
+    reader.readAsDataURL(source);
+  };
+  if (!reading) {
+    tool("新建页","新建幻灯片",() => insertSlide(false),"plus");
+    copySlide = tool("复制页","复制当前幻灯片",() => insertSlide(true));
+    removeSlide = tool("删页","删除当前幻灯片",deleteSlide);
+    divider();
+    tool("文本框","插入文本框",() => add("text"));
+    tool("矩形","插入矩形",() => add("rect"));
+    tool("椭圆","插入椭圆",() => add("ellipse"));
+    tool("图片","插入图片",() => file.click(),"image");
+    toolbar.append(file);
+    divider();
+    size = el("input","sl-size");
+    Object.assign(size,{type:"number",min:1,max:400,step:"any",title:"字号（磅）",placeholder:"字号"});
+    size.setAttribute("aria-label","字号（磅）");
+    size.onchange = () => { if (+size.value>0) format({size:clamp(+size.value,1,400)}); else options(); };
+    toolbar.append(size);
+    bold = tool("B","加粗",() => format({bold:!selected.bold}),null,"sl-bold");
+    italic = tool("I","斜体",() => format({italic:!selected.italic}),null,"sl-italic");
+    controls.push([size,true],[bold,true],[italic,true]);
+    for (const [label,align] of [["居左","left"],["居中","center"],["居右","right"]]) {
+      controls.push([tool("",label,() => format({align}),label),true]);
+    }
+    function swatch(title, fn) {
+      const label = el("label","sl-swatch",title), color = el("input");
+      Object.assign(color,{ type:"color",title });
+      color.setAttribute("aria-label",title);
+      color.onchange = () => fn(color.value.slice(1).toUpperCase());
+      label.append(color);
+      toolbar.append(label);
+      return color;
+    }
+    ink = swatch("字色",color => format({color}));
+    fill = swatch("填充",fill => patch(selected,{fill}));
+    controls.push([ink,true],[fill,false],[tool("无填充","清除填充",() => patch(selected,{fill:""})),false]);
+    background = swatch("背景",background => patch(slide(),{background}));
+    controls.push([tool("删除对象","删除所选对象",removeShape),false]);
+  }
+
+  function paint(board, current, interactive = false) {
+    board.replaceChildren();
+    board.style.width = width + "px";
+    board.style.height = height + "px";
+    board.style.backgroundColor = color(current?.background,"#fff");
+    current?.shapes.forEach((item, i) => {
+      const node = drawShape(item,i);
+      if (interactive && !readonly()) {
+        node.setAttribute("aria-label",item.label || item.text.slice(0,80) || item.kind);
+        const handle = el("div","sl-handle");
+        handle.dataset.resize = "1";
+        node.append(handle);
+      }
+      board.append(node);
+    });
+  }
+  function preview(holder) {
+    const page = slides[Number(holder.dataset.thumb)];
+    const inner = holder.querySelector(".sl-mini");
+    if (!page || inner.firstElementChild) return;
+    const board = el("div","sl-canvas");
+    paint(board,page);
+    board.style.transform = "scale(" + inner.clientWidth/width + ")";
+    inner.append(board);
+  }
+  const visibility = new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      const item = entry.target;
+      if (entry.isIntersecting) preview(item);
+      else item.querySelector(".sl-mini").replaceChildren();
+    }
+  }, {root:list, rootMargin:"180px"});
+  function previews() {
+    if (thumbs.length !== slides.length || thumbs.some((item,i) => item.slide !== slides[i])) {
+      visibility.disconnect();
+      list.replaceChildren();
+      thumbs = slides.map((s,i) => {
+        const btn = control("", "第 " + (i+1) + " 张" + (s.name ? " · " + s.name : ""), () => go(i), null,"sl-thumb");
+        const mini = el("span","sl-mini");
+        mini.style.aspectRatio = width + "/" + height;
+        btn.dataset.thumb = i;
+        btn.classList.toggle("sl-hidden",!!s.hidden);
+        btn.slide = s;
+        btn.append(el("span","sl-index",i+1),mini);
+        list.append(btn);
+        visibility.observe(btn);
+        return btn;
+      });
+    }
+    for (let i=0;i<thumbs.length;i++) {
+      const btn = thumbs[i];
+      btn.setAttribute("aria-current",i===index);
+      const mini = btn.querySelector(".sl-mini");
+      if (mini.firstElementChild) {
+        mini.replaceChildren();
+        preview(btn);
+      }
+    }
+    total.textContent = slides.length;
+  }
+  function resize() {
+    const gap = playing ? 0 : stage.clientWidth < 600 ? 12 : 32;
+    scale = Math.max(.001,Math.min((stage.clientWidth-gap*2)/width,(stage.clientHeight-gap*2)/height));
+    frame.style.width = width * scale + "px";
+    frame.style.height = height * scale + "px";
+    canvas.style.transform = "scale(" + scale + ")";
+    canvas.style.setProperty("--sl-unit",1/scale+"px");
+    for (const holder of list.querySelectorAll(".sl-mini:has(.sl-canvas)")) {
+      holder.firstElementChild.style.transform = "scale(" + holder.clientWidth / width + ")";
+    }
+  }
+  const resizeObserver = new ResizeObserver(resize);
+  resizeObserver.observe(stage);
+  resizeObserver.observe(rail);
+  function updateStatus() {
+    prev.disabled = index<=0;
+    next.disabled = index>=slides.length-1;
+    count.textContent = (slides.length ? index+1 : 0) + " / " + slides.length;
+    options();
+  }
+  function mark(item) {
+    selected = item;
+    const i = slide()?.shapes.indexOf(item) ?? -1;
+    canvas.querySelector(".sl-selected")?.classList.remove("sl-selected");
+    canvas.children[i]?.classList.add("sl-selected");
+    options();
+  }
+  function refresh() {
+    index = clamp(index,0,Math.max(slides.length-1,0));
+    positions.set(model,index);
+    if (writing) {
+      const small = thumbs[index]?.querySelector(".sl-mini .sl-canvas");
+      if (small && editing) {
+        const i = slide().shapes.indexOf(selected);
+        if (i >= 0) small.children[i]?.replaceWith(drawShape(selected,i));
+      }
+      return;
+    }
+    gesture = undefined;
+    editing = undefined;
+    if (!slide()?.shapes.includes(selected)) selected = undefined;
+    paint(canvas,slide(),true);
+    frame.hidden = !slide();
+    if (!playing) previews();
+    notes.disabled = !slide();
+    if (notes.value !== (slide()?.notes || "")) notes.value = slide()?.notes || "";
+    resize();
+    mark(selected);
+    updateStatus();
+  }
+  function reveal() { if (!playing) thumbs[index]?.scrollIntoView({block:"nearest"}); }
+  function go(n) {
+    if (!slides[n]) return;
+    selected = undefined;
+    index = n;
+    refresh();
+    reveal();
+    stage.focus({preventScroll:true});
+  }
+  function step(dir) {
+    let n = index + dir;
+    while (playing && slides[n]?.hidden) n += dir;
+    if (slides[n]) go(n);
+    else if (playing && dir > 0) present(false);
+  }
+  function present(enable) {
+    if (enable && !slide()) return;
+    playing = enable;
+    root.classList.toggle("sl-playing",playing);
+    selected = undefined;
+    if (playing && root.requestFullscreen) root.requestFullscreen().catch(() => {});
+    if (!playing && document.fullscreenElement === root) document.exitFullscreen().catch(() => {});
+    refresh();
+    reveal();
+    stage.focus({preventScroll:true});
+  }
+  document.addEventListener("fullscreenchange",() => {
+    if (playing && !document.fullscreenElement) present(false);
+  },{signal});
+  stage.onclick = () => { if (playing) step(1); };
+  function begin(selectAll=false) {
+    if (readonly() || !canText(selected) || editing) return;
+    const item = selected;
+    const node = canvas.children[slide().shapes.indexOf(item)];
+    if (!node) return;
+    const field = el("textarea","sl-edit");
+    field.value = item.text;
+    field.setAttribute("aria-label",item.kind === "table" ? "表格内容，以制表符分列" : "编辑对象文字");
+    node.append(field);
+    editing = field;
+    if (item.kind === "table") field.style.background = "white";
+    const originalSize = item.size || 18;
+    field.oninput = () => {
+      const values = {text:field.value};
+      if (item.kind !== "table" && field.clientHeight > 0 && field.clientWidth > 0) {
+        // Measure only the active textbox. Use the same point size in the
+        // saved model, the slide and its thumbnail, in one undo operation.
+        const fits = size => {
+          field.style.fontSize = size + "px";
+          return field.scrollHeight <= field.clientHeight && field.scrollWidth <= field.clientWidth;
+        };
+        let next = originalSize;
+        if (!fits(next)) {
+          let lo = Math.min(1, next), hi = next;
+          for (let i = 0; i < 10 && hi - lo > 0.1; i++) {
+            const mid = (lo + hi) / 2;
+            if (fits(mid)) lo = mid;
+            else hi = mid;
+          }
+          // Leave room for differences in font fallback on desktop Office.
+          next = Math.max(1, Math.floor(lo * 9.7) / 10);
+          field.style.fontSize = next + "px";
+        }
+        if (next !== item.size) Object.assign(values, {size:next, formatted:true});
+      }
+      editValue(item,values);
+    };
+    field.onblur = () => {
+      if (field !== editing) return;
+      editing = undefined;
+      field.remove();
+      const replacement = drawShape(item,slide().shapes.indexOf(item));
+      const handle = node.querySelector(".sl-handle");
+      if (handle) replacement.append(handle);
+      node.replaceWith(replacement);
+      mark(selected);
+    };
+    field.onkeydown = event => {
+      if (event.key === "Escape" || (event.key === "Enter" && (event.ctrlKey || event.metaKey))) {
+        event.preventDefault();
+        event.stopPropagation();
+        field.blur();
+        stage.focus({preventScroll:true});
+      }
+    };
+    field.focus({preventScroll:true});
+    if (selectAll) field.select();
+  }
+  stage.ondblclick = event => { if (event.target.closest(".sl-object")) begin(true); };
+  stage.onpointerdown = event => {
+    if (readonly() || event.button!==0 || event.target === editing) return;
+    const node = event.target.closest(".sl-object");
+    const item = node && slide()?.shapes[+node.dataset.shape];
+    stage.focus({preventScroll:true});
+    mark(item || undefined);
+    if (!item) return;
+    event.preventDefault();
+    gesture = { id:event.pointerId, x:event.clientX,y:event.clientY, resize:event.target.dataset.resize==="1",
+      item, node, values:null };
+    node.setPointerCapture(event.pointerId);
+  };
+  stage.onpointermove = event => {
+    if (!gesture || event.pointerId!==gesture.id) return;
+    const { item, node } = gesture;
+    if (Math.hypot(event.clientX-gesture.x,event.clientY-gesture.y)<3 && !gesture.values) return;
+    const dx = (event.clientX-gesture.x)/scale, dy = (event.clientY-gesture.y)/scale;
+    const round = n => Math.round(n*10)/10;
+    const values = gesture.resize ? {
+      width: round(clamp(item.width+dx,6,width*2)), height:round(clamp(item.height+dy,6,height*2))
+    } : {
+      x: round(clamp(item.x+dx,8-item.width,width-8)),y: round(clamp(item.y+dy,8-item.height,height-8))
+    };
+    gesture.values = values;
+    if (gesture.resize) {
+      node.style.width = values.width + "px";
+      node.style.height = values.height + "px";
+    } else {
+      node.style.left = values.x + "px";
+      node.style.top = values.y + "px";
+    }
+  };
+  stage.onlostpointercapture = stage.onpointerup = stage.onpointercancel = event => {
+    if (!gesture || gesture.id!==event.pointerId) return;
+    const { item, values } = gesture;
+    gesture = undefined;
+    if (!values) return;
+    if (event.type==="pointercancel") refresh();
+    else patch(item,values);
+  };
+  root.addEventListener("keydown",event => {
+    if (event.isComposing || event.target.closest("textarea,input,select")) return;
+    const mod = event.ctrlKey || event.metaKey;
+    const key = event.key.toLowerCase();
+    const delta = event.shiftKey ? 10 : 1;
+    if (key === "escape") { if (playing) present(false); else mark(undefined); }
+    else if (event.target.closest("button") && [" ","enter"].includes(key)) return;
+    else if (key === "home") go(0);
+    else if (key === "end") go(slides.length-1);
+    else if (!readonly() && mod && key === "m") insertSlide(false);
+    else if (!readonly() && mod && key === "d") { if(selected) copyItem(selected); else insertSlide(true); }
+    else if (selected && !readonly() && mod && key==="c") clipboard = structuredClone(selected);
+    else if (!readonly() && mod && key==="v" && clipboard) copyItem(clipboard);
+    else if (!readonly() && selected && key.startsWith("arrow")) {
+      const x = selected.x + (key === "arrowright" ? delta : key === "arrowleft" ? -delta : 0);
+      const y = selected.y + (key === "arrowdown" ? delta : key === "arrowup" ? -delta : 0);
+      patch(selected,{x,y});
+    }
+    else if (["arrowright","arrowdown","pagedown"," "].includes(key)) step(1);
+    else if (["arrowleft","arrowup","pageup"].includes(key)) step(-1);
+    else if (!readonly() && selected && ["backspace","delete"].includes(key)) removeShape();
+    else if (!readonly() && selected && ["enter","f2"].includes(key)) begin(true);
+    else return;
+    event.preventDefault();
+  });
+  refresh();
+  reveal();
+  return {
+    refresh,
+    destroy() {
+      abort.abort();
+      resizeObserver.disconnect();
+      visibility.disconnect();
+      if (document.fullscreenElement === root) document.exitFullscreen().catch(() => {});
+      root.remove();
+      toolbar.replaceChildren();
+    }
+  };
+}

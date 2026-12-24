@@ -1,0 +1,17 @@
+<svg viewBox="0 0 128 128" width="128" height="128" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="a" x1="15" y1="1" x2="121" y2="116" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#327cff"/><stop offset=".54" stop-color="#2b53dc"/><stop offset="1" stop-color="#2925ac"/>
+    </linearGradient>
+    <linearGradient id="b" x1="27" y1="80" x2="86" y2="24" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#91d4ff"/><stop offset="1" stop-color="white"/>
+    </linearGradient>
+    <linearGradient id="c" x1="85" y1="57" x2="53" y2="109" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#8ee6ff"/><stop offset=".85" stop-color="#f2fcff"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="31" fill="url(#a)"/>
+  <path d="M24 78V47Q24 38 33 35L89 17Q100 14 100 26V43L47 60Q39 63 39 70V80Z" fill="url(#b)"/>
+  <path d="M24 65Q24 76 36 72L85 56Q104 50 104 66V83Q104 91 95 94L38 112Q28 115 28 103V86L82 69Q89 67 89 61L103 62Q99 50 84 54L41 68Q28 72 24 58Z" fill="url(#c)"/>
+  <path d="M24 52Q24 65 37 61L84 46Q104 40 104 58V74Q104 62 90 66L43 81Q24 87 24 69Z" fill="#42d2c2"/>
+</svg>

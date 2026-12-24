@@ -1,0 +1,152 @@
+package scoop.examples.wordlite
+
+import scoop.document.layout.*
+import scoop.text.*
+import scoop.text.layout.*
+
+/** Geometry belongs to one Wasm worker. Snapshots never cross heaps. The
+ * viewport worker stops after its first closed pages and can seek separately
+ * while the other worker continues the authoritative forward pass. */
+internal class WebPages(private val studio: Studio) {
+    private var layout = WordLayout(studio.layout)
+    private var active: VisiblePages? = None
+    private var retained = ArrayList<Book>()
+    private var current: Book? = None
+    private var prefix: Book? = None
+    private var source: Story? = None
+
+    fun reset(file: Boolean) {
+        if (file) layout = WordLayout(studio.layout)
+        source = None
+        current = None
+        prefix = None
+        active = None
+        retained = ArrayList<Book>()
+    }
+
+    private fun document(doc: Story): Story {
+        val story = source ?: doc.staticControls(studio.layout)
+        source = Some(story)
+        return story
+    }
+
+    fun lookup(page: Long): Book? {
+        when (current) {
+            case Some(val book) -> if (book.contains(page)) return Some(book)
+            case None -> Unit
+        }
+        for (book in retained) {
+            if (book.contains(page)) return Some(book)
+        }
+        when (prefix) {
+            case Some(val book) -> if (book.contains(page)) return Some(book)
+            case None -> Unit
+        }
+        return None
+    }
+
+    private fun report(book: Book, version: Int, progress: Boolean) {
+        var estimate = book.count
+        if (!book.complete && !book.preview && book.count > 0L) {
+            var through = 0L
+            for (index in book.layout.page(book.count - 1L).pieces) {
+                val piece = book.pieces[index]
+                if (!piece.repeated) through = maxSize(through, piece.range.end)
+            }
+            if (through > 0L)
+                estimate = maxSize(
+                    book.count,
+                    minSize(
+                        100000L,
+                        (book.story.length * book.count + through - 1L) / through
+                    )
+                )
+        }
+        @Unsafe {
+            pageStatus(
+                version, book.count.toInt(), estimate.toInt(),
+                (book.layout.previewStart ?: 0L).toInt(), book.boundary.toInt(),
+                if (book.complete) 1 else 0, if (progress) 1 else 0
+            )
+        }
+    }
+
+    fun paginate(doc: Story, version: Int) {
+        val story = document(doc)
+        val delivery: Delivery? = if (canStream(story))
+            Some(Delivery(1L, WorkControl()) { book -> report(book, version, true) })
+        else
+            None
+        val full = layout.layout(story, delivery)
+        current = Some(full)
+        report(full, version, false)
+    }
+
+    private fun initial(story: Story): Book {
+        val control = WorkControl({ prefix?.count != None })
+        val pages = WordLayout(studio.layout)
+        try {
+            return pages
+                .layout(
+                    story,
+                    Some(
+                        Delivery(2L, control) { part -> prefix = Some(part) }
+                    )
+                )
+        } catch (error: LayoutException) {
+            if (prefix?.count == None || error.kind != LayoutError.Cancelled) throw error
+            return prefix!!
+        }
+    }
+
+    fun visible(doc: Story, page: Long, version: Int): Book? {
+        val story = document(doc)
+        // Footnotes and generated contents use the global solver. Only the
+        // background worker may run it, never a click or an editor command.
+        if (!canStream(story)) return None
+        val seed = prefix ?:
+            if (page < 2L)
+                initial(story)
+            else
+                Book(story, [], emptyDocumentLayout(), [], waiting = true)
+        if (!seed.waiting) prefix = Some(seed)
+        if (seed.contains(page) || seed.complete) {
+            report(seed, version, false)
+            return Some(seed)
+        }
+        when (lookup(page)) {
+            case Some(val cached) ->
+                if (cached.covers(page, page)) {
+                    report(cached, version, false)
+                    return Some(cached)
+                }
+            case None -> Unit
+        }
+        val views = active ?: VisiblePages(studio.layout, story, WorkControl())
+        active = Some(views)
+        val preview = views.locate(page, seed, WorkControl(), current)
+        current = Some(preview)
+        retained.add(preview)
+        if (retained.size > 4L) retained.removeAt(0L)
+        report(preview, version, false)
+        return Some(preview)
+    }
+
+    fun anchor(page: Long, offset: Double, height: Double, extent: Double) {
+        val book = lookup(page) ?: return
+        if (!book.preview) return
+        val viewport = PageViewport(book.count, height, extent, 24.0, offset)
+        val point = readingAnchor(book, viewport) ?: return
+        @Unsafe {
+            anchorInfo(point.offset.toInt(), point.fraction)
+        }
+    }
+
+    fun restore(offset: Long, fraction: Double, height: Double, extent: Double) {
+        val book = current ?: return
+        val target = ReadingAnchor(offset, fraction).resolve(book, height, extent) ?: return
+        @Unsafe {
+            anchorInfo(-1, target)
+        }
+    }
+}

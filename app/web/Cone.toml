@@ -1,0 +1,38 @@
+schema = 1
+
+[cone]
+group = "scoop.examples"
+name = "scoop-office"
+version = "0.1.0"
+kind = "executable"
+supported-targets = ["wasm32-unknown-wasmgc"]
+
+[dependencies]
+"scoop:scoop.office" = { path = "../../vendor/scoop-text/src/scoop.office", version = "0.1.0" }
+"scoop:scoop.office.docx" = { path = "../../vendor/scoop-text/src/scoop.office.docx", version = "0.1.1" }
+"scoop:scoop.office.objects" = { path = "../../vendor/scoop-text/src/scoop.office.objects", version = "0.1.0" }
+"scoop:scoop.office.xlsx" = { path = "../../vendor/scoop-text/src/scoop.office.xlsx", version = "0.1.0" }
+"scoop:scoop.office.pptx" = { path = "../../vendor/scoop-text/src/scoop.office.pptx", version = "0.1.0" }
+"scoop:scoop.document.editing" = "0.1.0"
+"scoop:scoop.document.layout" = "0.1.0"
+"scoop:scoop.json" = "0.1.4"
+"scoop:scoop.core" = "0.1.0"
+"scoop:scoop.std" = "0.1.0"
+"scoop:scoop.platform" = "0.1.0"
+"scoop:scoop.graphics" = "0.1.8"
+"scoop:scoop.graphics.text" = "0.1.7"
+"scoop:scoop.surface" = "0.1.7"
+"scoop:scoop.ui" = "0.1.5"
+"scoop:scoop.window" = "0.1.5"
+"scoop:scoop.text" = "0.1.2"
+"scoop:scoop.text.layout" = "0.1.2"
+"scoop:scoop.text.layout.skia" = "0.1.1"
+"scoop:scoop.text.layout.ui" = "0.1.0"
+
+[native]
+c_flags = ["-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter"]
+[[native.sources]]
+path = "native/transport.c"
+
+[registry]
+default = "https://registry.scoop-lang.org/"

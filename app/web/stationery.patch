@@ -1,0 +1,23 @@
+--- a/drawing.scoop
++++ b/drawing.scoop
+@@ -234,7 +234,6 @@
+             importedBands(c, book, page, p.decor!!)
+         else {
+             label(c, book.layout.expand(p.header, page), p.margin, 21.0, 10.5, faint, true)
+-            label(c, "WORD LITE", edge - 58.0, 21.0, 10.5, teal, true)
+             c.drawRect(Rect(p.margin, 40.0, edge - p.margin, 1.0), Paint(rule))
+             c.drawRect(Rect(p.margin, p.height - 40.0, edge - p.margin, 1.0), Paint(rule))
+             label(c, book.layout.expand(p.footer, page), p.margin, p.height - 31.0, 10.5, faint)
+--- a/document.scoop
++++ b/document.scoop
+@@ -52,8 +52,8 @@
+     val margin: Double = 54.0,
+     val gap: Double = 24.0,
+     val columns: Long = 1L,
+-    val header: String = "WORD LITE",
+-    val footer: String = "SCOOP TEXT",
++    val header: String = "",
++    val footer: String = "",
+     val objects: Array<FloatBox> = [],
+     val contents: Boolean = false,
+     val marginRight: Double? = None,

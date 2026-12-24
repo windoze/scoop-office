@@ -1,0 +1,85 @@
+name: Release
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/ci.yml
+
+  sign:
+    name: Sign and notarize macOS
+    runs-on: macos-26
+    needs: verify
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check Developer ID and App Store Connect settings
+        env: &apple
+          MACOS_SIGNING_IDENTITY: ${{ vars.MACOS_SIGNING_IDENTITY }}
+          MACOS_NOTARY_TIMEOUT: ${{ vars.MACOS_NOTARY_TIMEOUT }}
+          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+        run: bash scripts/notarize.sh --check
+      - uses: actions/download-artifact@v8
+        with:
+          name: office-macos
+          path: input
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26'
+      - run: npm ci --ignore-scripts
+      - name: Sign, notarize, staple and verify
+        env: *apple
+        run: bash scripts/notarize.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: signed-macos
+          path: artifacts/*.zip
+          retention-days: 31
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    name: Publish verified distributions
+    needs: sign
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          path: incoming
+      - name: Assemble exactly the five public files and checksums
+        run: |
+          set -euo pipefail
+          mkdir release
+          cp incoming/office-linux/*.deb incoming/office-linux/*.AppImage incoming/office-windows/*.exe \
+             incoming/office-wasm/*.zip incoming/signed-macos/*.zip release/
+          cd release
+          version=$(node -p "require('../package.json').version")
+          files=(Scoop-Office-"$version"-*)
+          test "${#files[@]}" -eq 5
+          sha256sum "${files[@]}" > SHA256SUMS
+          sha256sum --check SHA256SUMS
+          echo "TAG=v$version" >> "$GITHUB_ENV"
+      - name: Publish GitHub Release at the verified commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$TAG" release/* --target "$GITHUB_SHA" \
+            --title "Scoop Office $TAG" --generate-notes

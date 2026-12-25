@@ -29,6 +29,21 @@ private class SheetViewTest {
     }
 
     @Test
+    fun onlyAnActivePreeditBlocksSheetNavigation() {
+        val source = plainParagraph(SourceStamp(0L, 0L), "", body)
+        val pad = FormulaPad(source, ByteRange(0L, 0L), "")
+        val at = TextReplacement.CurrentSelection
+        assertFalse(sheetComposing(None))
+        assertFalse(sheetComposing(Some(pad)))
+        pad.input.native(TextInputBatch(None, [TextInputOperation.Preedit("zh", None, at)]), 1L)
+        assertTrue(sheetComposing(Some(pad)))
+        pad.input.native(TextInputBatch(None, [TextInputOperation.Commit("中", at)]), 2L)
+        assertFalse(sheetComposing(Some(pad)))
+        val address = FormulaPad(source, ByteRange(0L, 0L), "XFD1048576")
+        assertFalse(sheetComposing(Some(address)))
+    }
+
+    @Test
     fun customColorsAreValidRgbValues() {
         assertEquals(Some("1188AA"), sheetFill("#18a"))
         assertEquals(Some("31AABB"), sheetFill("31aabb"))
@@ -69,6 +84,63 @@ private class SheetViewTest {
         assertEquals(Some(0L), f.measureResize(Point(a.x + a.width, f.grid.y - 5.0))?.index)
         book.reading = true
         assertEquals(None, f.measureResize(Point(a.x + a.width, f.grid.y - 5.0))?.index)
+    }
+
+    @Test
+    fun scrollbarRangeFollowsUsedCellsAndTravelWithoutMovingTheSelection() {
+        val book = SheetBook(sheetExample())
+        val page = book.page
+        val f = SheetFrame(Size(960.0, 540.0), book, 0L, 15.0)
+        assertTrue(page.go("C3:E6"))
+        val selection = page.selection.address()
+        val scroller = SheetScrolling()
+        val h = f.grid.height
+        val w = f.grid.width
+        assertEquals(f.bottom - 15.0, f.gridBottom)
+        assertEquals(f.size.width - 15.0, f.gridRight)
+        assertTrue(page.width(w) >= 2.0 * w && page.width(w) < 5.0 * w)
+        assertTrue(page.height(h) >= 2.0 * h && page.height(h) < 5.0 * h)
+        scroller.move(f, 2.0 * w, 3.0 * h)
+        assertEquals(3.0 * w, page.width(w))
+        assertEquals(4.0 * h, page.height(h))
+        assertTrue(scroller.position.hasPositionRequest)
+        assertEquals(selection, page.selection.address())
+        assertFalse(book.history.isDirty)
+        book.reading = true
+        val read = SheetFrame(f.size, book, 0L)
+        scroller.move(read, -2000000.0, -50000000.0)
+        assertEquals(0.0, page.top)
+        assertEquals(0.0, page.left)
+        assertEquals(4.0 * h, page.height(read.grid.height))
+        assertEquals(selection, page.selection.address())
+        assertFalse(book.history.isDirty)
+        assertFalse(book.history.canUndo)
+    }
+
+    @Test
+    fun sparseScrollbarReachesLastCellAndRespectsVariableSizes() {
+        val edge = XlsxCell(sheetRows - 1L, sheetCols - 1L, "last")
+        val book = SheetBook(XlsxWorkbook([XlsxSheet("Sparse", [edge])]))
+        val page = book.page
+        val f = SheetFrame(Size(1024.0, 600.0), book, 0L)
+        assertEquals(page.x.offset(sheetCols), page.width(f.grid.width))
+        assertEquals(page.y.offset(sheetRows), page.height(f.grid.height))
+        f.scroll(page.width(f.grid.width), page.height(f.grid.height))
+        assertEquals(sheetCols - 1L, f.column(f.gridRight - 1.0))
+        assertEquals(sheetRows - 1L, f.row(f.gridBottom - 1.0))
+        assertFalse(book.history.isDirty)
+        val small = SheetFrame(Size(0.0, 0.0), book, 0L, 16.0)
+        assertEquals(0.0, small.grid.width)
+        assertEquals(0.0, small.grid.height)
+        val live = SheetBook(sheetExample(true))
+        assertTrue(live.page.go("AZ1000"))
+        live.edit("new")
+        assertTrue(live.page.width(400.0) >= live.page.x.offset(52L))
+        assertTrue(live.page.height(320.0) >= live.page.y.offset(1000L))
+        live.resize(true, 2L, 286.0)
+        live.resize(false, 2L, 75.0)
+        assertEquals(live.page.x.offset(52L), live.page.width(400.0))
+        assertEquals(live.page.y.offset(1000L), live.page.height(320.0))
     }
 
     @Test
@@ -114,5 +186,20 @@ private class SheetViewTest {
                     }
                 painter.clear()
             }
+    }
+    @Test
+    fun narrowToolbarStillExposesOverflow() {
+        val frame = SheetFrame(Size(480.0, 600.0), SheetBook(sheetExample()), 0L)
+        val band = frame.band(0L)
+        band.finish()
+        assertTrue(band.overflow.size > 0L)
+        var sum = false
+        for (item in band.overflow)
+            if (item.id == "sum") sum = true
+        assertTrue(sum)
+        for (b in band.controls) {
+            assertTrue(b.rect.x >= 0.0 && b.rect.x + b.rect.width <= 480.0)
+            assertEquals(b.id, band.hit(Point(b.rect.x + 1.0, b.rect.y + 1.0))!!.id)
+        }
     }
 }

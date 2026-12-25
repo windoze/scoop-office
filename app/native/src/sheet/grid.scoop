@@ -138,6 +138,18 @@ internal class SheetAxis(private val count: Long, private val normal: Double) {
     }
 }
 
+private fun sheetExtent(
+    cells: Double,
+    objects: Double,
+    seen: Double,
+    view: Double,
+    limit: Double
+): Double {
+    val used = if (cells > objects) cells else objects
+    val fit = if (used > seen) used else seen
+    return sheetClamp(if (fit > 2.0 * view) fit else 2.0 * view, 0.0, limit)
+}
+
 /** A sparse working index. Keep untouched cells, embedded objects and metadata in
  * their native representation. Only persistence and ordered range scans need sorting. */
 internal class SheetPage(initial: XlsxSheet) {
@@ -153,6 +165,14 @@ internal class SheetPage(initial: XlsxSheet) {
     var anchor = cursor
     var left = 0.0
     var top = 0.0
+    // High-water marks for this view only. A blank sheet should have a useful
+    // thumb, while a remote cell, drawing or merge must be reachable in one drag.
+    private var endColumn = 0L
+    private var endRow = 0L
+    private var artWidth = 0.0
+    private var artHeight = 0.0
+    private var seenRight = 0.0
+    private var seenBottom = 0.0
     val selection: XlsxMerge get() = sheetBox(anchor.row, anchor.column, cursor.row, cursor.column)
     val selected: XlsxCell? get() = cell(cursor.row, cursor.column)
 
@@ -163,11 +183,61 @@ internal class SheetPage(initial: XlsxSheet) {
         select(0L, 0L)
     }
 
+    private fun include(row: Long, column: Long) {
+        if (column >= endColumn) endColumn = sheetLimit(column + 1L, 0L, sheetCols)
+        if (row >= endRow) endRow = sheetLimit(row + 1L, 0L, sheetRows)
+    }
+
+    fun includeMerges() {
+        for (m in info.merges)
+            include(m.lastRow, m.lastColumn)
+    }
+
+    fun visited(width: Double, height: Double) {
+        if (left + width > seenRight) seenRight = left + width
+        if (top + height > seenBottom) seenBottom = top + height
+    }
+
+    fun width(view: Double): Double = sheetExtent(
+        x.offset(endColumn),
+        artWidth,
+        seenRight,
+        view,
+        x.offset(sheetCols)
+    )
+
+    fun height(view: Double): Double = sheetExtent(
+        y.offset(endRow),
+        artHeight,
+        seenBottom,
+        view,
+        y.offset(sheetRows)
+    )
+
     fun dimensions() {
         x = SheetAxis(sheetCols, 112.0)
         x.columns(info.columns)
         y = SheetAxis(sheetRows, 30.0)
         y.rows(info.rows)
+        includeMerges()
+        artWidth = 0.0
+        artHeight = 0.0
+        for (item in info.drawings) {
+            if (item.row <
+                0L ||
+                item.row >=
+                sheetRows ||
+                item.column <
+                0L ||
+                item.column >=
+                sheetCols
+            )
+                continue
+            val right = x.offset(item.column) + sheetClamp(item.width * 4.0 / 3.0, 12.0, 8000.0)
+            val bottom = y.offset(item.row) + sheetClamp(item.height * 4.0 / 3.0, 12.0, 8000.0)
+            if (right > artWidth) artWidth = right
+            if (bottom > artHeight) artHeight = bottom
+        }
     }
 
     fun keys(): Array<Long> {
@@ -200,6 +270,7 @@ internal class SheetPage(initial: XlsxSheet) {
 
             case Some(val c) -> {
                 if (!store.containsKey(key)) order = None
+                include(c.row, c.column)
                 store[key] = c
                 if (c.formula == "") formulas.remove(key) else formulas[key] = true
             }

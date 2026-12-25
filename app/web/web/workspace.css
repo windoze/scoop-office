@@ -26,7 +26,7 @@ body[data-family=slide] button.primary:hover:not(:disabled) { background:#933919
 .formula-row #address { width:100px; text-align:center; font-variant-numeric:tabular-nums; color:#2a514c; font-weight:600 }
 .formula-row i { font:italic bold 17px Georgia,serif; color:#748b93 }
 .formula-row #cell-input { flex:1 }
-.grid-view { position:relative; flex:1; overflow:auto; overscroll-behavior:contain; outline:none!important; user-select:none; font-variant-numeric:tabular-nums }
+.grid-view { position:relative; flex:1; min-width:0; min-height:0; overflow:auto; overflow-anchor:none; overscroll-behavior:contain; outline:none!important; user-select:none; font-variant-numeric:tabular-nums }
 .grid-space { position:relative; min-width:100%; min-height:100%; overflow:hidden }
 .grid-title,.grid-cell,.sheet-art { position:absolute; overflow:hidden; display:block; white-space:nowrap; text-overflow:ellipsis; line-height:29px; padding:0 8px; border-right:1px solid #e0e7e9; border-bottom:1px solid #e0e7e9 }
 .grid-title { background:#f2f6f7; text-align:center; color:#526974; font-size:12px; z-index:3 }

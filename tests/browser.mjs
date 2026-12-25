@@ -11,7 +11,7 @@ import paging from "../app/web/tests/browser.mjs";
 
 const root = resolve(process.env.OFFICE_WEB_ROOT || "build/web");
 const types = { ".mjs":"text/javascript", ".wasm":"application/wasm", ".css":"text/css",
-  ".svg":"image/svg+xml", ".html":"text/html", ".otf":"font/otf", ".json":"application/json" };
+  ".svg":"image/svg+xml", ".html":"text/html", ".otf":"font/otf", ".ttf":"font/ttf", ".json":"application/json" };
 const server = createServer(async (req, res) => {
   try {
     const name = decodeURIComponent(new URL(req.url, "http://localhost").pathname);

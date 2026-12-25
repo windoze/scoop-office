@@ -110,3 +110,25 @@ dialog form>div { justify-content:flex-end }
   #toast { font-size:13px }
 }
 @media(prefers-reduced-motion:reduce) { .caret,.spin { animation:none } }
+
+@font-face {font-family:"DejaVu Sans";src:url("./engine.web/DejaVuSans.ttf") format("truetype");font-display:swap}
+@font-face {font-family:"DejaVu Serif";src:url("./engine.web/DejaVuSerif.ttf") format("truetype");font-display:swap}
+@font-face {font-family:"DejaVu Sans Mono";src:url("./engine.web/DejaVuSansMono.ttf") format("truetype");font-display:swap}
+#ribbon .family-picker, #panel-tools .family-picker { width:clamp(118px,12vw,163px); height:32px; flex:none; cursor:pointer; font-size:13px; padding:4px 8px }
+#ribbon .icon-only, #panel-tools .icon-only { min-width:31px; width:31px; flex:none; justify-content:center }
+#ribbon [title=高亮] svg { border-bottom:3px solid #e5bb39; height:21px }
+#ribbon [title=字色] svg { border-bottom:3px solid var(--accent); height:21px }
+#panel-tools .sheet-size { padding:4px 6px; width:62px; height:32px }
+#panel-tools [aria-pressed=true],#ribbon [aria-pressed=true]{background:var(--wash);color:var(--accent)}
+#panel-tools>* { flex-shrink:0 }
+#ribbon {background:white;border-radius:9px;margin:0 8px 5px;padding:7px 10px;box-shadow:0 1px 3px #1831571a}
+
+@media (max-width:1120px) {
+  #ribbon { flex-wrap:wrap; max-height:min(38dvh,200px); overflow:auto; padding-inline:10px; row-gap:4px }
+  #ribbon .sep { margin-inline:2px }
+}
+@media (max-width:600px) {
+  #ribbon .sep, #panel-tools .sep { display:none }
+  #ribbon .family-picker { width:136px }
+  #ribbon button, #panel-tools .sl-btn { min-height:32px }
+}

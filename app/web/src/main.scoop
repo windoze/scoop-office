@@ -35,7 +35,18 @@ private fun sendBox(kind: Int, page: Long, r: LayoutRect) {
 /** Only the worker owns fonts, history and the layout cache. Raster requests
  * carry a generation so scrolling cannot paint a page from a previous edit. */
 internal class WebEditor {
-    private val studio: Studio = Studio(Some(fontPack([FontEntry("sans-serif", incoming(2))])))
+    private val studio: Studio = Studio(
+        Some(
+            fontPack(
+                [
+                    FontEntry("sans-serif", incoming(2)),
+                    FontEntry("DejaVu Sans", incoming(3)),
+                    FontEntry("DejaVu Serif", incoming(4)),
+                    FontEntry("DejaVu Sans Mono", incoming(5))
+                ]
+            )
+        )
+    )
     private val pages: WebPages = WebPages(studio)
     private val panels = Panels()
     private var actions: Actions = Actions(Editor(sample()), Some(studio.layout))
@@ -78,6 +89,7 @@ internal class WebEditor {
         reply(4, editor.saveHistory.currentPoint.id.toString())
         val paper = editor.doc.paper
         val style = editor.current
+        reply(5, if (style.font.families.size == 0L) "sans-serif" else style.font.families[0L])
         val a = editor.selection.anchor
         val b = editor.selection.cursor
         if (editor.range.start != editor.range.end) reply(1, editor.doc.text(editor.range))
@@ -261,6 +273,31 @@ internal class WebEditor {
                 val book = pages.ink(e.doc, page) ?: return
                 geometry(book)
                 return
+            }
+
+            case 28 -> {
+                if (text !=
+                    "sans-serif" &&
+                    text !=
+                    "DejaVu Sans" &&
+                    text !=
+                    "DejaVu Serif" &&
+                    text !=
+                    "DejaVu Sans Mono"
+                )
+                    throw IllegalArgumentException(Some("字体未注册"))
+                e
+                    .format { s ->
+                        s.{
+                            font: s
+                                .font.{
+                                    families: if (text == "sans-serif")
+                                        ["sans-serif"]
+                                    else
+                                        [text, "sans-serif"]
+                                }
+                        }
+                    }
             }
 
             else -> throw IllegalArgumentException()

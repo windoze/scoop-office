@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 export default async page => {
   // Run in an empty directory. The test saves a copy of every generated file here.
   const errors = [], verified = [];
@@ -77,8 +78,37 @@ export default async page => {
     check(await count() === 6, "Text length in " + ext);
   });
 
+  const verifyGridScroll = async () => {
+    const view = locator(".grid-view");
+    const input = await locator("#cell-input").inputValue();
+    const position = await view.evaluate(el => {
+      const style = getComputedStyle(el);
+      return [style.overflowX, style.overflowY, el.scrollWidth > el.clientWidth,
+        el.scrollHeight > el.clientHeight, style.scrollbarWidth];
+    });
+    check(position.slice(0,4).join() === "auto,auto,true,true" && position[4] !== "none",
+      "System scrollbars unavailable on the worksheet");
+    await view.evaluate(el => el.scrollTo(el.scrollWidth, el.scrollHeight));
+    await wait(() => {
+      const grid = document.querySelector(".grid-view"), corner = grid.querySelector(".corner");
+      return grid.scrollTop > 0 && grid.scrollLeft > 0 &&
+        Math.abs(corner.offsetLeft - grid.scrollLeft) < 1 &&
+        Math.abs(corner.offsetTop - grid.scrollTop) < 1 && !grid.querySelector('[data-cell="C3"]');
+    });
+    check(await locator("#address").inputValue() === "C3" &&
+      await locator("#cell-input").inputValue() === input, "Scrolling changed the selection or value");
+    await view.evaluate(el => el.scrollTo(0, 0));
+    await wait(() => document.querySelector('[data-cell="C3"]'));
+    await dirty(false);
+  };
   await activate("sheet");
   await click(cell("C3"));
+  await verifyGridScroll();
+  const fonts = locator("#panel-tools .family-picker");
+  await fonts.selectOption("DejaVu Serif");
+  await wait(() => document.querySelector('[data-cell="C3"]').style.fontFamily.includes("DejaVu Serif"));
+  await click("#panel-undo");
+  await dirty(false);
   await locator("#cell-input").fill("20");
   await page.keyboard.press("Enter");
   await amount(33600);
@@ -94,6 +124,7 @@ export default async page => {
   });
   await click("#mode");
   await click(cell("C3"));
+  await verifyGridScroll();
   await page.keyboard.press("Delete");
   await page.keyboard.press("9");
   check(await locator("#cell-input").evaluate(el => el.readOnly), "Sheet read-only input");
@@ -103,6 +134,11 @@ export default async page => {
 
   await activate("slide");
   const before = "沿河而行", after = "沿河而行 · 复核";
+  await label(before).locator("..").click();
+  await fonts.selectOption("DejaVu Sans Mono");
+  check(await label(before).evaluate(node => getComputedStyle(node).fontFamily.includes("DejaVu Sans Mono")), "Slide font");
+  await click("#panel-undo");
+  await dirty(false);
   await label(before).locator("..").dblclick();
   await locator(".sl-edit").fill(after);
   await page.keyboard.press("Control+Enter");
@@ -115,9 +151,16 @@ export default async page => {
   await click("#panel-redo");
   await dirty(true);
   await label(after).waitFor();
+  await locator('#panel-tools input[type="file"]').setInputFiles({
+    name:"dot.png", mimeType:"image/png",
+    buffer:Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=","base64")
+  });
+  const pictureReady = () => wait(() => document.querySelector(".sl-frame img")?.naturalWidth === 1);
+  await pictureReady();
   await roundTrips(["pptx","ppt","odp","dps"], async ext => {
     await label(after).waitFor();
     if (ext === "pptx") check(await fits(), "Text overflow after PPTX export");
+    if (ext === "dps") await pictureReady();
   });
   await click("#mode");
   await label(after).locator("..").dblclick();
@@ -130,6 +173,19 @@ export default async page => {
   check(await count() === 6 && await selected() === "wps", "Lost text session");
   check(await locator("#ime").evaluate(el => el.readOnly), "Lost read-only mode");
   await click("#mode");
+  for (const [ext, target] of [["dpt","dps"], ["ett","et"], ["wpt","wps"]]) {
+    const file = "office-check-" + target + "." + target;
+    await locator("#source").setInputFiles({
+      name:"template." + ext.toUpperCase(), mimeType:"application/octet-stream", buffer:await readFile(file)
+    });
+    await wait(target => document.querySelector("#name").value === "template - 副本" &&
+      document.querySelector("#formats").value === target, target);
+    check(!await locator('#formats option[value="' + ext + '"]').count(), "Template offered for export");
+    if (ext === "dpt") await pictureReady();
+    if (ext === "ett") await amount(33600);
+    if (ext === "wpt") await ready();
+    verified.push(ext);
+  }
   page.off("pageerror", onError);
   check(!errors.length, errors.join(", "));
   return { verified, title: await page.title() };

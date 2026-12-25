@@ -79,6 +79,7 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
     private var palette = ""
     private var hover = ""
     private var field = ""
+    private val ribbon = OfficeRibbon(scope)
     private var originalSize = 18.0
     private var initialField = ""
     private var focusField = false
@@ -104,6 +105,7 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
         endDrag()
     }
     public override fun onMount() {
+        ribbon.mount()
         pane.finish = { commitDraft() }
         host.area.scope.parent = Some(area.scope)
         area.scope.defaultAction = { ctx, event -> if (handle(ctx, event)) ctx.consume() }
@@ -120,6 +122,7 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
             epoch = pane.epoch
             field = ""
             palette = ""
+            ribbon.reset()
             gesture = None
             preview = None
             focusStage = true
@@ -253,12 +256,55 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
                 }
             }
     }
+    private fun choose(item: BarItem) {
+        if (!doc.editable) return
+        if (item.tab >= 0L) {
+            finish()
+            palette = ""
+            repaint()
+        } else if (item.id == "font" || item.id == "size") {
+            finish()
+            palette = ""
+            if (item.id == "font")
+                doc.font { f -> f.{family: item.value} }
+            else {
+                val size = item.value.toDoubleOrNone() ?: return
+                doc.font { f -> f.{size: size} }
+            }
+            repaint()
+        } else
+            action(item.id)
+    }
     private fun action(id: String) {
         finish()
         palette = ""
         val change = doc.page
         when (id) {
             case "play" -> pane.show(!doc.playing)
+
+            case "firstPlay" -> {
+                doc.go(0L)
+                pane.show(true)
+            }
+
+            case "copy" -> doc.copy()
+            case "paste" -> doc.paste()
+            case "duplicateShape" -> doc.duplicate()
+            case "front" -> doc.layer(true)
+            case "back" -> doc.layer(false)
+            case "earlier" -> doc.shiftPage(-1L)
+            case "later" -> doc.shiftPage(1L)
+            case "rotateLeft" -> doc.arrange(id)
+            case "rotateRight" -> doc.arrange(id)
+            case "centerX" -> doc.arrange(id)
+            case "centerY" -> doc.arrange(id)
+            case "resetFont" -> doc.font { _ -> PptxFont() }
+
+            case "underline" -> {
+                val active = !(doc.shape?.font?.underline ?: false)
+                doc.font { f -> f.{underline: active} }
+            }
+
             case "prev" -> doc.step(false)
             case "next" -> doc.step(true)
             case "notes" -> pane.notesVisible = !pane.notesVisible
@@ -562,7 +608,16 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
         DeckViewport
     > {
         val size = constraints.constrain(Size(1120.0, 780.0))
-        val view = DeckViewport(size, doc, pane.notesVisible, pane.scroll, reveal, palette, field)
+        val view = DeckViewport(
+            size,
+            doc,
+            pane.notesVisible,
+            pane.scroll,
+            reveal,
+            palette,
+            field,
+            ribbon.tab
+        )
         if (field != "" && view.inputBox.width > 0.0 && view.inputBox.height > 0.0) {
             view.measured = Some(host.measure(Constraints.tight(view.inputBox.size)))
         }
@@ -609,6 +664,8 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
                     }
             case None -> Unit
         }
+        if (doc.editable)
+            ribbon.scene(context, view.band, bridge.studio, area) { item -> choose(item) }
         if (focusField || focusStage || refreshStyle) {
             context
                 .onFrameComplete { result ->

@@ -29,6 +29,10 @@ export default async page => {
   await keys("Control+a");
   await visibleAfter(() => page.keyboard.insertText("文档视图跟随选区测试".repeat(28)));
   await keys("Control+a");
+  await visibleAfter(() => field("字体").selectOption("DejaVu Sans Mono"));
+  check(await field("字体").inputValue()==="DejaVu Sans Mono","Word font command");
+  await visibleAfter(() => keys("Control+z"));
+  check(await field("字体").inputValue()!=="DejaVu Sans Mono","Undo font");
   await size(96);
   check(+await field("paper").getAttribute("data-pages") > 1, "Selection must span pages");
   await size(14);

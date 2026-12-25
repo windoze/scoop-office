@@ -98,6 +98,8 @@ def notices(work, bundle, sdk, dependencies):
             )
 
         add("Cone.lock", work / "project/Cone.lock")
+        add("Lucide-LICENSE.txt", HERE.parent.parent / "packaging/Lucide-LICENSE.txt")
+        add("DejaVu-LICENSE.txt", HERE / "fonts/LICENSE")
         add("Noto-LICENSE.txt", work / "Noto-LICENSE.txt")
         add("scoop/VERSION", sdk / "VERSION")
         for license_file in sorted(ROOT.glob("LICENSE-*")):
@@ -196,6 +198,9 @@ def compile_office(work, bundle, offline):
             "--release",
             "--web-resource",
             work / FONT,
+            "--web-resource", HERE / "fonts/DejaVuSans.ttf",
+            "--web-resource", HERE / "fonts/DejaVuSerif.ttf",
+            "--web-resource", HERE / "fonts/DejaVuSansMono.ttf",
             "-o",
             work / "engine.web",
         ],

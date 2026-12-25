@@ -370,72 +370,6 @@ private class WordRoot(private val session: WordSession, scope: ComponentScope) 
 
 private struct DeskProps(val version: Long, val session: WordSession, val binding: InlineComponents)
 
-private struct Button(
-    val name: String,
-    val bounds: Rect,
-    val tab: Long = -1L,
-    val command: String? = None
-)
-
-private val pointSizes = [
-    8L,
-    9L,
-    10L,
-    11L,
-    12L,
-    14L,
-    16L,
-    18L,
-    20L,
-    24L,
-    28L,
-    32L,
-    36L,
-    40L,
-    48L,
-    54L,
-    60L,
-    72L
-]
-
-private fun sizeBox(width: Double, height: Double): Rect {
-    val x = if (width >= 860.0) 151.0 else 18.0
-    val y = 80.0
-    return Rect(x, y, 248.0, if (height > 278.0) 194.0 else 160.0)
-}
-
-private fun sizeItem(box: Rect, index: Long): Rect {
-    val width = (box.width - 16.0) / 3.0
-    val h = (box.height - 14.0) / 6.0
-    return Rect(
-        box.x + 8.0 + width * (index % 3L).toDouble(),
-        box.y + 7.0 + h * (index / 3L).toDouble(), width, h
-    )
-}
-
-private fun buttons(width: Double, selected: Long): Array<Button> {
-    val list = ArrayList<Button>()
-    val available = (width - 147.0) / tabs.size.toDouble()
-    val step = if (available > 65.0) 65.0 else if (available < 12.0) 12.0 else available
-    for (i in 0L..<tabs.size)
-        list.add(Button(tabs[i], Rect(12.0 + i.toDouble() * step, 3.0, step, 30.0), i))
-    list.add(Button("上一页", Rect(width - 132.0, 3.0, 58.0, 29.0)))
-    list.add(Button("下一页", Rect(width - 70.0, 3.0, 58.0, 29.0)))
-    val names = tools[selected]
-    val n = if (selected == 0L) names.size + 1L else names.size
-    val span = (width - 24.0) / n.toDouble()
-    val w = if (span > 79.0) 79.0 else if (span < 14.0) 14.0 else span
-    for (i in 0L..<n) {
-        val index = if (selected == 0L && i > 2L) i - 1L else i
-        val at = Rect(12.0 + w * i.toDouble(), 43.0, w - 3.0, 31.0)
-        if (selected == 0L && i == 2L)
-            list.add(Button("字号", at))
-        else
-            list.add(Button(names[index], at, command = buttonCommand(selected, index)))
-    }
-    return list.toArray()
-}
-
 private struct DeskLayout(val frame: Frame, val search: WordFindLayout?)
 
 private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
@@ -449,9 +383,8 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
     private var frame: Frame? = None
     private var width = 0.0
     private var height = 0.0
-    private var hover = ""
+    private val ribbon = OfficeRibbon(scope)
     private var autoFocus = true
-    private var choosingSize = false
     private var search: WordFindBar? = None
     private val finding: Boolean get() = tabs[session.tab] == "查找"
     private fun attachSearch(): WordFindBar {
@@ -478,6 +411,7 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
     private var connection: TextInputConnection? = None
 
     public override fun onMount() {
+        ribbon.mount()
         session.refresh = { if (scope.isMounted) scope.requestLayout() }
         session.syncInput = { if (scope.isMounted) publish() }
         val target = scope
@@ -753,69 +687,11 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
     }
 
     private fun pointer(view: Frame, at: Point, count: Int, extend: Boolean): Boolean {
-        if (!drag && choosingSize) {
-            choosingSize = false
-            val box = sizeBox(width, height)
-            for (i in 0L..<pointSizes.size)
-                if (sizeItem(box, i).contains(at)) {
-                    val px = pointSizes[i].toDouble() / 0.75
-                    editor.format { span -> span.{font: span.font.{size: px}} }
-                    return true
-                }
-            scope.requestFrame()
-            return false
-        }
         if (!drag && session.navigation.click(Size(width, height), view, at)) {
             session.follow = false
             scope.requestLayout()
             return false
         }
-        if (!drag)
-            for (b in buttons(width, session.tab)) {
-                if (!b.bounds.contains(at)) continue
-                if (input !== editor && (b.tab >= 0L || b.name == "上一页" || b.name == "下一页")) {
-                    session.actions.message = "请先确认或取消当前公式"
-                    return true
-                }
-                if (b.tab >= 0L) {
-                    if (b.name == "查找")
-                        openFind()
-                    else {
-                        session.tab = b.tab
-                        scope.requestLayout()
-                    }
-                    return false
-                }
-                if (b.name == "上一页" || b.name == "下一页") {
-                    switchPage(if (b.name == "上一页") -1L else 1L)
-                    return false
-                }
-                if (b.name == "字号") {
-                    choosingSize = true
-                    scope.requestFrame()
-                    return false
-                }
-                if (b.name == "新建" || b.name == "打开" || b.name == "另存为") {
-                    action(b.name)
-                    return false
-                }
-                when (b.command) {
-                    case Some(val id) -> {
-                        if (id.startsWith("find."))
-                            session.find.run(id)
-                        else {
-                            val payload = if (id == "review.author")
-                                scope.nativeWindow.clipboard.readText() ?: ""
-                            else
-                                ""
-                            session.actions.message = wordKit.execute(session.actions, id, payload)
-                        }
-                    }
-
-                    case None -> action(b.name)
-                }
-                return true
-            }
         when (panel) {
             case Some(val field) -> {
                 if (field.place(at, extend || drag)) drag = true
@@ -903,17 +779,7 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
 
             case Pointer(InputPointerEvent.Moved(_)) -> {
                 val p = ctx.localPosition ?: return false
-                if (!drag) {
-                    var name = ""
-                    if (p.y <= 83.0)
-                        for (item in buttons(width, session.tab))
-                            if (item.bounds.contains(p)) name = item.name
-                    if (hover != name) {
-                        hover = name
-                        scope.requestFrame()
-                    }
-                    return false
-                }
+                if (!drag) return false
                 if (!pointer(view, p, 1, true)) return false
             }
 
@@ -933,11 +799,6 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
 
             case Keyboard(val key) -> {
                 if (key.state != ElementState.Pressed || key.synthetic) return false
-                if (choosingSize) {
-                    choosingSize = false
-                    scope.requestFrame()
-                    if (key.logicalKey == LogicalKey.Named(NamedKey.Escape)) return true
-                }
                 if (input ===
                     editor &&
                     editor.marked ==
@@ -1144,7 +1005,7 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
             case None -> Unit
         }
         field!!.place(context, studio)
-        if (choosingSize) context.draw { p -> drawSizes(p.canvas, p.size) }
+        ribbon.scene(context, wordBand(context.size.width), studio, area!!) { item -> choose(item) }
         context
             .onFrameComplete { done ->
                 if (done.submission == FrameSubmission.Accepted && scope.isMounted) {
@@ -1198,16 +1059,30 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
             }
     }
 
-    private fun highlights(item: Button): Boolean {
-        if (item.tab >= 0L) return item.tab == session.tab
+    private fun paragraphState(): Format? {
+        val book = frame?.book ?: return None
+        if (book.blockRanges.size == 0L || book.story.input.stamp != editor.doc.input.stamp)
+            return None
+        val i = blockAt(book.blockRanges, editor.range.start)
+        if (i >= editor.doc.formats.size) return None
+        return Some(editor.doc.formats[i])
+    }
+
+    private fun highlights(name: String): Boolean {
         val style = editor.current
-        return when (item.name) {
+        return when (name) {
             case "加粗" -> style.font.weight >= 600
             case "斜体" -> style.font.slant == Slant.Italic
             case "下划线" -> (style.paintId and 8L) != 0L
             case "删除线" -> (style.paintId and 16L) != 0L
             case "高亮" -> (style.paintId and 32L) != 0L
-            case "字号" -> choosingSize
+            case "居左" -> paragraphState()?.paragraph?.alignment == Some(Alignment.Start)
+            case "居中" -> paragraphState()?.paragraph?.alignment == Some(Alignment.Center)
+            case "居右" -> paragraphState()?.paragraph?.alignment == Some(Alignment.End)
+            case "两端" -> paragraphState()?.paragraph?.alignment == Some(Alignment.Justify)
+            case "分散" -> paragraphState()?.paragraph?.alignment == Some(Alignment.Distribute)
+            case "项目符号" -> paragraphState()?.list == Some(ListKind.Bullet)
+            case "编号" -> paragraphState()?.list == Some(ListKind.Decimal)
             case "修订" -> editor.tracking
             case "区分大小写" -> session.actions.exactCase
             case "全词匹配" -> session.actions.whole
@@ -1215,78 +1090,120 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
         }
     }
 
-    private fun drawSizes(c: Canvas, size: Size) {
-        val box = sizeBox(size.width, size.height)
-        c.drawRoundRect(box.{y: box.y + 3.0}, 8.0, 8.0, Paint(Color(0.1, 0.15, 0.25, 0.12)))
-        c.drawRoundRect(box, 8.0, 8.0, Paint(rule))
-        c
-            .drawRoundRect(
-                Rect(box.x + 1.0, box.y + 1.0, box.width - 2.0, box.height - 2.0),
-                7.0, 7.0, Paint(Color.White)
-            )
-        val current = (editor.current.font.size * 0.75 + 0.5).toLong()
-        for (i in 0L..<pointSizes.size) {
-            val r = sizeItem(box, i)
-            val points = pointSizes[i]
-            if (points == current) c.drawRoundRect(r, 5.0, 5.0, Paint(wordBlue))
-            session
-                .studio
-                .label(
-                    c, points.toString() + " pt", r.x + 19.0, r.y + (r.height - 17.0) * 0.5,
-                    12.0, if (points == current) Color.White else ink, points == current
-                )
+    private fun wordBand(w: Double): OfficeBand {
+        val b = OfficeBand(w, wordBlue, Color(0.864, 0.921, 0.993))
+        if (w >= 745.0) {
+            b.quick("下一页", "下一页", 62.0)
+            b.quick("上一页", "上一页", 62.0)
         }
+        b.tabs(tabs, session.tab)
+        if (session.tab != 0L) {
+            for (i in 0L..<tools[session.tab].size) {
+                val name = tools[session.tab][i]
+                val id = buttonCommand(session.tab, i)
+                b.tool(id ?: name, name, highlights(name), kind = if (id != None) "command" else "")
+            }
+        } else {
+            val style = editor.current
+            val family = if (style.font.families.size == 0L)
+                "sans-serif"
+            else
+                style.font.families[0L]
+            val color = if (style.paintId >= 1073741824L)
+                ((style.paintId / 64L) and 0xffffffL)
+                    .toString(16)
+                    .padStart(6L, '0')
+                    .uppercaseAscii()
+            else
+                "172033"
+            b.tool("撤销", "撤销", enabled = editor.canUndo)
+            b.tool("重做", "重做", enabled = editor.canRedo)
+            b.gap()
+            b.tool("粘贴", "粘贴")
+            b.tool("复制", "复制", enabled = editor.range.start != editor.range.end)
+            b.tool("剪切", "剪切", enabled = editor.range.start != editor.range.end)
+            b.gap()
+            b.tool("font", "字体", kind = "family", value = family)
+            b
+                .tool(
+                    "size",
+                    "字号",
+                    kind = "size",
+                    value = (style.font.size * 0.75 + 0.5).toLong().toString()
+                )
+            for (name in ["字号+", "字号−", "加粗", "斜体", "下划线", "删除线"])
+                b.tool(name, name, highlights(name))
+            b.tool("color", "字色", kind = "colors", value = color)
+            b.tool("高亮", "高亮", highlights("高亮"))
+            b.gap()
+            for (name in ["居左", "居中", "居右", "两端", "项目符号", "编号"])
+                b.tool(name, name, highlights(name))
+            b.gap()
+            for (name in ["正文样式", "标题 1", "标题 2", "清除格式", "全选", "上标", "下标", "标题", "正文"])
+                b.tool(name, name)
+            if (w < 745.0) {
+                b.tool("上一页", "上一页")
+                b.tool("下一页", "下一页")
+            }
+        }
+        return b
+    }
+
+    private fun choose(item: BarItem) {
+        if (session.closed || session.bridge.reading) return
+        val name = item.id
+        if (input !== editor && (item.tab >= 0L || name == "上一页" || name == "下一页")) {
+            session.actions.message = "请先确认或取消当前公式"
+            scope.requestFrame()
+            return
+        }
+        if (item.tab >= 0L) {
+            if (item.title == "查找") openFind() else session.tab = item.tab
+            scope.requestLayout()
+            return
+        }
+        if (name == "上一页" || name == "下一页") {
+            switchPage(if (name == "上一页") -1L else 1L)
+            return
+        }
+        if (name.startsWith("find."))
+            session.find.run(name)
+        else if (item.kind == "command") {
+            val payload = if (name == "review.author")
+                scope.nativeWindow.clipboard.readText() ?: ""
+            else
+                ""
+            session.actions.message = wordKit.execute(session.actions, name, payload)
+        } else
+            when (name) {
+                case "粘贴" -> {
+                    val _ = command(frame!!.book, TextEditCommand.Paste)
+                }
+
+                case "复制" -> copy(false)
+                case "剪切" -> copy(true)
+                case "font" -> applyWordFamily(editor, item.value)
+
+                case "size" -> {
+                    val px = (item.value.toLongOrNone() ?: return).toDouble() / 0.75
+                    editor.format { style -> style.{font: style.font.{size: px}} }
+                }
+
+                case "color" -> {
+                    val value = (item.value.toLongOrNone(16) ?: return) * 64L + 1073741824L
+                    editor.format { style -> style.{paintId: value + (style.paintId and 56L)} }
+                }
+
+                case "清除格式" -> editor.format { _ -> body }
+                case _ -> action(name)
+            }
+        session.update()
+        publish()
     }
 
     private fun chrome(c: Canvas, size: Size, layout: Frame) {
-        val studio = session.studio
         val w = size.width
         session.navigation.background(c, size, layout)
-        c.drawRect(Rect(0.0, 0.0, w, 83.0), Paint(Color.White))
-        c.drawRect(Rect(0.0, 34.0, w, 1.0), Paint(Color(0.925, 0.937, 0.950)))
-        c.drawRect(Rect(0.0, 82.0, w, 1.0), Paint(rule))
-        for (item in buttons(w, session.tab)) {
-            val b = item.bounds
-            val selected = highlights(item)
-            val muted = (item.name == "撤销" && !editor.canUndo) ||
-                (item.name == "重做" && !editor.canRedo)
-            if (item.tab >= 0L) {
-                if (selected)
-                    c
-                        .drawRoundRect(
-                            Rect(b.x + 8.0, 31.5, b.width - 16.0, 3.0),
-                            1.5, 1.5, Paint(wordBlue)
-                        )
-            } else if (selected || hover == item.name || item.name == "字号") {
-                c
-                    .drawRoundRect(
-                        b,
-                        5.0,
-                        5.0,
-                        Paint(if (selected) Color(0.875, 0.919, 0.989) else wash)
-                    )
-            }
-            val label = if (item.name == "字号")
-                (editor.current.font.size * 0.75 + 0.5).toLong().toString() + " pt  ▾"
-            else
-                item.name
-            val cells = if (item.name == "字号") 3.8 else label.charLength.toDouble()
-            val fit = (b.width - 4.0) / cells
-            val font = if (fit < 9.5) 9.5 else if (fit < 12.8) fit else 12.8
-            val x = b.x + (b.width - cells * font) * 0.5
-            val color = if (muted)
-                Color(0.65, 0.70, 0.76)
-            else if (selected || hover == item.name) wordBlue else ink
-            c
-                .withState { layer ->
-                    layer.clipRect(b)
-                    studio
-                        .label(
-                            layer, label, x, b.y + (b.height - font * 1.34) * 0.5,
-                            font, color, selected || item.name == "加粗"
-                        )
-                }
-        }
         panel?.paint(c, w)
         val pending = editor.doc.changes.size
         val text = if (session.actions.message != "")
@@ -1294,4 +1211,14 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
         else if (pending > 0L) pending.toString() + " 处待处理修订" else ""
         session.navigation.footer(c, size, layout, text)
     }
+}
+
+internal fun applyWordFamily(editor: Editor, name: String) {
+    editor
+        .format { style ->
+            // DOCX has separate Latin and East Asian font slots. Assign both
+            // when a user explicitly chooses one family for a mixed selection.
+            val names = if (name == "sans-serif") ["sans-serif"] else [name, name, "sans-serif"]
+            style.{font: style.font.{families: names}}
+        }
 }

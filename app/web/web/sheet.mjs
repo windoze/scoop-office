@@ -1,3 +1,5 @@
+import { fontPicker, syncFont, fontCSS } from "./type-controls.mjs";
+import { decorate } from "./icons.mjs";
 import { recalculate } from "./calculate.mjs";
 
 function columnName(index) {
@@ -70,14 +72,29 @@ export function sheetExample(blank = false) {
 }
 
 const toolbarHTML = `
-  <button class="edit" title="加粗" data-property="bold"><b>B</b></button>
-  <button class="edit" title="斜体" data-property="italic"><i>I</i></button>
+  <input type="number" min="1" max="400" step="any" class="edit sheet-size" aria-label="字号（磅）" title="字号（磅）">
+  <span class="sep edit"></span>
+  <button class="edit" title="加粗" data-property="bold"></button>
+  <button class="edit" title="斜体" data-property="italic"></button>
+  <button class="edit" title="下划线" data-property="underline"></button>
+  <button class="edit" title="删除线" data-property="strike"></button>
+  <label class="edit swatch">字色<input type="color" value="#1d343b" aria-label="字体颜色"></label>
   <label class="edit swatch">填充<input type="color" value="#def3ea" aria-label="单元格填充"></label>
-  <span class="sep edit"></span><button class="edit" id="sum">∑ 求和</button>
+  <span class="sep edit"></span>
+  <button class="edit" title="居左" data-align="left"></button>
+  <button class="edit" title="居中" data-align="center"></button>
+  <button class="edit" title="居右" data-align="right"></button>
+  <button class="edit" title="百分比" id="percent"></button>
+  <button class="edit" id="sum">∑ 求和</button>
   <button class="edit" id="merge">合并</button><span id="sheet-info"></span>`;
 
 export function mountSheet({ host, toolbar, model, reading, change, notify }) {
   toolbar.innerHTML = toolbarHTML;
+  const family=fontPicker(font => setStyle({font}));
+  const fontSize=toolbar.querySelector(".sheet-size");
+  toolbar.prepend(family);
+  for(const button of toolbar.querySelectorAll("button[title]")) decorate(button,button.title);
+  fontSize.onchange=()=>{ if(+fontSize.value>0) setStyle({size:clamp(+fontSize.value,1,400)}); else position(); };
   host.innerHTML = `
     <div class="formula-row">
       <input id="address" aria-label="名称框" spellcheck="false"><span class="sep"></span>
@@ -152,7 +169,8 @@ export function mountSheet({ host, toolbar, model, reading, change, notify }) {
         if (item) Object.assign(el.style, {
           fontWeight:style.bold ? "650" : "", fontStyle:style.italic?"italic":"",
           color:color(style.color), backgroundColor:color(style.background),
-          fontSize:clamp((style.size||11)*1.23,10,25)+"px",
+          fontSize:clamp((style.size||11)*4/3,1,534)+"px", fontFamily:fontCSS(style.font),
+          textDecoration:[style.underline?"underline":"",style.strike?"line-through":""].join(" ").trim(),
           textAlign:["left","center","right"].includes(style.align) ? style.align :
             item.kind==="number" ? "right" : "left"
         });
@@ -184,6 +202,14 @@ export function mountSheet({ host, toolbar, model, reading, change, notify }) {
     const [a,b,d,e]=range();
     ref.value=address(a,b) + (a===d && b===e ? "" : ":"+address(d,e));
     formula.value=currentText();
+    const style=styleOf(selected());
+    syncFont(family,style.font||"Calibri");
+    fontSize.value=style.size||11;
+    toolbar.querySelector('[aria-label="字体颜色"]').value=color(style.color)||"#1d343b";
+    toolbar.querySelector('[aria-label="单元格填充"]').value=color(style.background)||"#def3ea";
+    for(const button of toolbar.querySelectorAll("[data-align]"))
+      button.setAttribute("aria-pressed",style.align===button.dataset.align);
+    toolbar.querySelector("#percent").setAttribute("aria-pressed",style.format==="0%");
     for(const button of toolbar.querySelectorAll("[data-property]"))
       button.setAttribute("aria-pressed",!!styleOf(selected())[button.dataset.property]);
     toolbar.querySelector("#merge").textContent=box(row,col) ? "取消合并" : "合并";
@@ -282,16 +308,22 @@ export function mountSheet({ host, toolbar, model, reading, change, notify }) {
     const styles=model.styles, remap=new Map();
     const values=forSelection((cell,r,c)=>{
       const id=cell?.style||0;
-      if(!remap.has(id))remap.set(id,styles.push({...styles[id],...options})-1);
+      if(!remap.has(id)){
+        const same=Object.keys(options).every(k=>styles[id]?.[k]===options[k]);
+        remap.set(id,same?id:styles.push({...styles[id],...options})-1);
+      }
       return {...(cell||entry({},r,c,"")),style:remap.get(id)};
     });
-    if(values)patch(values);
+    if(values)patch(values.filter(c=>c.style!==(cells.get(key(c.row,c.col))?.style||0)));
   }
   for(const button of toolbar.querySelectorAll("[data-property]"))button.onclick=()=>{
     const prop=button.dataset.property;
     setStyle({[prop]:!styleOf(selected())[prop]});
   };
-  toolbar.querySelector("input[type=color]").onchange=e=>setStyle({background:e.target.value.slice(1).toUpperCase()});
+  toolbar.querySelector('[aria-label="单元格填充"]').onchange=e=>setStyle({background:e.target.value.slice(1).toUpperCase()});
+  toolbar.querySelector('[aria-label="字体颜色"]').onchange=e=>setStyle({color:e.target.value.slice(1).toUpperCase()});
+  for(const button of toolbar.querySelectorAll("[data-align]"))button.onclick=()=>setStyle({align:button.dataset.align});
+  toolbar.querySelector("#percent").onclick=()=>setStyle({format:styleOf(selected()).format==="0%"?"General":"0%"});
   toolbar.querySelector("#merge").onclick=()=>{
     const previous=merges, target=sheet, region=box(row,col);
     const [a,b,d,e]=range();
@@ -353,7 +385,7 @@ export function mountSheet({ host, toolbar, model, reading, change, notify }) {
   };
   grid.onpointermove=e=>{if(dragging)point(e,true);};
   grid.onlostpointercapture=()=>{dragging=false;};
-  grid.ondblclick=()=>{formula.focus();formula.select();};
+  grid.ondblclick=e=>{if(e.target.closest(".grid-cell")){formula.focus();formula.select();}};
   grid.onscroll=schedule;
   grid.onkeydown=event=>{
     const delta={ArrowUp:[-1,0],ArrowDown:[1,0],ArrowLeft:[0,-1],ArrowRight:[0,1],Tab:[0,event.shiftKey?-1:1],Enter:[1,0]};

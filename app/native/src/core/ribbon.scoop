@@ -1,0 +1,769 @@
+package scoop.examples.wordlite
+
+import scoop.graphics.*
+import scoop.surface.*
+import scoop.text.*
+import scoop.text.layout.*
+import scoop.text.layout.skia.*
+import scoop.ui.*
+import scoop.window.*
+
+internal val barBase = Color(0.944, 0.954, 0.972)
+
+private val barLine = Color(0.849, 0.871, 0.904)
+
+private val barMute = Color(0.63, 0.665, 0.71)
+
+private val barTint = Color(0.918, 0.935, 0.957)
+
+private val barSizes = [
+    "8",
+    "9",
+    "10",
+    "11",
+    "12",
+    "14",
+    "16",
+    "18",
+    "20",
+    "22",
+    "24",
+    "26",
+    "28",
+    "32",
+    "36",
+    "40",
+    "44",
+    "48",
+    "54",
+    "60",
+    "72",
+    "96"
+]
+
+private val barSwatches = [
+    "172033",
+    "465265",
+    "808A9A",
+    "B6C2D1",
+    "E6EBF2",
+    "FFFFFF",
+    "A42432",
+    "DC3545",
+    "E97728",
+    "F5BF27",
+    "188453",
+    "087C80",
+    "173E88",
+    "2466CF",
+    "3496CE",
+    "693CC6",
+    "AA3F83",
+    "77351F",
+    "FFDFDF",
+    "FFEBD3",
+    "FFF6C4",
+    "D9F3E3",
+    "DCEBFE",
+    "EDDFEF"
+]
+
+private fun shade(hex: String): Color {
+    val rgb = hex.toLongOrNone(16) ?: return ink
+    return Color(
+        (rgb / 65536L).toDouble() / 255.0,
+        ((rgb / 256L) and 255L).toDouble() / 255.0,
+        (rgb and 255L).toDouble() / 255.0
+    )
+}
+
+private fun cells(t: String): Double {
+    var w = 0.0
+    for (ch in t)
+        w += if (ch.code > 255) 1.0 else if (ch == ' ') 0.32 else 0.57
+    return w
+}
+
+private fun boxLabel(
+    c: Canvas,
+    s: Studio,
+    r: Rect,
+    name: String,
+    font: Double,
+    tone: Color,
+    bold: Boolean = false,
+    left: Boolean = false
+) {
+    val start = if (left) r.x + 9.0 else r.x + (r.width - cells(name) * font) * 0.5
+    c
+        .withState { layer ->
+            layer.clipRect(r)
+            s.label(layer, name, start, r.y + (r.height - font * 1.34) * 0.5, font, tone, bold)
+        }
+}
+
+private fun line(
+    c: Canvas,
+    x: Double,
+    y: Double,
+    a: Double,
+    b: Double,
+    tone: Color,
+    weight: Double = 1.5
+) {
+    c.drawLine(Point(x, y), Point(a, b), Paint(tone, PaintingStyle.Stroke, weight))
+}
+
+private fun caretDown(c: Canvas, x: Double, y: Double, color: Color) {
+    line(c, x - 3.5, y - 1.5, x, y + 2.0, color)
+    line(c, x, y + 2.0, x + 3.5, y - 1.5, color)
+}
+
+internal struct BarItem(
+    val id: String,
+    val title: String,
+    val rect: Rect,
+    val on: Boolean = false,
+    val enabled: Boolean = true,
+    val kind: String = "",
+    val value: String = "",
+    val tab: Long = -1L
+)
+
+private fun glyph(c: Canvas, studio: Studio, b: BarItem, color: Color, icons: OfficeIcons) {
+    val r = b.rect
+    val x = r.x + r.width * 0.5
+    val y = r.y + r.height * 0.5
+    val t = b.title
+    if (b.kind == "family" || b.kind == "size") {
+        boxLabel(
+            c,
+            studio,
+            r.{width: r.width - 16.0},
+            if (b.kind == "family") familyLabel(b.value) else b.value,
+            13.5,
+            color,
+            false,
+            true
+        )
+        caretDown(c, r.x + r.width - 12.0, y, color)
+    } else if ((b.kind == "colors" || b.kind == "tint")) {
+        val left = r.x + 15.0
+        icons.draw(c, t, left, y - 2.5, 17.0, color)
+        c
+            .drawRect(
+                Rect(left - 8.0, y + 7.0, 16.0, 3.0),
+                Paint(if (!b.enabled) barMute else if (b.value == "") color else shade(b.value))
+            )
+        caretDown(c, r.x + r.width - 9.0, y, color)
+    } else if (b.tab < 0L && compact(t)) {
+        icons.draw(c, t, x, y, 18.0, color, if (t == "加粗") 2.85 else 1.95)
+        if (t == "高亮")
+            c.drawRect(Rect(x - 7.0, y + 10.0, 14.0, 2.0), Paint(Color(0.95, 0.68, 0.08)))
+    } else if (b.tab < 0L && lucidePath(t) != "" && r.width > cells(t) * 13.0 + 28.0) {
+        icons.draw(c, t, r.x + 16.0, y, 16.5, color)
+        boxLabel(
+            c,
+            studio,
+            r.{x: r.x + 19.0, width: r.width - 19.0},
+            t,
+            13.0,
+            color,
+            b.on || b.kind == "primary"
+        )
+    } else
+        boxLabel(
+            c,
+            studio,
+            r,
+            t,
+            if (b.tab >= 0L) 13.5 else 13.0,
+            color,
+            b.on || b.kind == "primary"
+        )
+}
+
+private fun compact(title: String): Boolean = when (title) {
+    case "撤销" -> true
+    case "重做" -> true
+    case "复制" -> true
+    case "粘贴" -> true
+    case "剪切" -> true
+    case "加粗" -> true
+    case "斜体" -> true
+    case "下划线" -> true
+    case "删除线" -> true
+    case "高亮" -> true
+    case "字号+" -> true
+    case "字号−" -> true
+    case "居左" -> true
+    case "居中" -> true
+    case "居右" -> true
+    case "两端" -> true
+    case "项目符号" -> true
+    case "编号" -> true
+    case "更多" -> true
+    case "上标" -> true
+    case "下标" -> true
+    case "百分比" -> true
+    else -> false
+}
+
+/** The same rectangles drive painting, pointer routing and overflow. */
+internal class OfficeBand(val width: Double, val accent: Color, val soft: Color) {
+    val controls = ArrayList<BarItem>()
+    val overflow = ArrayList<BarItem>()
+    private var cursor = 16.0
+    private var offset = 14.0
+    private var right = width - 14.0
+    private var cropped = false
+
+    fun quick(id: String, title: String, w: Double, active: Boolean = false) {
+        if (right - w < 90.0) return
+        right -= w
+        controls.add(BarItem(id, title, Rect(right, 2.0, w, 29.0), active))
+    }
+    fun tabs(titles: Array<String>, selected: Long) {
+        val fit = (right - offset) / titles.size.toDouble()
+        val w = if (fit > 72.0) 72.0 else if (fit < 56.0) 56.0 else fit
+        for (i in 0L..<titles.size) {
+            val b = BarItem(
+                "tab" + i.toString(),
+                titles[i],
+                Rect(offset, 0.0, w, 33.0),
+                i == selected,
+                tab = i
+            )
+            if (offset + w <= right + 0.1) controls.add(b) else overflow.add(b)
+            offset += w
+        }
+    }
+    fun gap() {
+        cursor += 13.0
+    }
+    fun tool(
+        id: String,
+        title: String,
+        on: Boolean = false,
+        enabled: Boolean = true,
+        kind: String = "",
+        value: String = ""
+    ) {
+        val w = when (kind) {
+            case "family" -> if (width >= 820.0) 154.0 else 120.0
+            case "size" -> 63.0
+            case "colors" -> 44.0
+            case "tint" -> 44.0
+            else ->
+                if (compact(title))
+                    32.0
+                else
+                    (if (lucidePath(title) != "") 38.0 else 18.0) + cells(title) * 13.0
+        }
+        val item = BarItem(id, title, Rect(cursor, 42.0, w, 31.0), on, enabled, kind, value)
+        if (cropped || cursor + w > width - 55.0) {
+            overflow.add(item)
+            cropped = true
+        } else {
+            controls.add(item)
+            cursor += w + 3.0
+        }
+    }
+    fun finish() {
+        if (overflow.size >
+            0L &&
+            (controls.size == 0L || controls[controls.size - 1L].id != "overflow")
+        )
+            controls.add(BarItem("overflow", "更多", Rect(width - 50.0, 42.0, 35.0, 31.0)))
+    }
+    fun hit(p: Point): BarItem? {
+        for (b in controls)
+            if (b.rect.contains(p)) return Some(b)
+        return None
+    }
+    fun position(id: String): Rect {
+        for (b in controls)
+            if (b.id == id) return b.rect
+        return Rect(width - 62.0, 42.0, 44.0, 31.0)
+    }
+    fun paint(c: Canvas, s: Studio, hot: String, opened: String, icons: OfficeIcons) {
+        c.drawRect(Rect(0.0, 0.0, width, 83.0), Paint(barBase))
+        c.drawRoundRect(Rect(7.0, 34.0, width - 14.0, 48.0), 8.0, 8.0, Paint(barLine))
+        c.drawRoundRect(Rect(7.0, 34.0, width - 14.0, 47.0), 8.0, 8.0, Paint(Color.White))
+        var end = 0.0
+        for (b in controls) {
+            val r = b.rect
+            val hover = b.id == hot && b.enabled
+            val strong = b.kind == "primary" && b.enabled
+            val active = b.on || opened == b.id
+            val box = b.kind == "family" || b.kind == "size"
+            if (r.y > 34.0 && b.id != "overflow") {
+                if (end > 0.0 && r.x - end > 10.0)
+                    c.drawRect(Rect(r.x - 8.0, r.y + 4.0, 1.0, 23.0), Paint(barLine))
+                end = r.x + r.width
+            }
+            if (b.tab >= 0L) {
+                if (active)
+                    c
+                        .drawRoundRect(
+                            Rect(r.x + 10.0, 30.5, r.width - 20.0, 3.0),
+                            1.5,
+                            1.5,
+                            Paint(accent)
+                        )
+            } else if (strong || active || hover) {
+                c
+                    .drawRoundRect(
+                        r,
+                        5.0,
+                        5.0,
+                        Paint(if (strong) accent else if (active) soft else barTint)
+                    )
+            }
+            if (box)
+                c
+                    .drawRoundRect(
+                        r,
+                        5.0,
+                        5.0,
+                        Paint(if (hover || active) accent else barLine, PaintingStyle.Stroke, 1.0)
+                    )
+            glyph(
+                c,
+                s,
+                b,
+                if (!b.enabled)
+                    barMute
+                else if (strong) Color.White else if (active || hover) accent else ink, icons
+            )
+        }
+    }
+}
+
+// Menus get their own non-IME focus area. A search or a size entry must
+// never become an edit in the document hidden underneath.
+internal class OfficeRibbon(private val scope: ComponentScope) {
+    var tab = 0L
+    private val area = scope
+        .createArea(focusable = true) { ctx, event ->
+            if (ctx.phase == RoutedPhase.Notification) {
+                when (event) {
+                    case Pointer(InputPointerEvent.Left(_)) ->
+                        if (hot != "") {
+                            hot = ""
+                            scope.requestFrame()
+                        }
+                    case _ -> Unit
+                }
+            }
+        }
+    private val icons = scope.resource { OfficeIcons() }
+    private var hot = ""
+    private var opened: BarItem? = None
+    private var list: Array<BarItem> = []
+    private var query = ""
+    private var cursor = 0L
+    private var first = 0L
+    private var available = 0L
+    private var popup = Rect(0.0, 0.0, 1.0, 1.0)
+    private var band: OfficeBand? = None
+    private var focus: InputArea? = None
+    private var apply: (BarItem) -> Unit = { _ -> Unit }
+    private var families: Array<String> = []
+    private var windowHeight = 0.0
+    private var preview: Array<ParagraphFragment> = []
+    private var recent = ""
+    private val colors: Boolean get() = opened?.kind == Some("colors")
+    private val search: Boolean
+        get() = opened?.kind == Some("family") || opened?.kind == Some("size")
+    private val columns: Long get() = if (colors) 6L else 1L
+    private val lineHeight: Double get() = if (colors) 29.0 else 31.0
+    private val head: Double get() = if (search) 43.0 else 7.0
+    fun reset() {
+        clear()
+        tab = 0L
+    }
+    private fun clear() {
+        opened = None
+        list = []
+        first = 0L
+        cursor = 0L
+        query = ""
+        hot = ""
+    }
+    private fun dismiss() {
+        clear()
+        focus?.requestFocus()
+        scope.requestFrame()
+    }
+    private fun select(b: BarItem) {
+        if (!b.enabled) return
+        if (b.kind == "family" || b.kind == "size" || b.kind == "colors" || b.id == "overflow") {
+            clear()
+            opened = Some(b)
+            filter()
+            area.requestFocus()
+            scope.requestFrame()
+            return
+        }
+        if (b.kind == "option" && opened?.kind == Some("family")) recent = b.value
+        dismiss()
+        if (b.tab >= 0L) tab = b.tab
+        apply(b)
+    }
+    private fun filter() {
+        val item = opened ?: return
+        val items = ArrayList<BarItem>()
+        val layout = band!!
+        var width = 184.0
+        if (item.id == "overflow") {
+            for (b in layout.overflow)
+                items.add(b)
+        } else {
+            val choices = when (item.kind) {
+                case "colors" -> barSwatches
+                case "size" -> barSizes
+                else -> families
+            }
+            width = when (item.kind) {
+                case "colors" -> 190.0
+                case "size" -> 149.0
+                else -> 285.0
+            }
+            if (item.kind == "family" && recent != "" && query == "")
+                items
+                    .add(
+                        item.{
+                            value: recent,
+                            title: familyLabel(recent) + "  ·  最近",
+                            on: item.value == recent,
+                            kind: "option"
+                        }
+                    )
+            for (name in choices) {
+                if (item.kind == "family" && name == recent && query == "") continue
+                val text = if (item.kind == "family")
+                    familyLabel(name)
+                else if (item.kind == "size") name + " pt" else name
+                if (query !=
+                    "" &&
+                    !name.lowercaseAscii().contains(query.lowercaseAscii()) &&
+                    !text.contains(query)
+                )
+                    continue
+                items.add(item.{value: name, title: text, on: item.value == name, kind: "option"})
+            }
+        }
+        list = items.toArray()
+        cursor = 0L
+        for (i in 0L..<list.size)
+            if (list[i].on) cursor = i
+        first = 0L
+        resize(width)
+        reveal()
+    }
+    private fun resize(desired: Double) {
+        val item = opened ?: return
+        val layout = band!!
+        val width = if (desired > layout.width - 16.0) layout.width - 16.0 else desired
+        val total = (list.size + columns - 1L) / columns
+        val room = ((windowHeight - 92.0 - head) / lineHeight).toLong()
+        val cap = if (room < 1L) 1L else if (room > 10L) 10L else room
+        available = if (total < 1L) 1L else if (total < cap) total else cap
+        val left = if (item.rect.x + width + 8.0 > layout.width)
+            layout.width - width - 8.0
+        else
+            item.rect.x
+        popup = Rect(
+            if (left < 8.0) 8.0 else left,
+            78.0,
+            width,
+            head + available.toDouble() * lineHeight + 7.0
+        )
+        clampFirst()
+    }
+    private fun clampFirst() {
+        val end = (list.size + columns - 1L) / columns - available
+        if (first > end) first = end
+        if (first < 0L) first = 0L
+    }
+    private fun reveal() {
+        val row = cursor / columns
+        if (first > row) first = row
+        if (first + available <= row) first = row - available + 1L
+        clampFirst()
+    }
+    private fun row(i: Long): Rect {
+        val w = (popup.width - 14.0) / columns.toDouble()
+        return Rect(
+            popup.x + 7.0 + (i % columns).toDouble() * w,
+            popup.y + head + (i / columns - first).toDouble() * lineHeight,
+            w,
+            lineHeight
+        )
+    }
+    private fun index(p: Point): Long {
+        for (i in first * columns..<(first + available) * columns)
+            if (i < list.size && row(i).contains(p)) return i
+        return -1L
+    }
+    private fun click(p: Point) {
+        if (opened != None && popup.contains(p)) {
+            val i = index(p)
+            if (i >= 0L) select(list[i])
+            return
+        }
+        val candidate = band!!.hit(p)
+        if (candidate == None || candidate?.id == opened?.id) dismiss() else select(candidate!!)
+    }
+    private fun move(p: Point) {
+        if (opened != None && popup.contains(p)) {
+            val next = index(p)
+            if (next >= 0L && cursor != next) {
+                cursor = next
+                scope.requestFrame()
+            }
+            return
+        }
+        val id = band!!.hit(p)?.id ?: ""
+        if (hot != id) {
+            hot = id
+            scope.requestFrame()
+        }
+    }
+    private fun keyDown(key: KeyEvent) {
+        val current = opened ?: return
+        if (key.state != ElementState.Pressed || key.synthetic) return
+        when (key.logicalKey) {
+            case Named(NamedKey.Escape) -> dismiss()
+            case Named(NamedKey.ArrowDown) -> cursor += columns
+            case Named(NamedKey.ArrowUp) -> cursor -= columns
+            case Named(NamedKey.ArrowLeft) -> cursor -= 1L
+            case Named(NamedKey.ArrowRight) -> cursor += 1L
+            case Named(NamedKey.Home) -> cursor = 0L
+            case Named(NamedKey.End) -> cursor = list.size - 1L
+
+            case Named(NamedKey.Enter) -> {
+                if (current.kind == "size" && query != "") {
+                    val n = query.toLongOrNone() ?: 0L
+                    if (n >= 1L && n <= 400L) select(current.{value: n.toString(), kind: "option"})
+                } else if (cursor >= 0L && cursor < list.size) select(list[cursor])
+                return
+            }
+
+            case Named(NamedKey.Backspace) ->
+                if (search && query != "") {
+                    query = query.substring(0L, query.charLength - 1L)
+                    filter()
+                }
+            case Character(val text) ->
+                if (search &&
+                    !key.modifiers.control &&
+                    !key.modifiers.superKey &&
+                    query.charLength <
+                    40L
+                ) {
+                    if (current.kind == "family" || text.toLongOrNone() != None) {
+                        query += text
+                        filter()
+                    }
+                }
+            case _ -> return
+        }
+        if (cursor >= list.size) cursor = list.size - 1L
+        if (cursor < 0L) cursor = 0L
+        reveal()
+        scope.requestFrame()
+    }
+    fun mount() {
+        area.scope.defaultAction = { ctx, event ->
+            when (event) {
+                case Pointer(
+                    InputPointerEvent.Button(_, MouseButton.Left, ElementState.Pressed, _)
+                ) -> {
+                    when (ctx.localPosition) {
+                        case Some(val p) -> click(p)
+                        case None -> Unit
+                    }
+                    ctx.consume()
+                }
+
+                case Pointer(InputPointerEvent.Moved(_)) ->
+                    when (ctx.localPosition) {
+                        case Some(val p) -> move(p)
+                        case None -> Unit
+                    }
+                case Pointer(InputPointerEvent.Wheel(_, val delta, _, _)) ->
+                    if (opened != None) {
+                        val dy = when (delta) {
+                            case Lines(_, val y) -> y * 2.0
+                            case Pixels(_, val y) -> y / 20.0
+                        }
+                        if (dy != 0.0) {
+                            first -= if (dy > 0.0 && dy < 1.0)
+                                1L
+                            else if (dy < 0.0 && dy > -1.0) -1L else dy.toLong()
+                            clampFirst()
+                            scope.requestFrame()
+                        }
+                        ctx.consume()
+                    }
+                case Keyboard(val key) ->
+                    if (opened != None) {
+                        keyDown(key)
+                        ctx.consume()
+                    }
+                case _ -> Unit
+            }
+        }
+    }
+    private fun sample(c: Canvas, s: Studio, name: String, x: Double, y: Double) {
+        if (preview.size == 0L) {
+            preview = Array<ParagraphFragment>(families.size) { i ->
+                val family = families[i]
+                val nameStyle = body.{font: face.{size: 15.0, families: [family, "sans-serif"]}}
+                s.layout.prepare(plainParagraph(SourceStamp(0L, 0L), "Aa 文", nameStyle)).natural()
+            }
+        }
+        for (i in 0L..<families.size)
+            if (families[i] == name) {
+                s.renderer.draw(c, preview[i], Point(x, y), uniformPalette(PaintStyle(ink)))
+                return
+            }
+    }
+    private fun menu(c: Canvas, s: Studio, data: OfficeBand) {
+        val b = opened ?: return
+        val r = popup
+        c
+            .drawRoundRect(
+                r.{x: r.x + 1.0, y: r.y + 5.0},
+                9.0,
+                9.0,
+                Paint(Color(0.10, 0.16, 0.25, 0.12))
+            )
+        c.drawRoundRect(r, 8.0, 8.0, Paint(Color.White))
+        c.drawRoundRect(r, 8.0, 8.0, Paint(barLine, PaintingStyle.Stroke, 1.0))
+        if (search) {
+            val hint = if (b.kind == "family") "键入字体名称搜索" else "输入 1–400 pt"
+            val title = if (query == "") hint else query
+            boxLabel(
+                c,
+                s,
+                Rect(r.x + 6.0, r.y + 3.0, r.width - 12.0, 33.0),
+                title,
+                12.5,
+                if (query == "") faint else ink,
+                left = true
+            )
+            c.drawRect(Rect(r.x + 12.0, r.y + 36.0, r.width - 24.0, 1.0), Paint(data.accent))
+        }
+        if (list.size == 0L)
+            boxLabel(
+                c,
+                s,
+                row(0L),
+                if (b.kind == "size")
+                    (
+                        if ((query.toLongOrNone() ?: 0L) >=
+                            1L &&
+                            (query.toLongOrNone() ?: 0L) <=
+                            400L
+                        )
+                            "按回车应用"
+                        else
+                            "请输入 1–400"
+                    )
+                else
+                    "未找到字体",
+                12.0,
+                faint
+            )
+        for (i in first * columns..<(first + available) * columns) {
+            if (i >= list.size) break
+            val item = list[i]
+            val box = row(i)
+            if (item.on || i == cursor)
+                c.drawRoundRect(box, 4.0, 4.0, Paint(if (item.on) data.soft else barTint))
+            if (colors) {
+                val tile = Rect(box.x + 3.0, box.y + 3.0, box.width - 6.0, box.height - 6.0)
+                c.drawRoundRect(tile, 4.0, 4.0, Paint(shade(item.value)))
+                c
+                    .drawRoundRect(
+                        tile,
+                        4.0,
+                        4.0,
+                        Paint(
+                            if (i == cursor || item.on) data.accent else barLine,
+                            PaintingStyle.Stroke,
+                            if (i == cursor || item.on) 2.0 else 0.6
+                        )
+                    )
+            } else {
+                val title = if (item.tab >= 0L) "切换到 " + item.title else item.title
+                val font = b.kind == "family"
+                boxLabel(
+                    c,
+                    s,
+                    if (font) box.{width: box.width - 64.0} else box,
+                    title,
+                    13.5,
+                    if (!item.enabled) barMute else if (item.on) data.accent else ink,
+                    item.on,
+                    true
+                )
+                if (font) sample(c, s, item.value, box.x + box.width - 57.0, box.y + 5.0)
+            }
+        }
+        if (list.size > available * columns) {
+            val scale = available.toDouble() *
+                lineHeight /
+                ((list.size + columns - 1L) / columns).toDouble()
+            c
+                .drawRoundRect(
+                    Rect(
+                        r.x + r.width - 5.0,
+                        r.y + head + first.toDouble() * scale,
+                        3.0,
+                        available.toDouble() * scale
+                    ),
+                    1.5,
+                    1.5,
+                    Paint(barMute)
+                )
+        }
+    }
+    fun scene(
+        context: SceneContext,
+        data: OfficeBand,
+        studio: Studio,
+        owner: InputArea,
+        command: (BarItem) -> Unit
+    ) {
+        data.finish()
+        apply = command
+        focus = Some(owner)
+        band = Some(data)
+        windowHeight = context.size.height
+        if (families.size == 0L) families = officeFamilies(studio.faces.pack)
+        if (opened != None) resize(popup.width)
+        context.place(area, Rect(0.0, 0.0, data.width, if (opened != None) windowHeight else 83.0))
+        context
+            .draw { frame ->
+                data.paint(frame.canvas, studio, hot, opened?.id ?: "", icons)
+                if (opened == None && hot != "") {
+                    for (item in data.controls) {
+                        if (item.id != hot || item.tab >= 0L || !compact(item.title)) continue
+                        val width = cells(item.title) * 12.0 + 24.0
+                        val center = item.rect.x + item.rect.width * 0.5
+                        val left = if (center + width * 0.5 > data.width - 6.0)
+                            data.width - width - 6.0
+                        else if (center < width * 0.5 + 6.0) 6.0 else center - width * 0.5
+                        val tip = Rect(left, 79.0, width, 26.0)
+                        frame.canvas.drawRoundRect(tip, 5.0, 5.0, Paint(ink))
+                        boxLabel(frame.canvas, studio, tip, item.title, 12.0, Color.White)
+                    }
+                }
+                menu(frame.canvas, studio, data)
+            }
+    }
+}

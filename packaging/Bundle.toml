@@ -3,11 +3,16 @@ schema = 1
 identifier = "org.scooplang.office"
 name = "scoop-office"
 display-name = "Scoop Office"
-version = "0.1.1"
+version = "0.2.0"
 description = "Edit documents, workbooks and presentations with Scoop Office"
 license = "MIT OR Apache-2.0"
 publisher = "Scoop Office contributors"
 icons = ["icon.png"]
+
+[[bundle.files]]
+from = "Lucide-LICENSE.txt"
+to = "licenses/Lucide-LICENSE.txt"
+kind = "resource"
 
 [bundle.macos]
 formats = ["app"]

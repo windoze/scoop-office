@@ -75,3 +75,22 @@
   [data-family="slide"] .sl-thumb { align-items:center; gap:5px }
   [data-family="slide"] .sl-notes { height:56px; padding:7px 13px; font-size:13px }
 }
+
+@media (max-width:1580px) {
+  [data-family=slide] #panel-actions span {display:none}
+  [data-family=slide] #panel-tools {gap:2px}
+  [data-family=slide] #panel-tools .icon-only {padding:0;min-width:30px;width:30px}
+  [data-family=slide] #panel-tools .sl-swatch {padding:0 4px;gap:4px}
+  [data-family=slide] #panel-tools .family-picker {width:137px}
+  [data-family=slide] #panel-tools .sl-size {width:56px}
+  [data-family=slide] nav {gap:7px;padding-inline:12px}
+}
+@media (max-width:1240px) {
+  body:not([data-family=text]) #panel-tools {flex:1 1 auto;flex-wrap:wrap;min-width:0;row-gap:5px}
+  body:not([data-family=text]) nav {align-items:flex-start;gap:5px;padding-inline:8px}
+  body:not([data-family=text]) #panel-actions span {display:none}
+}
+@media (max-width:800px) {
+  body:not([data-family=text]) nav {flex-wrap:wrap}
+  body:not([data-family=text]) #panel-tools {flex-basis:100%;max-height:min(38dvh,180px);overflow-y:auto}
+}

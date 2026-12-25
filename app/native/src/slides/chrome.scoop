@@ -226,6 +226,7 @@ internal fun drawSlides(
     c.drawLine(Point(0.0, view.footer), Point(size.width, view.footer), Paint(deckEdge))
     var right = 0.0
     for (b in view.buttons) {
+        if (doc.editable && b.rect.y < view.top) continue
         if (b.rect.y < view.top && right > 0.0 && b.rect.x > right + 6.0) {
             val x = (right + b.rect.x) * 0.5
             c.drawLine(Point(x, b.rect.y + 6.0), Point(x, b.rect.y + 24.0), Paint(deckEdge))

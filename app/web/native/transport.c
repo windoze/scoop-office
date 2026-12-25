@@ -26,7 +26,8 @@ double word_parameter(int index) { return read_parameter(index); }
 
 EM_JS(int, read_buffer, (int text, uint8_t *out, int capacity), {
     const port = globalThis["wordLitePort"];
-    const data = text == 2 ? Module["scoopResources"].get("NotoSansCJKsc-Regular.otf") : (text ? port.text : port.input.data);
+    const fonts = ["NotoSansCJKsc-Regular.otf", "DejaVuSans.ttf", "DejaVuSerif.ttf", "DejaVuSansMono.ttf"];
+    const data = text >= 2 ? Module["scoopResources"].get(fonts[text - 2]) : (text ? port.text : port.input.data);
     if (out && capacity === data.length) HEAPU8.set(data, out);
     return data.length;
 });
@@ -52,6 +53,18 @@ void word_pixels(const uint8_t *data, int width, int height, int bodyPage, int t
     send_pixels(data, width, height, bodyPage, top, pageHeight);
 }
 
+// A Blob owns the image after the call, independently of Wasm heap growth.
+EM_JS(void, send_slide_image, (const uint8_t *bytes, int length), {
+    const out = globalThis["wordLitePort"].output;
+    if (!out.media) out.media = [];
+    const type = ({137:"image/png", 255:"image/jpeg", 71:"image/gif", 82:"image/webp"})[HEAPU8[bytes]];
+    const data = HEAPU8.subarray(bytes, bytes + length);
+    out.media.push(type && length >= 4
+        ? new Blob([data.buffer instanceof ArrayBuffer ? data : data.slice()], {type})
+        : null);
+});
+void word_slide_image(const uint8_t *p, int length) { send_slide_image(p, length); }
+
 EM_JS(void, send_bytes, (const uint8_t *bytes, int length, int bodyPage), {
     const out = globalThis["wordLitePort"].output;
     out.bytes = HEAPU8.slice(bytes, bytes + length);
@@ -61,7 +74,7 @@ void word_bytes(const uint8_t *p, int length, int bodyPage) { send_bytes(p, leng
 
 EM_JS(void, send_string, (int field, const uint8_t *bytes, int length), {
     const port = globalThis["wordLitePort"];
-    const keys = ["message", "selected", "error", "source", "historyId"];
+    const keys = ["message", "selected", "error", "source", "historyId", "family"];
     port.output[keys[field]] = port.decoder.decode(HEAPU8.subarray(bytes, bytes + length));
 });
 void word_string(int field, const uint8_t *p, int length) { send_string(field, p, length); }

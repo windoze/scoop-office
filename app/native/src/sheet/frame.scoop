@@ -24,59 +24,116 @@ internal struct SheetResize(
 
 /** Geometry is shared by hit testing, keyboard scrolling and painting. Only
  * the viewport and header strip have absolute pixel coordinates. */
-internal class SheetFrame(val size: Size, val book: SheetBook, val firstTab: Long) {
+internal class SheetFrame(
+    val size: Size,
+    val book: SheetBook,
+    val firstTab: Long,
+    inset: Double = 0.0
+) {
+    val barHeight = if (book.reading) 40.0 else 83.0
     val grid = Rect(
-        54.0, 110.0, sheetClamp(size.width - 54.0, 0.0, size.width),
-        sheetClamp(size.height - 147.0, 0.0, size.height)
+        54.0, barHeight + 70.0, sheetClamp(size.width - 54.0 - inset, 0.0, size.width),
+        sheetClamp(size.height - barHeight - 107.0 - inset, 0.0, size.height)
     )
-    val nameBox = Rect(10.0, 46.0, 125.0, 28.0)
-    val formula = Rect(184.0, 46.0, sheetClamp(size.width - 197.0, 0.0, size.width), 28.0)
+    val gridRight: Double get() = grid.x + grid.width
+    val gridBottom: Double get() = grid.y + grid.height
+    val nameBox = Rect(10.0, barHeight + 6.0, 125.0, 28.0)
+    val formula = Rect(
+        184.0,
+        barHeight + 6.0,
+        sheetClamp(size.width - 197.0, 0.0, size.width),
+        28.0
+    )
     val p: SheetPage get() = book.page
     val tools = ArrayList<SheetTool>()
     val bottom: Double get() = size.height - 37.0
     var visibleEnd = firstTab
-    private var x = 12.0
-    private fun tool(
-        id: String,
-        title: String,
-        width: Double,
-        on: Boolean = false,
-        disabled: Boolean = false,
-        color: String = ""
-    ) {
-        if (x + width <= size.width - 9.0)
-            tools.add(SheetTool(id, title, Rect(x, 6.0, width, 28.0), on, disabled, color))
-        x += width + 3.0
-    }
-
-    init {
+    fun band(tab: Long): OfficeBand {
+        val b = OfficeBand(size.width, Color(0.047, 0.425, 0.300), Color(0.839, 0.953, 0.907))
         val s = book.style(p.selected?.style ?: 0L)
-        if (!book.reading) {
-            tool("undo", "撤销", 47.0, disabled = !book.history.canUndo)
-            tool("redo", "重做", 47.0, disabled = !book.history.canRedo)
-            x += 12.0
-            tool("bold", "B", 29.0, s.bold)
-            tool("italic", "I", 29.0, s.italic)
-            tool("underline", "U", 29.0, s.underline)
-            x += 12.0
-            tool("sum", "Σ  求和", 68.0)
-            val merge = p.merge(p.cursor.row, p.cursor.column)
-            tool("merge", if (merge == None) "合并" else "取消合并", 78.0)
-            x += 12.0
-            tool("percent", "%", 32.0, s.numberFormat == "0%")
-            tool("group", ",000", 45.0, s.numberFormat == "#,##0")
-            x += 12.0
-            tool("fill", "", 25.0, s.background == "D5F1E4", color = "D5F1E4")
-            tool("fill", "", 25.0, s.background == "FFE5A3", color = "FFE5A3")
-            tool("fill", "", 25.0, s.background == "DCEBFE", color = "DCEBFE")
-            tool("fill", "", 25.0, s.background == "FFDADA", color = "FFDADA")
-            tool("custom", "自定义色", 71.0)
-            tool("fill", "清除填充", 70.0)
-            x += 12.0
-            tool("left", "左对齐", 58.0, s.alignment == "left")
-            tool("center", "居中", 46.0, s.alignment == "center")
-            tool("right", "右对齐", 58.0, s.alignment == "right")
+        b.quick("add", "新建工作表", 104.0)
+        b.tabs(["开始", "单元格", "公式", "工作表"], tab)
+        when (tab) {
+            case 0L -> {
+                b.tool("undo", "撤销", enabled = book.history.canUndo)
+                b.tool("redo", "重做", enabled = book.history.canRedo)
+                b.gap()
+                b.tool("paste", "粘贴")
+                b.tool("copy", "复制")
+                b.tool("cut", "剪切")
+                b.gap()
+                b.tool("font", "字体", kind = "family", value = s.font)
+                b.tool("size", "字号", kind = "size", value = (s.size + 0.5).toLong().toString())
+                b.tool("larger", "字号+")
+                b.tool("smaller", "字号−")
+                b.tool("bold", "加粗", s.bold)
+                b.tool("italic", "斜体", s.italic)
+                b.tool("underline", "下划线", s.underline)
+                b.tool("strike", "删除线", s.strike)
+                b.tool("color", "字色", kind = "colors", value = s.color)
+                b
+                    .tool(
+                        "fill",
+                        "填充",
+                        kind = "colors",
+                        value = if (s.background == "") "F5BF27" else s.background
+                    )
+                b.gap()
+                b.tool("left", "居左", s.alignment == "left")
+                b.tool("center", "居中", s.alignment == "center")
+                b.tool("right", "居右", s.alignment == "right")
+                b
+                    .tool(
+                        "merge",
+                        if (p.merge(p.cursor.row, p.cursor.column) == None) "合并" else "取消合并"
+                    )
+                b.gap()
+                b.tool("percent", "百分比", s.numberFormat == "0%")
+                b.tool("group", "千分位", s.numberFormat == "#,##0")
+                b.tool("sum", "自动求和", kind = "primary")
+                b.tool("clearStyle", "清除格式")
+            }
+
+            case 1L -> {
+                b.tool("select", "选中数据区")
+                b
+                    .tool(
+                        "merge",
+                        if (p.merge(p.cursor.row, p.cursor.column) == None) "合并单元格" else "取消合并"
+                    )
+                b.gap()
+                b.tool("top", "顶端对齐", s.vertical == "top")
+                b.tool("middle", "垂直居中", s.vertical == "center")
+                b.tool("bottom", "底端对齐", s.vertical == "bottom")
+                b.gap()
+                b.tool("custom", "自定义填充色")
+                b.tool("noFill", "清除填充")
+                b.tool("clearStyle", "清除格式")
+                b.tool("clear", "清除内容")
+            }
+
+            case 2L -> {
+                b.tool("sum", "自动求和", kind = "primary")
+                b.tool("AVERAGE", "平均值")
+                b.tool("COUNT", "数值计数")
+                b.tool("MAX", "最大值")
+                b.tool("MIN", "最小值")
+                b.gap()
+                b.tool("edit", "编辑公式")
+            }
+
+            else -> {
+                b.tool("add", "新建工作表", kind = "primary")
+                b.tool("address", "定位单元格")
+                b.tool("select", "选中数据区")
+                b.gap()
+                b.tool("prev", "向左滚动标签", enabled = firstTab > 0L)
+                b.tool("next", "向右滚动标签", enabled = visibleEnd < book.pages.size)
+            }
         }
+        return b
+    }
+    init {
         var tx = if (book.reading) 86.0 else 122.0
         val edge = if (size.width >= 640.0) size.width - 176.0 else size.width - 4.0
         for (i in firstTab..<book.pages.size) {
@@ -146,6 +203,7 @@ internal class SheetFrame(val size: Size, val book: SheetBook, val firstTab: Lon
     fun scroll(dx: Double, dy: Double) {
         p.left = sheetClamp(p.left + dx, 0.0, maxX())
         p.top = sheetClamp(p.top + dy, 0.0, maxY())
+        p.visited(grid.width, grid.height)
     }
     fun reveal() {
         val b = box(p.currentBox())
@@ -162,7 +220,7 @@ internal class SheetFrame(val size: Size, val book: SheetBook, val firstTab: Lon
     }
 
     fun measureResize(pos: Point): SheetResize? {
-        if (book.reading) return None
+        if (book.reading || pos.x >= gridRight || pos.y >= gridBottom) return None
         if (pos.y >= grid.y - 29.0 && pos.y < grid.y && pos.x >= grid.x + 4.0) {
             val i = column(pos.x - 4.0)
             val delta = p.x.offset(i + 1L) + grid.x - p.left - pos.x

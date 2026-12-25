@@ -1,0 +1,116 @@
+package scoop.examples.wordlite
+
+import scoop.text.*
+import scoop.text.layout.*
+import scoop.text.layout.skia.*
+
+// Keep the immutable set shared by the pager and the window. Never enumerate
+// or open a system font during painting, scrolling or menu interaction.
+private val officeCjk = [
+    "PingFang SC",
+    "Songti SC",
+    "Kaiti SC",
+    "Heiti SC",
+    "Hiragino Sans GB",
+    "Microsoft YaHei",
+    "DengXian",
+    "SimSun",
+    "SimHei",
+    "KaiTi",
+    "FangSong",
+    "Noto Sans CJK SC",
+    "Noto Serif CJK SC",
+    "Source Han Sans SC",
+    "Source Han Serif SC"
+]
+
+private val officeLatin = [
+    "Arial",
+    "Calibri",
+    "Aptos",
+    "Cambria",
+    "Times New Roman",
+    "Georgia",
+    "Verdana",
+    "Helvetica Neue",
+    "Avenir",
+    "Trebuchet MS",
+    "Courier New",
+    "Menlo",
+    "Consolas",
+    "Liberation Sans",
+    "Liberation Serif",
+    "Liberation Mono",
+    "DejaVu Sans",
+    "DejaVu Serif",
+    "DejaVu Sans Mono",
+    "serif",
+    "monospace"
+]
+
+internal fun familyLabel(name: String): String = when (name) {
+    case "sans-serif" -> "默认字体"
+    case "serif" -> "衬线体"
+    case "monospace" -> "等宽字体"
+    case "PingFang SC" -> "苹方"
+    case "Songti SC" -> "宋体"
+    case "Kaiti SC" -> "楷体"
+    case "Heiti SC" -> "黑体"
+    case "Hiragino Sans GB" -> "冬青黑体"
+    case "Microsoft YaHei" -> "微软雅黑"
+    case "DengXian" -> "等线"
+    case "SimSun" -> "宋体"
+    case "SimHei" -> "黑体"
+    case "KaiTi" -> "楷体"
+    case "FangSong" -> "仿宋"
+    case "Noto Sans CJK SC" -> "思源黑体"
+    case "Noto Serif CJK SC" -> "思源宋体"
+    case "" -> "默认字体"
+    else -> name
+}
+
+internal fun officeFonts(doc: Story): SkiaFonts {
+    val requests = ArrayList<PlatformFontRequest>()
+    for (base in fontRequests())
+        requests.add(base)
+    for (name in officeCjk)
+        requests.add(PlatformFontRequest(face.{families: [name, "sans-serif"]}))
+    for (name in officeLatin) {
+        val regular = face.{families: [name, "sans-serif"]}
+        for (weight in [400, 700]) {
+            requests.add(PlatformFontRequest(regular.{weight: weight}))
+            requests.add(PlatformFontRequest(regular.{weight: weight, slant: Slant.Italic}))
+        }
+    }
+    val other = ArrayList<FontEntry>()
+    if (doc.paper.decor?.title != None) {
+        documentFonts(doc)
+            .use { archive ->
+                for (entry in archive.pack.entries)
+                    if (!entry.fallback && entry.family != "sans-serif") other.add(entry)
+            }
+    }
+    try {
+        return openPlatformFonts(
+            requests.toArray(),
+            MissingGlyphPolicy.Placeholder,
+            other.toArray()
+        )
+    } catch (_: Exception) {
+        // An unreadable optional system collection must not block startup.
+        return documentFonts(doc)
+    }
+}
+
+internal fun officeFamilies(pack: FontPack): Array<String> {
+    val names = ArrayList<String>()
+    names.add("sans-serif")
+    for (entry in pack.entries) {
+        if (entry.fallback || entry.family == "") continue
+        var seen = false
+        for (name in names)
+            if (name == entry.family) seen = true
+        if (!seen) names.add(entry.family)
+    }
+    return names.toArray()
+}

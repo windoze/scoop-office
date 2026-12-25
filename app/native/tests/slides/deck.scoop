@@ -295,4 +295,25 @@ private class NativePresentation {
                 assertEquals(item.font.size, shorter.font.size)
             }
     }
+    @Test
+    fun fontAndObjectOrderSurviveRoundtrip() {
+        val doc = DeckSession(slidesExample(true))
+        doc.insert("rect")
+        doc.insert("text")
+        doc.updateShape(editedLabel(doc.shape!!, "Title"))
+        doc.font { f -> f.{family: "Georgia", underline: true} }
+        doc.layer(false)
+        assertEquals(0L, doc.selected)
+        doc.arrange("rotateRight")
+        doc.arrange("centerX")
+        val saved = readPptx(writePptx(doc.deck)).slides[0L].shapes[0L]
+        assertEquals("Georgia", saved.font.family)
+        assertTrue(saved.font.underline)
+        assertEquals(90.0, saved.rotation)
+        doc.insertPage()
+        doc.shiftPage(-1L)
+        assertEquals(0L, doc.page)
+        doc.undo()
+        assertEquals(1L, doc.page)
+    }
 }

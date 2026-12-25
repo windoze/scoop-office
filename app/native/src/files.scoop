@@ -5,6 +5,8 @@ import scoop.platform.concurrent.Thread
 import scoop.platform.fs.*
 import scoop.text.*
 
+internal const val officeImportLimit = 134217728L
+
 internal val officeExtensions = [
     "docx",
     "doc",
@@ -20,6 +22,19 @@ internal val officeExtensions = [
     "dps"
 ]
 
+// Input-only templates create independent documents in the corresponding
+// editable format. Do not include them in the Save As filters.
+private val templateExtensions = ["wpt", "ett", "dpt"]
+
+internal val officeOpenExtensions = Array<String>(officeExtensions.size + templateExtensions.size) {
+    i
+    ->
+    if (i < officeExtensions.size)
+        officeExtensions[i]
+    else
+        templateExtensions[i - officeExtensions.size]
+}
+
 internal val officeNames = ["文档", "工作簿", "演示文稿"]
 
 internal fun officeSuffix(path: Path): String {
@@ -29,10 +44,16 @@ internal fun officeSuffix(path: Path): String {
 }
 
 internal fun officeKind(ext: String): Long {
+    val format = officeDocumentFormat(ext)
     for (i in 0L..<officeExtensions.size)
-        if (officeExtensions[i] == ext) return i / 4L
+        if (officeExtensions[i] == format) return i / 4L
     return -1L
 }
+
+internal fun officeCopyName(name: String, ext: String): String = name
+    .substring(0L, name.lastIndexOf('.')) +
+    " - 副本." +
+    officeDocumentFormat(ext)
 
 internal fun officeRead(path: Path, limit: Long): Array<Byte> {
     if (path.metadata().size > limit) throw IllegalArgumentException(Some("file too large"))

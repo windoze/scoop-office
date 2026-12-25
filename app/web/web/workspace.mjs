@@ -8,7 +8,11 @@ const families = {
   sheet: { formats: ["xlsx", "xls", "ods", "et"], label: "工作簿", mount: mountSheet, example: sheetExample, title: "河岸街区 · 建设清单" },
   slide: { formats: ["pptx", "ppt", "odp", "dps"], label: "演示文稿", mount: mountSlides, example: slideExample, title: "河岸街区 · 提案" }
 };
-export const familyOf = ext => Object.keys(families).find(k => families[k].formats.includes(ext));
+const templates = new Map([["wpt", "wps"], ["ett", "et"], ["dpt", "dps"]]);
+export const documentFormat = ext => templates.get(ext) ?? ext;
+export const documentName = (file, ext) =>
+  file.name.slice(0, file.name.lastIndexOf(".")) + (templates.has(ext) ? " - 副本" : "");
+export const familyOf = ext => Object.keys(families).find(k => families[k].formats.includes(documentFormat(ext)));
 
 export function createWorkspace({ notify, call, status, focus, reading, wordChanged, wordHistory, onSwitch }) {
   const host = $("surface"), toolbar = $("panel-tools");
@@ -42,7 +46,7 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
       view?.refresh();
       refresh();
     };
-    view = families[current].mount({ host, toolbar, model: doc.model, reading: reading(), change, notify });
+    view = families[current].mount({ host, toolbar, model: doc.model, media: doc.media, reading: reading(), change, notify });
     refresh();
   }
   function history(redo) {
@@ -92,7 +96,7 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
     try {
       const value = await call("panelOpen", ext, [], new Uint8Array(await file.arrayBuffer()));
       const model = JSON.parse(value.source);
-      show(k, { name: file.name.slice(0, -ext.length - 1), format: ext, model, undo: [], redo: [] });
+      show(k, { name: documentName(file, ext), format: documentFormat(ext), model, media: value.media, undo: [], redo: [] });
     } catch (error) { notify("无法打开文件。" + error.message); return false; }
     finally { busy = false; status(); }
   }

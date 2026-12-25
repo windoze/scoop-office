@@ -19,7 +19,7 @@ private class WindowStart(doc: Story) : Closeable {
     private val loading = Thread
         .start {
             try {
-                fonts = Some(documentFonts(doc))
+                fonts = Some(officeFonts(doc))
             } catch (error: Throwable) {
                 failure = Some(error)
             }
@@ -101,7 +101,7 @@ private class WindowStart(doc: Story) : Closeable {
             case Some(val watch) -> watch.wake = wake
             case None -> Unit
         }
-        val owner = Desktop(view, pages, host, window, wake)
+        val owner = Desktop(view, pages, host, window, wake, officeTitle(window))
         desktop = Some(owner)
         mount(owner, active)
     }
@@ -134,12 +134,17 @@ private class WindowStart(doc: Story) : Closeable {
     }
 }
 
+internal enum TitleMode {
+    Standard, Leading, Trailing
+}
+
 internal class Desktop(
     val studio: Studio,
     val background: BackgroundPages,
     val host: UiHost,
     val window: Window,
-    val wake: () -> Unit
+    val wake: () -> Unit,
+    val titleMode: TitleMode
 ) {
     var event: (ActiveApplication, ApplicationEvent) -> Unit = { _, _ -> Unit }
     var release: () -> Unit = {}

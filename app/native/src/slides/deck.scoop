@@ -273,6 +273,47 @@ internal class DeckSession(initial: PptxPresentation, private val changed: () ->
             }
         }
     }
+    val canPaste: Boolean get() = clipboard?.kind != None
+    fun shiftPage(delta: Long) {
+        val from = page
+        val to = from + delta
+        if (!editable || to < 0L || to >= count || from == to) return
+        val slides = deck.slides
+        commit(
+            Array<PptxSlide>(count) { i ->
+                if (i == to) slides[from] else if (i == from) slides[to] else slides[i]
+            },
+            to,
+            selected
+        )
+    }
+    fun arrange(id: String) {
+        val item = shape ?: return
+        if (!editable) return
+        val next = when (id) {
+            case "rotateLeft" -> item.{rotation: item.rotation - 90.0}
+            case "rotateRight" -> item.{rotation: item.rotation + 90.0}
+            case "centerX" -> item.{x: (deck.width - item.width) * 0.5}
+            case "centerY" -> item.{y: (deck.height - item.height) * 0.5}
+            else -> return
+        }
+        if (next.rotation != item.rotation || next.x != item.x || next.y != item.y)
+            updateShape(next)
+    }
+    fun layer(top: Boolean) {
+        val at = selected
+        val shapes = current.shapes
+        val to = if (top) shapes.size - 1L else 0L
+        if (!editable || at < 0L || at == to) return
+        val next = Array<PptxShape>(shapes.size) { i ->
+            if (i == to)
+                shapes[at]
+            else if (top && i >= at)
+                shapes[i + 1L]
+            else if (!top && i <= at) shapes[i - 1L] else shapes[i]
+        }
+        replace(current.{shapes: next}, to)
+    }
     fun copy() {
         if (selected >= 0L) clipboard = shape
     }

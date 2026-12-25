@@ -21,4 +21,32 @@ private class SheetRoundTrip {
         assertEquals(60.0, restored.page.y.length(2L))
         assertEquals(1L, restored.page.info.merges.size)
     }
+    @Test
+    fun rangeStylesAreOneUndoStepEach() {
+        val book = SheetBook(sheetExample())
+        book.page.select(2L, 1L)
+        book.page.select(4L, 3L, true)
+        book.format("font", "Georgia")
+        assertEquals(1L, book.history.undoCount)
+        book.undo()
+        assertFalse(book.history.isDirty)
+        book.redo()
+        book.format("size", "21")
+        book.format("strike")
+        book.format("color", "883311")
+        book.format("vertical", "top")
+        val saved = SheetBook(readXlsx(writeXlsx(book.snapshot())))
+        for (i in 2L..4L)
+            for (j in 1L..3L) {
+                val s = saved.style(saved.page.cell(i, j)!!.style)
+                assertEquals("Georgia", s.font)
+                assertEquals("883311", s.color)
+                assertEquals(21.0, s.size)
+                assertEquals("top", s.vertical)
+                assertTrue(s.strike)
+            }
+        saved.reading = true
+        saved.format("font", "Arial")
+        assertFalse(saved.history.isDirty)
+    }
 }

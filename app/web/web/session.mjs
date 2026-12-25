@@ -27,7 +27,10 @@ class Channel {
     return new Promise((resolve, reject) => {
       const id = ++this.next;
       this.pending.set(id, { resolve, reject });
-      this.worker.postMessage({ ...input, id });
+      // Only panel imports have one consumer. Text imports are replayed by both pagers.
+      const transfer = input.kind === "panelOpen" && input.data instanceof Uint8Array
+        ? [input.data.buffer] : [];
+      this.worker.postMessage({ ...input, id }, transfer);
     });
   }
 
@@ -54,7 +57,7 @@ const spawn = name => new Worker(new URL("./worker.mjs", import.meta.url), { typ
 // Each Wasm instance owns a private heap. Fetch the large immutable inputs
 // once per tab. Blob clones can share their backing store without SAB/COOP.
 async function loadAssets() {
-  const names = ["app.wasm", "native.wasm", "resources.json", "NotoSansCJKsc-Regular.otf"];
+  const names = ["app.wasm", "native.wasm", "resources.json", "NotoSansCJKsc-Regular.otf", "DejaVuSans.ttf", "DejaVuSerif.ttf", "DejaVuSansMono.ttf"];
   return new Map(await Promise.all(names.map(async name => {
     const url = new URL("./engine.web/" + name, import.meta.url);
     for (const cache of ["default", "no-store"]) {

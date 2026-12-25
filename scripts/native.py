@@ -34,6 +34,7 @@ def stage(project, pane=None):
                 source = APP / name / part
                 if source.is_dir():
                     shutil.copytree(source, dest / part)
+    shutil.copytree(APP / "platform", project / "platform", dirs_exist_ok=True)
     shared = project / "src/shared"
     shutil.copytree(EDITOR / "src", shared, ignore=shutil.ignore_patterns(
         "main.scoop", "benchmark.scoop", "desktop.scoop", "reader.scoop", "window.scoop"))
@@ -53,10 +54,22 @@ def prepare_sdk(root, host, cache, work, ui, offline, project):
         return root
     sdk = work / "sdk"
     shutil.copytree(root, sdk)
-    for headers in cache.glob(f"registry-v6/*/src/scoop/scoop.graphics/{version}/native/headers/skia/{host}"):
-        if (headers / "include/core/SkCanvas.h").is_file():
-            shutil.copytree(headers, sdk / relative, dirs_exist_ok=True)
-            return sdk
+    # scoop.graphics can share one set of Skia headers across several targets
+    # (e.g. MSVC and MinGW). Resolve this from the selected package manifest.
+    arch, _, os_name, *env = host.split("-", 3)
+    facts = {"arch": arch, "os": os_name, "env": env[0] if env else "none"}
+    for manifest in cache.glob(f"registry-v6/*/src/scoop/scoop.graphics/{version}/Cone.toml"):
+        includes = tomllib.loads(manifest.read_text("utf-8"))["native"]["include"]
+        for entry in includes:
+            if entry.get("when") != facts:
+                continue
+            path = Path(entry.get("path", ""))
+            if path.parent != Path("native/headers/skia"):
+                continue
+            headers = manifest.parent / path
+            if (headers / "include/core/SkCanvas.h").is_file():
+                shutil.copytree(headers, sdk / relative, dirs_exist_ok=True)
+                return sdk
     if offline or not (ui / ".github/scripts/graphics_headers.py").is_file():
         raise SystemExit(f"Missing Skia headers for scoop.graphics {version} on {host}. Supply --ui.")
     sys.path.insert(0, str(TEXT / ".github/scripts"))

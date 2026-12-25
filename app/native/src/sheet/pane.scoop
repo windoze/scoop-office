@@ -19,6 +19,13 @@ internal fun acceptedSheetDraft(input: Editor): String? {
     return Some(input.doc.input.text)
 }
 
+// A draft can exist without an IME preedit. Unwrap it first because safe
+// access on the nullable marked range otherwise produces a nested option.
+internal fun sheetComposing(draft: FormulaPad?): Boolean {
+    val pad = draft ?: return false
+    return pad.input.marked != None
+}
+
 internal enum SheetInput {
     Cell, Address, Fill
 }
@@ -40,6 +47,8 @@ internal fun sheetFill(raw: String): String? {
  * cursor and scroll position outlive tab switches. */
 internal class SheetPane(val bridge: OfficeBridge, initial: XlsxWorkbook) : OfficePane {
     val book = SheetBook(initial)
+    val scrolling = SheetScrolling()
+    var scrollInset = 0.0
     public override val history: SaveHistory get() = book.history
     val p: SheetPage get() = book.page
     var draft: FormulaPad? = None
@@ -57,7 +66,10 @@ internal class SheetPane(val bridge: OfficeBridge, initial: XlsxWorkbook) : Offi
             }
         }
     }
-    public override fun view(): View = element(this, { props, scope -> SheetElement(props, scope) })
+    public override fun view(): View = element(
+        this, { props, scope -> SheetElement(props, scope) },
+        [element(this, { props, scope -> SheetViewport(props, scope) })]
+    )
     public override fun snapshot(): OfficeFile {
         finish()
         return OfficeFile.Workbook(book.snapshot())
@@ -123,9 +135,11 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
     private var resizing: SheetResize? = None
     private var line: SheetField? = None
     private val painter = SheetPainter()
+    private val ribbon = OfficeRibbon(scope)
     private var hovered = ""
 
     public override fun onMount() {
+        ribbon.mount()
         val target = scope
             .createArea(focusable = true, textInput = true) { context, event ->
                 if (context.phase == RoutedPhase.Notification) {
@@ -146,6 +160,7 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
                 }
             }
         area = Some(target)
+        scope.routeChildren(target)
         target.scope.defaultAction = { ctx, event -> if (handle(ctx, event)) ctx.consume() }
         state.redraw = { update() }
     }
@@ -153,6 +168,7 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
         state.redraw = {}
         connection = None
         frame = None
+        state.scrolling.drawing = None
         line = None
         area = None
         cancelDrag()
@@ -166,7 +182,7 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
     }
 
     private fun update(origin: TextInputOrigin? = None, reveal: Boolean = true) {
-        if (reveal) frame?.reveal()
+        if (reveal && frame?.size != None) state.scrolling.move(frame!!, 0.0, 0.0, true)
         state.revision += 1L
         if (scope.isMounted) scope.requestLayout()
         publish(origin)
@@ -270,7 +286,7 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
 
     private fun accept(rows: Long, columns: Long) {
         val go = state.target != SheetInput.Cell
-        if (state.draft?.input?.marked != None) return
+        if (sheetComposing(state.draft)) return
         state.finish()
         if (!go) p.step(rows, columns)
     }
@@ -343,6 +359,27 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
             }
     }
 
+    private fun choose(item: BarItem) {
+        if (book.reading) return
+        if (item.tab >= 0L) {
+            scope.requestFrame()
+            return
+        }
+        state.finish()
+        when (item.id) {
+            case "cut" -> command(TextEditCommand.Cut)
+            case "copy" -> command(TextEditCommand.Copy)
+            case "paste" -> command(TextEditCommand.Paste)
+            case "select" -> selectUsed()
+            case "address" -> state.begin(SheetInput.Address, p.selection.address(), true)
+            case "edit" -> state.begin(SheetInput.Cell, p.text())
+            case "clear" -> state.change { book.clear() }
+            case "noFill" -> state.change { book.format("fill", "") }
+            else -> activate(SheetTool(item.id, item.title, item.rect, fill = item.value))
+        }
+        if (item.id == "add") state.firstTab = book.active
+        update()
+    }
     private fun activate(t: SheetTool) {
         if (t.disabled) return
         state
@@ -362,6 +399,13 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
                     case "redo" -> book.redo()
                     case "merge" -> book.toggleMerge()
                     case "sum" -> state.begin(SheetInput.Cell, book.sumSuggestion())
+                    case "top" -> book.format("vertical", "top")
+                    case "middle" -> book.format("vertical", "center")
+                    case "bottom" -> book.format("vertical", "bottom")
+                    case "AVERAGE" -> state.begin(SheetInput.Cell, book.sumSuggestion(t.id))
+                    case "COUNT" -> state.begin(SheetInput.Cell, book.sumSuggestion(t.id))
+                    case "MAX" -> state.begin(SheetInput.Cell, book.sumSuggestion(t.id))
+                    case "MIN" -> state.begin(SheetInput.Cell, book.sumSuggestion(t.id))
 
                     case "custom" -> {
                         val color = book.style(p.selected?.style ?: 0L).background
@@ -377,7 +421,7 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
                     case "left" -> book.format("align", t.id)
                     case "right" -> book.format("align", t.id)
                     case "center" -> book.format("align", t.id)
-                    case _ -> book.format(t.id)
+                    case _ -> book.format(t.id, t.fill)
                 }
             }
     }
@@ -408,6 +452,7 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
         }
         resizing = f.measureResize(at)
         if (resizing?.index != None) return
+        if (at.x >= f.gridRight || at.y >= f.gridBottom) return
         if (f.grid.contains(at)) {
             p.select(f.row(at.y), f.column(at.x), expand)
             if (clicks >= 2 && !book.reading)
@@ -439,6 +484,7 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
                 InputPointerEvent.Button(val ptr, MouseButton.Left, val button, val count)
             ) -> {
                 if (button == ElementState.Released) {
+                    if (!selecting && !fieldDrag && resizing?.index == None) return false
                     when (resizing) {
                         case Some(val target) ->
                             state
@@ -491,10 +537,9 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
                     case Pixels(_, val y) -> y
                 }
                 if (ptr.state.modifiers.shift && dx == 0.0)
-                    f.scroll(-dy, 0.0)
+                    state.scrolling.move(f, -dy, 0.0)
                 else
-                    f.scroll(-dx, -dy)
-                scope.requestLayout()
+                    state.scrolling.move(f, -dx, -dy)
                 return true
             }
 
@@ -525,7 +570,7 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
                                 command(task)
                         }
                     }
-                } else if (state.draft?.input?.marked != None)
+                } else if (sheetComposing(state.draft))
                     return false
                 else if (key.logicalKey == LogicalKey.Named(NamedKey.Enter))
                     accept(if (key.modifiers.shift) -1L else 1L, 0L)
@@ -568,13 +613,20 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
 
     public override fun measure(context: MeasureContext, constraints: Constraints): LayoutResult<
         Unit
-    > = LayoutResult(LayoutMetrics(constraints.constrain(Size(1180.0, 780.0))), Unit)
+    > {
+        val size = constraints.constrain(Size(1180.0, 780.0))
+        val top = (if (book.reading) 40.0 else 83.0) + 41.0
+        val height = sheetClamp(size.height - top - 37.0, 0.0, size.height)
+        val _ = context.measureChild(0L, Constraints.tight(Size(size.width, height)))
+        context.placeChild(0L, Point(0.0, top))
+        return LayoutResult(LayoutMetrics(size), Unit)
+    }
 
     public override fun scene(context: SceneContext, value: Unit) {
-        val initial = SheetFrame(context.size, book, state.firstTab)
+        val initial = SheetFrame(context.size, book, state.firstTab, state.scrollInset)
         val layout = if (frame?.size == None && book.active >= initial.visibleEnd) {
             state.firstTab = book.active
-            SheetFrame(context.size, book, state.firstTab)
+            SheetFrame(context.size, book, state.firstTab, state.scrollInset)
         } else
             initial
         frame = Some(layout)
@@ -593,8 +645,25 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
         val stamp = state.revision
         context
             .draw { paint ->
-                painter.paint(paint.canvas, state.bridge.studio, layout, field, resizing, hovered)
+                painter
+                    .paint(
+                        paint.canvas,
+                        state.bridge.studio,
+                        layout,
+                        field,
+                        resizing,
+                        hovered,
+                        false
+                    )
             }
+        state.scrolling.drawing = Some(SheetGridDrawing(layout, painter, field, resizing))
+        context.children()
+        if (book.reading) ribbon.reset()
+        if (!book.reading)
+            ribbon
+                .scene(context, layout.band(ribbon.tab), state.bridge.studio, area!!) { item ->
+                    choose(item)
+                }
         context
             .onFrameComplete { done ->
                 if (done.submission ==

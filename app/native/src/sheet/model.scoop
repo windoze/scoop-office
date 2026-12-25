@@ -117,7 +117,9 @@ internal class SheetBook(initial: XlsxWorkbook) {
         p.anchor = step.anchor
         styles = (if (forward) step.newStyles else step.oldStyles) ?: styles
         p.info = (if (forward) step.after else step.before) ?: p.info
-        if (step.geometry) p.dimensions()
+        if (step.geometry)
+            p.dimensions()
+        else if (step.after?.merges?.size != None) p.includeMerges()
         if (step.after?.merges?.size != None && !step.geometry && forward) {
             val span = p.selection
             p.select(span.row, span.column)
@@ -254,6 +256,15 @@ internal class SheetBook(initial: XlsxWorkbook) {
                     val s = style(old.style)
                     val next = when (property) {
                         case "bold" -> s.{bold: !current.bold}
+                        case "font" -> s.{font: value}
+                        case "size" ->
+                            s.{size: sheetClamp(value.toDoubleOrNone() ?: s.size, 1.0, 400.0)}
+                        case "larger" -> s.{size: sheetClamp(s.size + 1.0, 1.0, 400.0)}
+                        case "smaller" -> s.{size: sheetClamp(s.size - 1.0, 1.0, 400.0)}
+                        case "vertical" -> s.{vertical: value}
+                        case "color" -> s.{color: value}
+                        case "strike" -> s.{strike: !current.strike}
+                        case "clearStyle" -> style(0L)
                         case "italic" -> s.{italic: !current.italic}
                         case "underline" -> s.{underline: !current.underline}
                         case "fill" -> s.{background: value}
@@ -320,11 +331,13 @@ internal class SheetBook(initial: XlsxWorkbook) {
         )
     }
 
-    fun sumSuggestion(): String {
+    fun sumSuggestion(operation: String = "SUM"): String {
         val r = page.selection
         if (r.countCells == 1L) {
             if (r.row == 0L) throw IllegalArgumentException(Some("请先选择数字区域"))
-            return "=SUM(" +
+            return "=" +
+                operation +
+                "(" +
                 xlsxAddress(0L, r.column) +
                 ":" +
                 xlsxAddress(r.row - 1L, r.column) +
@@ -332,7 +345,7 @@ internal class SheetBook(initial: XlsxWorkbook) {
         }
         if (r.lastRow + 1L >= sheetRows) throw IllegalArgumentException(Some("选区下方没有可用单元格"))
         page.select(r.lastRow + 1L, r.column)
-        return "=SUM(" + r.address() + ")"
+        return "=" + operation + "(" + r.address() + ")"
     }
 
     fun resize(column: Boolean, index: Long, length: Double) {

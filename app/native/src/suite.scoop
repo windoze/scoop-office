@@ -189,7 +189,7 @@ internal class Suite(
                 a
                     .openFile(
                         DialogTarget.Owner(desktop.window),
-                        OpenFileOptions(types = FileTypes.Extensions(officeExtensions))
+                        OpenFileOptions(types = FileTypes.Extensions(officeOpenExtensions))
                     )
             },
             { path -> open(path) }
@@ -241,7 +241,9 @@ internal class Suite(
                         case Opened(val model) ->
                             protect(k) {
                                 val name = path.fileName?.decodeUtf8Lossy() ?: officeNames[k]
-                                install(k, name, Some(path)) { link ->
+                                val template = officeDocumentFormat(suffix) != suffix
+                                val title = if (template) officeCopyName(name, suffix) else name
+                                install(k, title, if (template) None else Some(path)) { link ->
                                     when (model) {
                                         case Document(val doc) ->
                                             textPane(
@@ -253,10 +255,10 @@ internal class Suite(
                                     }
                                 }
                             }
-                        case _ -> announce("文件打开失败，请检查格式和大小（最大 64 MiB）")
+                        case _ -> announce("文件打开失败，请检查格式和大小（最大 128 MiB）")
                     }
                 },
-                { OfficeResult.Opened(readOffice(officeRead(path, 67108864L), suffix)) },
+                { OfficeResult.Opened(readOffice(officeRead(path, officeImportLimit), suffix)) },
                 desktop.wake
             )
         )
@@ -296,7 +298,8 @@ internal class Suite(
         }
     }
     private fun write(doc: OfficeTab, path: Path) {
-        if (officeKind(officeSuffix(path)) != doc.kind) {
+        val ext = officeSuffix(path)
+        if (officeDocumentFormat(ext) != ext || officeKind(ext) != doc.kind) {
             announce("请选择与当前文档类型匹配的扩展名");
             return
         }

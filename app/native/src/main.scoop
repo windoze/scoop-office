@@ -10,7 +10,7 @@ fun main(args: Array<String>) {
         val target = Path.fromString(args[3L])
         if (source == target || target.exists()) throw IllegalArgumentException(Some("请选择不同的新文件"))
         saveOfficeFile(
-            readOffice(officeRead(source, 67108864L), officeSuffix(source)),
+            readOffice(officeRead(source, officeImportLimit), officeSuffix(source)),
             target,
             false
         )

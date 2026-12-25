@@ -155,4 +155,23 @@ private class NativeWordTest {
                 nav.invalidate()
             }
     }
+    @Test
+    fun selectedFontSurvivesSaveAndUndo() {
+        val editor = WordEdits(wordExample(true)).editor
+        editor.type("中文 Body")
+        editor.select(ByteRange(0L, editor.doc.length))
+        editor.saveHistory.markSaved()
+        applyWordFamily(editor, "Songti SC")
+        assertEquals("Songti SC", editor.current.font.families[0L])
+        val saved = importDocument(officeText(exportDocument(editor.doc), "docx"))
+        assertEquals("Songti SC", saved.input.runs[0L].style.font.families[0L])
+        editor.undo()
+        assertFalse(editor.saveHistory.isDirty)
+        editor.redo()
+        assertTrue(editor.saveHistory.isDirty)
+        editor.move(editor.selection.cursor)
+        applyWordFamily(editor, "Georgia")
+        editor.type("abc")
+        assertEquals("Georgia", editor.current.font.families[0L])
+    }
 }

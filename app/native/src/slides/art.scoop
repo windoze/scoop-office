@@ -123,6 +123,26 @@ private fun artText(c: Canvas, fonts: FontCollection, item: PptxShape, w: Double
                     .layout(w - offset)
                     .use { layout ->
                         c.drawText(layout, Point(offset, originY))
+                        var byte = if (p.bullet == "") 0L else p.bullet.byteLength + 1L
+                        for (run in p.runs) {
+                            val end = byte + run.text.byteLength
+                            if (run.font.underline && end > byte)
+                                for (box in layout.selection(TextRange(byte, end))) {
+                                    val x = offset + box.rect.x
+                                    val bottom = originY + box.rect.y + box.rect.height - 1.0
+                                    c
+                                        .drawLine(
+                                            Point(x, bottom),
+                                            Point(x + box.rect.width, bottom),
+                                            Paint(
+                                                deckColor(run.font.color),
+                                                PaintingStyle.Stroke,
+                                                deckClamp(run.font.size / 16.0, 1.0, 6.0)
+                                            )
+                                        )
+                                }
+                            byte = end
+                        }
                         layout.size.height
                     }
             }

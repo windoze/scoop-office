@@ -125,7 +125,7 @@ internal class SheetPainter {
             case None -> Unit
         }
         val font = face.{
-            size: sheetClamp(style.size * 4.0 / 3.0, 10.0, 48.0),
+            size: sheetClamp(style.size * 4.0 / 3.0, 1.0, 534.0),
             families: [style.font, "sans-serif"],
             weight: if (style.bold) 700 else 400,
             slant: if (style.italic) Slant.Italic else Slant.Upright,
@@ -174,7 +174,12 @@ internal class SheetPainter {
             case _ -> 8.0
         }
         val x = bounds.x + (if (left > 3.0) left else 3.0)
-        val y = bounds.y + (bounds.height - frag.size.height) / 2.0
+        val y = bounds.y +
+            when (style.vertical) {
+                case "top" -> 2.0
+                case "bottom" -> bounds.height - frag.size.height - 2.0
+                else -> (bounds.height - frag.size.height) * 0.5
+            }
         val clip = x +
             frag.size.width +
             3.0 >
@@ -242,9 +247,9 @@ internal class SheetPainter {
                 bounds.height <
                 frame.grid.y ||
                 bounds.x >=
-                frame.size.width ||
+                frame.gridRight ||
                 bounds.y >=
-                frame.bottom
+                frame.gridBottom
             )
                 continue
             val obj = drawing.item
@@ -268,8 +273,8 @@ internal class SheetPainter {
         val p = f.p
         val first = f.row(f.grid.y)
         val from = f.column(f.grid.x)
-        val last = f.row(f.bottom)
-        val to = f.column(f.size.width)
+        val last = f.row(f.gridBottom)
+        val to = f.column(f.gridRight)
         val visible = XlsxMerge(first, from, last, to)
         val selected = p.selection
         val merged = ArrayList<XlsxMerge>()
@@ -318,13 +323,18 @@ internal class SheetPainter {
                         Paint(forest)
                     )
             }
-        c.drawRect(Rect(0.0, 81.0, f.size.width, 29.0), Paint(header))
-        c.drawRect(Rect(0.0, 81.0, f.grid.x, f.grid.height + 29.0), Paint(header))
+        c.drawRect(Rect(0.0, f.grid.y - 29.0, f.size.width, 29.0), Paint(header))
+        c.drawRect(Rect(0.0, f.grid.y - 29.0, f.grid.x, f.grid.height + 29.0), Paint(header))
         c
             .withState { heading ->
-                heading.clipRect(Rect(f.grid.x, 81.0, f.grid.width, 29.0))
+                heading.clipRect(Rect(f.grid.x, f.grid.y - 29.0, f.grid.width, 29.0))
                 for (i in from..to) {
-                    val b = Rect(f.grid.x + p.x.offset(i) - p.left, 81.0, p.x.length(i), 29.0)
+                    val b = Rect(
+                        f.grid.x + p.x.offset(i) - p.left,
+                        f.grid.y - 29.0,
+                        p.x.length(i),
+                        29.0
+                    )
                     if (b.width <= 0.0) continue
                     val chosen = i >= selected.column && i <= selected.lastColumn
                     if (chosen) heading.drawRect(b, Paint(mint))
@@ -354,12 +364,12 @@ internal class SheetPainter {
                 }
             }
         c.drawRect(Rect(0.0, f.grid.y - 1.0, f.size.width, 1.0), rulePaint)
-        c.drawRect(Rect(f.grid.x - 1.0, 81.0, 1.0, f.grid.height + 29.0), rulePaint)
+        c.drawRect(Rect(f.grid.x - 1.0, f.grid.y - 29.0, 1.0, f.grid.height + 29.0), rulePaint)
     }
 
     private fun toolbar(c: Canvas, studio: Studio, f: SheetFrame, hovered: String) {
-        c.drawRect(Rect(0.0, 40.0, f.size.width, 1.0), rulePaint)
-        c.drawRect(Rect(0.0, 80.0, f.size.width, 1.0), rulePaint)
+        c.drawRect(Rect(0.0, f.barHeight, f.size.width, 1.0), rulePaint)
+        c.drawRect(Rect(0.0, f.barHeight + 40.0, f.size.width, 1.0), rulePaint)
         c.drawRect(Rect(0.0, f.bottom, f.size.width, 37.0), Paint(header))
         c.drawRect(Rect(0.0, f.bottom, f.size.width, 1.0), rulePaint)
         if (f.book.reading)
@@ -422,9 +432,31 @@ internal class SheetPainter {
         }
         c.drawRoundRect(f.nameBox, 4.0, 4.0, Paint(header))
         label(c, studio, f.nameBox, f.p.selection.address(), forest, id = -2L)
-        c.drawRect(Rect(143.0, 47.0, 1.0, 26.0), rulePaint)
-        label(c, studio, Rect(145.0, 43.0, 37.0, 34.0), "fx", forest, id = -3L)
+        c.drawRect(Rect(143.0, f.barHeight + 7.0, 1.0, 26.0), rulePaint)
+        label(c, studio, Rect(145.0, f.barHeight + 3.0, 37.0, 34.0), "fx", forest, id = -3L)
         label(c, studio, f.formula, f.p.text(), emphasis, "left")
+    }
+
+    fun paintGrid(
+        canvas: Canvas,
+        studio: Studio,
+        f: SheetFrame,
+        field: SheetField?,
+        resize: SheetResize?
+    ) {
+        surface(canvas, studio, f, field)
+        when (resize) {
+            case Some(val drag) -> {
+                val at = drag.origin + drag.delta
+                val pos = if (drag.column)
+                    Rect(at, f.grid.y - 29.0, 1.5, f.grid.height + 29.0)
+                else
+                    Rect(0.0, at, f.size.width, 1.5)
+                canvas.drawRect(pos, Paint(forest))
+            }
+
+            case None -> Unit
+        }
     }
 
     fun paint(
@@ -433,7 +465,8 @@ internal class SheetPainter {
         f: SheetFrame,
         field: SheetField?,
         resize: SheetResize?,
-        hovered: String
+        hovered: String,
+        includeGrid: Boolean = true
     ) {
         val current = f.book.history.currentPoint
         if (generation?.id == None || generation!! !== current) {
@@ -444,7 +477,7 @@ internal class SheetPainter {
             .withState { canvas ->
                 canvas.clipRect(Rect(0.0, 0.0, f.size.width, f.size.height))
                 canvas.drawRect(Rect(0.0, 0.0, f.size.width, f.size.height), Paint(Color.White))
-                surface(canvas, studio, f, field)
+                if (includeGrid) paintGrid(canvas, studio, f, field, resize)
                 toolbar(canvas, studio, f, hovered)
                 if (field?.target == Some(SheetInput.Fill)) {
                     canvas.drawRoundRect(f.nameBox, 4.0, 4.0, Paint(header))
@@ -453,25 +486,13 @@ internal class SheetPainter {
                     if (color != None)
                         canvas
                             .drawRoundRect(
-                                Rect(18.0, 52.0, 16.0, 16.0),
+                                Rect(18.0, f.barHeight + 12.0, 16.0, 16.0),
                                 4.0,
                                 4.0,
                                 Paint(tintFrom(color!!, header))
                             )
                 }
                 field?.draw(canvas)
-                when (resize) {
-                    case Some(val drag) -> {
-                        val at = drag.origin + drag.delta
-                        val pos = if (drag.column)
-                            Rect(at, 81.0, 1.5, f.grid.height + 29.0)
-                        else
-                            Rect(0.0, at, f.size.width, 1.5)
-                        canvas.drawRect(pos, Paint(forest))
-                    }
-
-                    case None -> Unit
-                }
             }
     }
 }

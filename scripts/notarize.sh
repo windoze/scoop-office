@@ -20,7 +20,16 @@ chain="$work/office.keychain-db"
 app="$work/Scoop Office.app"
 key="$work/AuthKey_$APPLE_API_KEY_ID.p8"
 password=$(openssl rand -hex 32)
+# security prints one quoted path per line. Keep paths with spaces intact,
+# including on the macOS system Bash (3.2, without mapfile).
+previous=()
+while IFS='"' read -r _ path _; do
+  if [[ -n "$path" ]]; then previous+=("$path"); fi
+done <<< "$(security list-keychains -d user)"
 cleanup() {
+  if (( ${#previous[@]} )); then
+    security list-keychains -d user -s "${previous[@]}" || true
+  fi
   security delete-keychain "$chain" >/dev/null 2>&1 || true
   rm -rf "$work"
 }
@@ -35,6 +44,9 @@ security unlock-keychain -p "$password" "$chain"
 security import "$work/developer.p12" -k "$chain" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
 unset MACOS_CERTIFICATE_PASSWORD
 security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$chain" >/dev/null
+# A direct identity lookup in a file may succeed even when codesign cannot
+# resolve that identity. Only expose the temporary keychain for this job.
+security list-keychains -d user -s "$chain"
 identity=$(security find-identity -v -p codesigning "$chain" | awk -F '"' '/"Developer ID Application:/ { print $2 }')
 if [[ -z "$identity" || "$identity" == *$'\n'* || "$identity" != "${MACOS_SIGNING_IDENTITY:?}"* ]]; then
   echo "::error::Expected a single valid Developer ID Application certificate and its private key"

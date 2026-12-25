@@ -15,6 +15,19 @@ EDITOR = TEXT / "examples/word-lite"
 DRIVER = "sco" if os.name == "nt" else "scoop"
 
 
+def toolchain_info():
+    return dict(line.split(": ", 1) for line in subprocess.check_output(
+        ["scoopup", "show"], text=True).splitlines() if ": " in line)
+
+
+def default_target(host):
+    # Windows distributes the driver for a Rust host triple. Scoop packages
+    # and the bundle output directory use the target ID from targets.toml.
+    if host == "x86_64-pc-windows-gnullvm":
+        return "x86_64-pc-windows-msvc-ucrt"
+    return host
+
+
 def run(*cmd, **kwargs):
     subprocess.run(cmd, check=True, **kwargs)
 
@@ -92,9 +105,8 @@ def main():
     if not (EDITOR / "run.py").is_file():
         opts.error("Run git submodule update --init first")
 
-    info = dict(line.split(": ", 1) for line in subprocess.check_output(
-        ["scoopup", "show"], text=True).splitlines() if ": " in line)
-    host = args.target or info["Host"]
+    info = toolchain_info()
+    host = args.target or default_target(info["Host"])
     cache = Path(os.environ.get("SCOOP_PACKAGE_CACHE_DIR", Path.home() / ".scoop/packages")).resolve()
     project = ROOT / "build" / ("native-" + (args.pane or host))
     stage(project, args.pane)

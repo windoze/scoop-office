@@ -10,6 +10,8 @@ import tempfile
 import tomllib
 from zipfile import ZipFile
 
+from native import default_target, toolchain_info
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -29,9 +31,8 @@ def main():
     version = meta["version"]
     assert version == json.loads(Path("package.json").read_text())["version"]
     assert version == tomllib.loads(Path("app/native/Cone.toml").read_text())["cone"]["version"]
-    host = next(line[6:] for line in subprocess.check_output(
-        ["scoopup", "show"], text=True).splitlines() if line.startswith("Host: "))
-    run(sys.executable, "scripts/native.py", "--bundle", "--ui", args.ui,
+    host = default_target(toolchain_info()["Host"])
+    run(sys.executable, "scripts/native.py", "--bundle", "--target", host, "--ui", args.ui,
         *(["--offline"] if args.offline else []))
     out = args.output
     out.mkdir(exist_ok=True, parents=True)

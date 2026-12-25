@@ -6,6 +6,7 @@ import { createServer } from "node:http";
 import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { gunzipSync } from "node:zlib";
 import typing from "./typing.mjs";
+import presentation from "../app/web/tests/presentation.mjs";
 import workspace from "../app/web/tests/workspace.mjs";
 import paging from "../app/web/tests/browser.mjs";
 
@@ -34,6 +35,9 @@ try {
   browser = await chromium.launch({ channel:"chrome" });
   const page = await browser.newPage({ viewport:{width:1366,height:900} });
   const url = "http://127.0.0.1:" + server.address().port + "/index.html";
+  const deck=await browser.newPage({viewport:{width:1366,height:900}});
+  await presentation(deck,url);
+  await deck.close();
   await page.goto(url);
   await page.click("[data-filter=slide]");
   assert.equal(await page.locator("#sessions button:visible").count(), 1);

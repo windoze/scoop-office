@@ -1,0 +1,103 @@
+package scoop.examples.wordlite
+
+import scoop.document.editing.*
+import scoop.office.pptx.*
+import scoop.office.editing.*
+
+private class PendingDeckSave(val ticket: SaveTicket, val deck: PptxPresentation)
+
+/** Local steps restore selection. Save points track the combined content of every source. */
+internal class DeckHistory(initial: DeckRevision) : SaveHistory {
+    private val steps = EditHistory(initial, 80L)
+    private val versions = EditHistory(initial.deck, 1L)
+    private val pending = ArrayList<PendingDeckSave>()
+    private var saved = initial.deck
+    private var modified = false
+    val current: DeckRevision get() = steps.current
+    val canUndo: Boolean get() = steps.canUndo
+    val canRedo: Boolean get() = steps.canRedo
+    val undoCount: Long get() = steps.undoCount
+    public override val currentPoint: HistoryPoint get() = versions.currentPoint
+    public override val isDirty: Boolean get() = modified
+    private fun sync(value: PptxPresentation) {
+        if (versions.current.slides === value.slides) return
+        versions.commit(value)
+        modified = PresentationPatch(saved, value).targets.size > 0L
+    }
+    fun commit(value: DeckRevision) {
+        steps.commit(value)
+        sync(value.deck)
+    }
+    fun amend(value: DeckRevision) {
+        steps.amend(value)
+        sync(value.deck)
+    }
+    fun undo(): Boolean = steps.undo()
+    fun redo(): Boolean = steps.redo()
+    public override fun beginSave(): SaveTicket {
+        val ticket = versions.beginSave()
+        pending.add(PendingDeckSave(ticket, versions.current))
+        return ticket
+    }
+    public override fun finishSave(ticket: SaveTicket, success: Boolean): Boolean {
+        for (i in 0L..<pending.size) {
+            if (pending[i].ticket !== ticket) continue
+            val value = pending.removeAt(i)
+            if (!versions.finishSave(ticket, success)) return false
+            saved = value.deck
+            modified = PresentationPatch(saved, versions.current).targets.size > 0L
+            return true
+        }
+        return false
+    }
+    public override fun markSaved() {
+        val _ = finishSave(beginSave(), true)
+    }
+}
+
+/** Adapters enqueue calls on the UI thread, keep one port per producer, and
+ * return the same receipts to the producer as the headless service. */
+internal class DeckPort(
+    private val port: EditPort<PptxPresentation, PresentationPatch>,
+    private val adopt: (EditReceipt<PresentationPatch>) -> Unit
+) : Closeable {
+    val view = port.view()
+    val nextSequence: Long get() = port.nextSequence
+    val revision: Long get() = port.revision
+    val reviewVersion: Long get() = port.reviewVersion
+    fun reviewsSince(after: Long): Array<ReviewEvent<PresentationPatch>>? = port.reviewsSince(after)
+    fun suggestion(n: Long): EditReceipt<PresentationPatch>? = port.suggestion(n)
+    fun submitReading(
+        n: Long,
+        base: Long,
+        patch: PresentationPatch,
+        reads: Array<PresentationPatch>
+    ): EditReceipt<PresentationPatch> = publish(port.submitReading(n, base, patch, reads))
+    fun suggestReading(
+        n: Long,
+        base: Long,
+        patch: PresentationPatch,
+        reads: Array<PresentationPatch>
+    ): EditReceipt<PresentationPatch> = port.suggestReading(base, patch, reads, n)
+    fun context(patch: PresentationPatch): EditExcerpt? = port.context(patch)
+    fun receipt(sequence: Long): EditReceipt<PresentationPatch>? = port.receipt(sequence)
+    fun around(revision: Long): Array<EditEvent<PresentationPatch>>? = port.around(revision)
+    fun presence(base: Long, selection: EditSelection?): Boolean = port.presence(base, selection)
+    private fun publish(result: EditReceipt<PresentationPatch>): EditReceipt<PresentationPatch> {
+        if (result.applied && !result.replayed) adopt(result)
+        return result
+    }
+    fun submit(n: Long, base: Long, patch: PresentationPatch): EditReceipt<PresentationPatch> =
+        publish(port.submit(n, base, patch))
+    fun suggest(n: Long, base: Long, patch: PresentationPatch): EditReceipt<PresentationPatch> =
+        port.suggest(base, patch, n)
+    fun accept(n: Long, proposal: EditProposal<PresentationPatch>): EditReceipt<PresentationPatch> =
+        publish(port.accept(n, proposal))
+    fun reject(proposal: EditProposal<PresentationPatch>): EditReceipt<PresentationPatch> = port
+        .reject(proposal)
+    fun undo(n: Long): EditReceipt<PresentationPatch> = publish(port.undo(n))
+    fun redo(n: Long): EditReceipt<PresentationPatch> = publish(port.redo(n))
+    public override fun close() {
+        port.close()
+    }
+}

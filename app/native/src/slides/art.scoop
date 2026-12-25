@@ -327,6 +327,87 @@ internal class SlideArtwork(private val fonts: FontCollection) : Closeable {
     public override fun close() {
         clear()
     }
+    fun present(c: Canvas, doc: DeckSession, rect: Rect) {
+        val show = doc.show
+        val page = doc.current
+        val t = show.transition
+        val progress = show.progress
+        val dx = if (t.direction == "r")
+            -rect.width
+        else if (t.direction == "l") rect.width else 0.0
+        val dy = if (t.direction == "d")
+            -rect.height
+        else if (t.direction == "u") rect.height else 0.0
+        c
+            .withState { frame ->
+                frame.clipRect(rect)
+                if (progress < 1.0 && show.previous >= 0L && show.previous < doc.count) {
+                    val shift = if (t.effect == "push") progress else 0.0
+                    paint(
+                        frame,
+                        doc.deck,
+                        show.previous,
+                        Rect(rect.x - dx * shift, rect.y - dy * shift, rect.width, rect.height)
+                    )
+                }
+                val fading = progress < 1.0 && t.effect == "fade"
+                if (fading) frame.saveLayer(progress)
+                if (t.effect == "wipe" && progress < 1.0) {
+                    val width = if (dx == 0.0) rect.width else rect.width * progress
+                    val height = if (dy == 0.0) rect.height else rect.height * progress
+                    frame
+                        .clipRect(
+                            Rect(
+                                rect.x + (if (dx > 0.0) rect.width - width else 0.0),
+                                rect.y + (if (dy > 0.0) rect.height - height else 0.0),
+                                width,
+                                height
+                            )
+                        )
+                }
+                val move = if (t.effect == "push" || t.effect == "cover") 1.0 - progress else 0.0
+                frame.translate(rect.x + move * dx, rect.y + move * dy)
+                frame.scale(rect.width / doc.deck.width, rect.height / doc.deck.height)
+                val bounds = Rect(0.0, 0.0, doc.deck.width, doc.deck.height)
+                frame.clipRect(bounds)
+                frame.drawRect(bounds, Paint(deckColor(page.background, Color.White)))
+                for (item in page.shapes) {
+                    val effect = show.effect(item.id)
+                    val f = effect.progress
+                    if (f <= 0.0) continue
+                    frame
+                        .withState { layer ->
+                            if (f < 1.0) {
+                                when (effect.name) {
+                                    case "zoom" -> {
+                                        layer
+                                            .translate(
+                                                (item.x + item.width * 0.5) * (1.0 - f),
+                                                (item.y + item.height * 0.5) * (1.0 - f)
+                                            )
+                                        layer.scale(f, f)
+                                    }
+
+                                    case "fly" ->
+                                        layer.translate((f - 1.0) * (item.x + item.width), 0.0)
+                                    case "wipe" ->
+                                        layer
+                                            .clipRect(
+                                                Rect(item.x, item.y, item.width * f, item.height)
+                                            )
+                                    case "fade" -> layer.saveLayer(f)
+                                    else -> Unit
+                                }
+                            }
+                            artShape(layer, fonts, item)
+                            if (f < 1.0 && effect.name == "fade") layer.restore()
+                            Unit
+                        }
+                }
+                if (fading) frame.restore()
+                Unit
+            }
+    }
     private fun render(
         c: Canvas,
         page: PptxSlide,

@@ -1,0 +1,59 @@
+package scoop.examples.wordlite
+
+import scoop.document.editing.*
+import scoop.text.*
+import scoop.text.layout.*
+
+/** The owner grants the range and binds the task to the existing editor.
+ * Call on the same UI queue as keyboard input. Never expose the editor or a
+ * candidate document to the task provider. */
+internal class WordPort(
+    private val editor: Editor,
+    id: String,
+    actor: String,
+    scope: ByteRange,
+    private val access: EditAccess,
+    private val changed: () -> Unit = {}
+) {
+    private val task = StoryTask(editor, id, actor, scope, access)
+    val connected: Boolean get() = task.connected
+    val version: Long get() = task.revision
+    fun read(): VisibleStory = task.read()
+    fun find(query: String): StoryTarget = task.find(query)
+    fun visible(base: Long, from: Long, to: Long): StoryTarget = task.visible(base, from, to)
+    fun locate(ref: StoryTarget): ByteRange = task.locate(ref)
+    fun events(after: Long): Array<StoryEvent>? = task.events(after)
+    fun preview(plan: StoryPlan): Array<StoryReplacement> = task.preview(plan).patches
+    fun status(n: Long): StoryPlan? = task.status(n)
+    fun submit(plan: StoryPlan, suggest: Boolean = true): StoryPlan {
+        val before = version
+        val result = task.submit(plan, suggest)
+        if (version != before) changed()
+        return result
+    }
+    fun review(n: Long, accept: Boolean): StoryPlan {
+        if (!access.review) throw IllegalArgumentException(Some("NoPermission"))
+        val before = version
+        val result = task.decide(n, accept, "local")
+        if (version != before) changed()
+        return result
+    }
+    fun image(studio: Studio, ref: StoryTarget, page: Long = 0L): Array<Byte> = studio
+        .excerptPng(editor.doc, locate(ref), page)
+    fun geometry(engine: LayoutEngine, ref: StoryTarget): StoryGeometry {
+        val span = locate(ref)
+        return storyGeometry(WordLayout(engine).layout(editor.doc), span, version)
+    }
+    fun compare(engine: LayoutEngine, plan: StoryPlan): LayoutImpact {
+        val c = task.preview(plan)
+        var span = task.scope()
+        val before = WordLayout(engine).layout(editor.doc)
+        val after = WordLayout(engine).layout(c.revision.doc)
+        for (d in c.splices)
+            span = ByteRange(d.map(span.start, Affinity.Upstream), d.map(span.end))
+        return compareLayout(before, after, task.scope(), span, version)
+    }
+    fun close() {
+        task.cancel()
+    }
+}

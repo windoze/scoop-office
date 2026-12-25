@@ -167,7 +167,7 @@ internal class WebPages(private val studio: Studio) {
 
     /** Paint a strip from the last confirmed page. Never publish this book
      * to hit testing, navigation, export or the incremental paginator. */
-    fun ink(doc: Story, page: Long): Book? {
+    fun ink(doc: Story, page: Long, marks: Array<scoop.document.editing.SourceMark>): Book? {
         val old = priorView ?: return None
         val story = document(doc)
         if (!canStream(story)) return None
@@ -190,7 +190,7 @@ internal class WebPages(private val studio: Studio) {
         val from = maxSize(0L, top.toLong() - 3L)
         val until = minSize(height, bottom.toLong() + 4L)
         if (from >= until || until - from > height / 2L) return None
-        studio.screen(book, page, from.toInt(), until.toInt())
+        studio.screen(book, page, from.toInt(), until.toInt(), marks)
         return Some(book)
     }
 

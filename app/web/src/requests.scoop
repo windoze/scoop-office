@@ -1,0 +1,358 @@
+package scoop.examples.wordlite
+
+import scoop.collections.*
+import scoop.document.editing.*
+import scoop.json.*
+import scoop.text.*
+import scoop.text.layout.*
+
+private fun item(s: String): JsonValue = JsonValue.fromString(s)
+
+private fun num(i: Long): JsonValue = JsonValue.fromLong(i)
+
+private fun flag(b: Boolean): JsonValue = JsonValue.fromBoolean(b)
+
+private fun JsonValue.getText(k: String): String = this[k]?.asString() ?: ""
+
+private fun JsonValue.getNum(k: String, other: Long = -1L): Long = this[k]?.asLong() ?: other
+
+private fun JsonValue.getBool(k: String): Boolean = this[k]?.asBoolean() ?: false
+
+private fun JsonValue.items(k: String): JsonValue = this[k] ?: jsonArray {}
+
+private fun bytesRange(r: ByteRange): JsonValue = jsonArray {
+    add(num(r.start));
+    add(num(r.end))
+}
+
+private fun packet(p: StoryReplacement): JsonValue = jsonObject {
+    add("from", num(p.range.start))
+    add("to", num(p.range.end))
+    add("expected", item(p.expected))
+    add("text", item(p.text))
+}
+
+private fun payload(args: JsonValue): Array<StoryReplacement> {
+    val changes = args.items("patches")
+    return Array<StoryReplacement>(changes.size) { i ->
+        val v = changes[i]
+        StoryReplacement(
+            ByteRange(v.getNum("from"), v.getNum("to")),
+            v.getText("expected"),
+            v.getText("text")
+        )
+    }
+}
+
+private fun batch(c: StoryCandidate, author: String, accepted: Boolean): JsonValue = jsonObject {
+    add("author", item(author))
+    add("accepted", flag(accepted))
+    add(
+        "patches",
+        jsonArray {
+            for (p in c.patches)
+                add(packet(p))
+        }
+    )
+}
+
+private class BoundTask(val task: StoryTask) {
+    private val targets = HashMap<Long, StoryTarget>()
+    private var serial = 0L
+    fun bind(t: StoryTarget): JsonValue {
+        serial += 1L
+        targets[serial] = t
+        if (serial > 4096L) {
+            val _ = targets.remove(serial - 4096L)
+        }
+        val handle = serial
+        return jsonObject {
+            add("ref", num(handle));
+            add("range", bytesRange(t.region));
+            add("original", item(t.expected));
+            add("revision", num(t.base))
+        }
+    }
+    fun target(i: Long): StoryTarget = targets[i] ?:
+        throw IllegalArgumentException(Some("MissingTarget"))
+    fun plan(input: JsonValue): StoryPlan {
+        val ops = input.items("writes")
+        val reads = input.items("reads")
+        return StoryPlan(
+            input.getNum("request"),
+            Array<StoryRequest>(ops.size) { i ->
+                val op = ops[i]
+                StoryRequest(
+                    target(op.getNum("ref")),
+                    op["text"]?.asString() ?: throw IllegalArgumentException(Some("InvalidRange"))
+                )
+            },
+            Array<StoryTarget>(reads.size) { i -> target(reads[i].asLong()) },
+            input.getText("group")
+        )
+    }
+}
+
+/** Trusted worker adapter. Only explicitly scoped content crosses this
+ * boundary. The browser port never receives a Story or a complete page. */
+internal class WordRequests {
+    private val tasks = HashMap<String, BoundTask>()
+    fun reset() {
+        for (key in tasks.keys)
+            tasks[key]!!.task.cancel();
+        tasks.clear()
+    }
+    fun run(e: Editor, action: String, raw: String): String = try {
+        val args = Json.parse(raw)
+        Json.stringify(execute(e, action, args))
+    } catch (err: IllegalArgumentException) {
+        Json
+            .stringify(
+                jsonObject {
+                    add("code", item(err.message ?: "InvalidRange"));
+                    add("revision", num(e.journal.revision))
+                }
+            )
+    }
+    private fun execute(e: Editor, action: String, input: JsonValue): JsonValue {
+        if (action == "replay") {
+            val actor = input.getText("author")
+            e.commitStory(e.preview(payload(input), actor), actor, input.getBool("accepted"))
+            return jsonObject {}
+        }
+        if (action == "revoke") {
+            reset();
+            return jsonObject {}
+        }
+        val key = input.getText("task")
+        if (action == "bind") {
+            if (key == "" || tasks[key]?.task?.id != None)
+                throw IllegalArgumentException(Some("ReusedSequence"))
+            val scope = if (input.getBool("selection"))
+                e.range
+            else
+                ByteRange(input.getNum("from", 0L), input.getNum("to", e.doc.length))
+            if (scope.start < 0L || scope.end > e.doc.length || scope.start > scope.end)
+                throw IllegalArgumentException(Some("InvalidRange"))
+            val access = EditAccess(
+                write = input.getBool("write"),
+                suggest = input.getBool("suggest")
+            )
+            val bound = BoundTask(StoryTask(e, key, input.getText("actor"), scope, access))
+            tasks[key] = bound
+        }
+        val bound = tasks[key] ?: throw IllegalArgumentException(Some("Disconnected"))
+        val task = bound.task
+        if (action == "cancel") {
+            task.cancel()
+            val _ = tasks.remove(key)
+            return jsonObject { add("code", item("Cancelled")) }
+        }
+        val revision = task.revision
+        if (action == "bind" || action == "read") {
+            val doc = task.read()
+            return jsonObject {
+                add("code", item("OK"));
+                add("revision", num(revision))
+                add("range", bytesRange(task.scope()))
+                add("text", item(doc.text))
+                add(
+                    "objects",
+                    jsonArray {
+                        for (o in doc.objects)
+                            add(
+                                jsonObject {
+                                    add("kind", item(o.kind));
+                                    add("visible", bytesRange(o.visible));
+                                    add("range", bytesRange(o.source))
+                                }
+                            )
+                    }
+                )
+                add(
+                    "outline",
+                    jsonArray {
+                        val lines = paragraphs(e.doc.input)
+                        for (i in 0L..<lines.size) {
+                            val line = lines[i]
+                            val range = intersect(task.scope(), line) ?: continue
+                            if (e.doc.formats[i].heading > 0L)
+                                add(
+                                    jsonObject {
+                                        add("level", num(e.doc.formats[i].heading))
+                                        add("range", bytesRange(range))
+                                        add("text", item(e.doc.text(range)))
+                                    }
+                                )
+                        }
+                    }
+                )
+            }
+        }
+        if (action == "find") return bound.bind(task.find(input.getText("query")))
+        if (action == "visible")
+            return bound
+                .bind(task.visible(input.getNum("base"), input.getNum("from"), input.getNum("to")))
+        if (action == "locate") {
+            val r = task.locate(bound.target(input.getNum("ref")))
+            return jsonObject {
+                add("revision", num(revision));
+                add("range", bytesRange(r))
+            }
+        }
+        if (action == "events") {
+            val events = task.events(input.getNum("base")) ?:
+                throw IllegalArgumentException(Some("HistoryExpired"))
+            return jsonObject {
+                add("revision", num(revision))
+                add(
+                    "events",
+                    jsonArray {
+                        for (event in events)
+                            add(
+                                jsonObject {
+                                    add("revision", num(event.version));
+                                    add("actor", item(event.actor));
+                                    add("author", item(event.author))
+                                    add("kind", item(event.kind));
+                                    add("range", bytesRange(event.affected))
+                                }
+                            )
+                    }
+                )
+            }
+        }
+        val id = input.getNum("request")
+        val submitted = task.status(id)
+        val submit = action == "suggest" || action == "submit"
+        if (!submit && action != "preview" && submitted?.request == None)
+            throw IllegalArgumentException(Some("UnknownProposal"))
+        val plan = if (submit) bound.plan(input) else submitted ?: bound.plan(input)
+        if (action == "preview") {
+            val candidate = task.preview(plan)
+            return jsonObject {
+                add("code", item("Preview"));
+                add("revision", num(revision))
+                add(
+                    "patches",
+                    jsonArray {
+                        for (op in candidate.patches)
+                            add(packet(op))
+                    }
+                )
+            }
+        }
+        val prepared = if ((action == "accept" && plan.status == "PendingReview") ||
+            (action == "submit" && submitted?.request == None)
+        )
+            try {
+                Some(task.preview(plan))
+            } catch (_: IllegalArgumentException) {
+                None
+            }
+        else
+            None
+        val result = when (action) {
+            case "submit" -> task.submit(plan, false)
+            case "suggest" -> task.submit(plan, true)
+            case "accept" -> task.decide(id, true, "local")
+            case "reject" -> task.decide(id, false, "local")
+            case "status" -> plan
+            else -> throw IllegalArgumentException(Some("Unsupported"))
+        }
+        return jsonObject {
+            add("code", item(result.status));
+            add("reason", item(result.reason))
+            add("author", item(task.source));
+            add("reviewer", item(result.reviewer))
+            add("revision", num(task.revision));
+            add("decisionRevision", num(result.version))
+            add("request", num(id));
+            add("group", item(result.group))
+            add("replayed", flag(submit && submitted?.request != None))
+            if (revision != task.revision) {
+                val candidate = prepared ?:
+                    throw IllegalStateException(Some("Missing committed edit"))
+                add("replay", batch(candidate, task.source, action == "accept"))
+            }
+        }
+    }
+}
+
+private fun boxReport(g: StoryGeometry): JsonValue = jsonObject {
+    add("pages", num(g.pages));
+    add("complete", flag(g.complete));
+    add("preview", flag(g.preview));
+    add("revision", num(g.version))
+    add(
+        "issues",
+        jsonArray {
+            for (issue in g.warnings)
+                add(item(issue))
+        }
+    )
+    add(
+        "boxes",
+        jsonArray {
+            for (b in g.boxes)
+                add(
+                    jsonObject {
+                        add("page", num(b.page));
+                        add("role", item(b.role))
+                        add(
+                            "rect",
+                            jsonArray {
+                                for (x in [b.bounds.x, b.bounds.y, b.bounds.width, b.bounds.height])
+                                    add(JsonValue.fromDouble(x))
+                            }
+                        )
+                    }
+                )
+        }
+    )
+}
+
+/** Explicit diagnosis runs on a layout worker, away from the input queue. */
+internal fun diagnoseStory(e: Editor, studio: Studio, raw: String): String {
+    val data = Json.parse(raw)
+    if (data.getNum("revision") != e.journal.revision)
+        throw IllegalArgumentException(Some("Refresh"))
+    val span = ByteRange(data.getNum("from"), data.getNum("to"))
+    if (data.getBool("image")) {
+        output(studio.excerptPng(e.doc, span, data.getNum("page", 0L)))
+        return Json
+            .stringify(
+                jsonObject {
+                    add("isolated", flag(true));
+                    add("revision", num(e.journal.revision));
+                    add("range", bytesRange(span))
+                }
+            )
+    }
+    val engineBook = WordLayout(studio.layout)
+    val before = engineBook.layout(e.doc)
+    val operations = payload(data)
+    if (operations.size == 0L)
+        return Json.stringify(boxReport(storyGeometry(before, span, e.journal.revision)))
+    val candidate = e.preview(operations, "preview")
+    val after = engineBook.layout(candidate.revision.doc)
+    var next = span
+    for (d in candidate.splices)
+        next = ByteRange(d.map(next.start, Affinity.Upstream), d.map(next.end))
+    val report = compareLayout(before, after, span, next, e.journal.revision)
+    return Json
+        .stringify(
+            jsonObject {
+                add("before", boxReport(report.original));
+                add("after", boxReport(report.candidate))
+                add(
+                    "affectedPages",
+                    jsonArray {
+                        for (page in report.affectedPages)
+                            add(num(page))
+                    }
+                )
+                add("addedPages", num(report.addedPages))
+            }
+        )
+}

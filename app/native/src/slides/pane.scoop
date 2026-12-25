@@ -1,6 +1,6 @@
 package scoop.examples.wordlite
 
-import scoop.document.editing.SaveHistory
+import scoop.document.editing.*
 import scoop.graphics.*
 import scoop.office.OfficeFile
 import scoop.office.pptx.*
@@ -14,8 +14,10 @@ import scoop.window.accessibility.*
 internal class SlidesPane(val bridge: OfficeBridge, initial: PptxPresentation) : OfficePane {
     val doc = DeckSession(initial) { bridge.changed() }
     var notesVisible = !bridge.reading
+    val outline = SlideOutline()
     var scroll = 0.0
     var epoch = 0L
+    var delivery = 0L
     var finish: () -> Unit = {}
     private var ownFullscreen = false
     val playing: Boolean get() = doc.playing
@@ -26,10 +28,18 @@ internal class SlidesPane(val bridge: OfficeBridge, initial: PptxPresentation) :
         }
         doc.reading = bridge.reading
     }
+    fun connect(source: EditSource, access: EditAccess): DeckPort = doc
+        .connect(source, access) {
+            delivery += 1L
+            if (!doc.playing && ownFullscreen) show(false)
+            bridge.notify(source.actor + " 已更新演示文稿")
+            bridge.refresh()
+        }
     public override val history: SaveHistory get() = doc.history
     public override fun view(): View = element(this, { props, scope -> SlidesCanvas(props, scope) })
     public override fun snapshot(): OfficeFile = OfficeFile.Presentation(doc.deck)
     public override fun modeChanged() {
+        if (bridge.reading) doc.revoke()
         doc.reading = bridge.reading
         notesVisible = !bridge.reading
         doc.select(-1L)
@@ -55,6 +65,7 @@ internal class SlidesPane(val bridge: OfficeBridge, initial: PptxPresentation) :
     }
     public override fun close() {
         doc.present(false)
+        doc.disconnect()
         finish = {}
         bridge.commitDraft = {}
     }
@@ -71,6 +82,9 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
     private val doc: DeckSession get() = pane.doc
     private val art = scope.resource { SlideArtwork(scope.defaultFonts) }
     private var owner = pane
+    private var delivery = pane.delivery
+    private var inputPage = -1L
+    private var inputShape = -1L
     private var epoch = pane.epoch
     private var viewport: DeckViewport? = None
     private var reveal = true
@@ -120,6 +134,7 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
             pane.finish = { commitDraft() }
             art.clear()
             epoch = pane.epoch
+            delivery = pane.delivery
             field = ""
             palette = ""
             ribbon.reset()
@@ -128,6 +143,37 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
             focusStage = true
             focusField = false
             reveal = true
+        } else if (delivery != pane.delivery) {
+            delivery = pane.delivery
+            art.clear()
+            reveal = true
+            // Keep the IME and selection when the active target survived.
+            if (field != "") {
+                val valid = doc.current.id ==
+                    inputPage &&
+                    when (field) {
+                        case "shape" ->
+                            doc.shape?.id ==
+                                Some(inputShape) &&
+                                doc.shape?.text ==
+                                Some(input.committedText)
+                        case "notes" -> doc.current.notes == input.committedText
+                        case "section" -> doc.current.section.name == initialField
+                        case "size" ->
+                            doc.shape?.id ==
+                                Some(inputShape) &&
+                                doc.shape?.font?.size ==
+                                Some(originalSize)
+                        case "hex" ->
+                            (doc.shape?.id ?: -1L) ==
+                                inputShape &&
+                                doc.color(palette) ==
+                                initialField
+                        else -> false
+                    }
+                if (!valid) finish(false) else refreshStyle = true
+            }
+            abortDrag()
         }
         return UiInvalidation.Layout
     }
@@ -141,6 +187,8 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
         repaint()
     }
     private fun finish(apply: Boolean = true) {
+        if (apply && doc.editable && field == "section" && input.committedText != initialField)
+            doc.section("rename", input.committedText)
         if (apply &&
             doc.editable &&
             (field == "size" || field == "hex") &&
@@ -183,7 +231,7 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
     private fun configureEditor() {
         val item = doc.shape ?: PptxShape()
         val shape = field == "shape"
-        val single = field == "size" || field == "hex"
+        val single = field == "size" || field == "hex" || field == "section"
         val scale = viewport?.scale ?: 1.0
         val appearance = TextEditAppearance(
             scope.defaultFonts,
@@ -206,14 +254,18 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
                 input, appearance, options, onSubmit = { _ -> finish() },
                 onCommitted = { state -> commit(state.committedText) }
             )
-        val label = if (field == "hex")
+        val label = if (field == "section")
+            "节名称"
+        else if (field == "hex")
             "六位十六进制色值"
         else if (single) "字号" else if (shape) "编辑对象文字" else "演讲者备注"
         semantic.updateTextEditor(host, SemanticProperties(name = Some(label)))
     }
     private fun begin(kind: String) {
         if (!doc.editable) return
-        val value = if (kind == "hex")
+        val value = if (kind == "section")
+            doc.current.section.name
+        else if (kind == "hex")
             doc.color(palette)
         else if (kind == "notes")
             doc.current.notes
@@ -226,6 +278,8 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
         val end = value.byteLength
         val start = if (kind == "notes") end else 0L
         field = kind
+        inputPage = doc.current.id
+        inputShape = doc.shape?.id ?: -1L
         initialField = value
         if (kind != "hex") palette = ""
         input = TextEditorState(value, Some(Utf8Selection(start, end)))
@@ -279,7 +333,36 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
         finish()
         palette = ""
         val change = doc.page
+        val t = doc.current.transition
         when (id) {
+            case "direction" ->
+                doc
+                    .transition(
+                        t.{
+                            direction: when (t.direction) {
+                                case "l" -> "u";
+                                case "u" -> "r";
+                                case "r" -> "d";
+                                else -> "l"
+                            }
+                        }
+                    )
+            case "time" ->
+                doc.transition(t.{duration: if (t.duration >= 1500L) 250L else t.duration + 250L})
+            case "all" -> doc.transition(t, true)
+            case "advance" ->
+                doc
+                    .transition(
+                        t.{
+                            advance: if (t.advance < 0L)
+                                3000L
+                            else if (t.advance == 3000L)
+                                5000L
+                            else if (t.advance == 5000L) 10000L else -1L
+                        }
+                    )
+            case "click" -> doc.transition(t.{click: !t.click})
+            case "section-rename" -> begin("section")
             case "play" -> pane.show(!doc.playing)
 
             case "firstPlay" -> {
@@ -290,6 +373,26 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
             case "copy" -> doc.copy()
             case "paste" -> doc.paste()
             case "duplicateShape" -> doc.duplicate()
+            case "raise" -> doc.layer(true, true)
+            case "lower" -> doc.layer(false, true)
+            case "selectAll" -> doc.selectAll()
+            case "flipX" -> doc.arrange(id)
+            case "flipY" -> doc.arrange(id)
+            case "sameWidth" -> doc.arrange(id)
+            case "sameHeight" -> doc.arrange(id)
+            case "distributeX" -> doc.arrange(id)
+            case "distributeY" -> doc.arrange(id)
+            case "addRow" -> doc.tableChange(1L, 0L)
+            case "delRow" -> doc.tableChange(-1L, 0L)
+            case "addColumn" -> doc.tableChange(0L, 1L)
+            case "delColumn" -> doc.tableChange(0L, -1L)
+            case "bullets" -> doc.toggleList()
+            case "stroke" -> palette = id
+            case "noStroke" -> doc.color("stroke", "")
+            case "edgeLeft" -> doc.arrange(id)
+            case "edgeRight" -> doc.arrange(id)
+            case "edgeTop" -> doc.arrange(id)
+            case "edgeBottom" -> doc.arrange(id)
             case "front" -> doc.layer(true)
             case "back" -> doc.layer(false)
             case "earlier" -> doc.shiftPage(-1L)
@@ -308,8 +411,8 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
             case "prev" -> doc.step(false)
             case "next" -> doc.step(true)
             case "notes" -> pane.notesVisible = !pane.notesVisible
-            case "undo" -> doc.undo()
-            case "redo" -> doc.redo()
+            case "undo" -> history(false)
+            case "redo" -> history(true)
             case "add" -> doc.insertPage()
             case "duplicate" -> doc.insertPage(true)
             case "remove" -> doc.removePage()
@@ -346,7 +449,21 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
             case "left" -> doc.align(id)
             case "center" -> doc.align(id)
             case "right" -> doc.align(id)
-            else -> Unit
+
+            else -> {
+                val value = id.substringAfter('-')
+                if (id.startsWith("transition-"))
+                    doc.transition(t.{effect: value})
+                else if (id.startsWith("layout-"))
+                    doc.layout(value)
+                else if (id.startsWith("theme-"))
+                    doc.design(value)
+                else if (id.startsWith("section-")) {
+                    doc.section(value)
+                    if (value == "new") begin("section")
+                } else if (id.startsWith("fx-")) doc.animate(value)
+                Unit
+            }
         }
         if (palette != "") begin("hex")
         if (change != doc.page || id == "play") reveal = true
@@ -377,11 +494,14 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
         }
         return true
     }
-    private fun press(view: DeckViewport, p: Point, times: Int) {
+    private fun press(view: DeckViewport, p: Point, times: Int, extend: Boolean) {
         area.requestFocus()
         focusStage = false
         if (doc.playing) {
-            action("next")
+            if (doc.show.blackout) {
+                doc.show.toggleBlack();
+                repaint()
+            } else if (doc.show.clickable) action("next")
             return
         }
         if (swatch(view, p)) return
@@ -393,9 +513,16 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
             }
         }
         if (view.strip.contains(p)) {
-            val at = ((p.y - view.strip.y + view.offset) / view.pitch).toLong()
-            doc.go(at)
-            reveal = true
+            val at = view.thumbnails.at(p.y - view.strip.y + view.offset)
+            if (at >= view.thumbnails.rows.size) return
+            val row = view.thumbnails.rows[at]
+            if (row.header) {
+                pane.outline.toggle(doc.deck.slides[row.page].section.id)
+                reveal = false
+            } else {
+                doc.go(row.page)
+                reveal = true
+            }
         } else if (view.notes.contains(p))
             begin("notes")
         else if (view.stage.contains(p) && doc.editable) {
@@ -403,7 +530,16 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
                 case Some(val current) -> view.handle(current).contains(p)
                 case None -> false
             }
-            if (!resize) doc.select(view.shapeAt(p))
+            val hit = view.shapeAt(p)
+            if (extend && hit >= 0L) {
+                doc.extend(hit);
+                repaint();
+                return
+            }
+            if (!resize &&
+                (hit < 0L || !doc.marked(doc.current.shapes[hit].id) || doc.selectedIds().size < 2L)
+            )
+                doc.select(hit)
             when (doc.shape) {
                 case Some(val shape) ->
                     if (times >= 2 && !resize)
@@ -461,18 +597,31 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
             value.height !=
             before.height
         )
-            doc.updateShape(value)
+            if (doc.selectedIds().size >
+                1L &&
+                value.width ==
+                before.width &&
+                value.height ==
+                before.height
+            )
+                doc.moveGroup(value.x - before.x, value.y - before.y)
+            else
+                doc
+                    .updateShape(
+                        before.{x: value.x, y: value.y, width: value.width, height: value.height}
+                    )
         repaint()
     }
     private fun history(redo: Boolean) {
         finish(false)
         abortDrag()
         if (redo) doc.redo() else doc.undo()
+        if (doc.receipt?.code == Some(EditCode.Overlap)) bridge.notify("同一目标已被其他来源修改，无法安全撤销或重做")
         reveal = true
         repaint()
     }
     private fun capture(event: InputEvent): Boolean {
-        val setting = field == "size" || field == "hex"
+        val setting = field == "size" || field == "hex" || field == "section"
         when (event) {
             case Keyboard(val key) -> {
                 if (key.state != ElementState.Pressed || key.synthetic) return false
@@ -510,8 +659,17 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
         val selected = doc.editable && doc.selected >= 0L
         when (key.logicalKey) {
             case Character(val s) -> {
+                if (doc.playing && !mod) {
+                    when (s.lowercaseAscii()) {
+                        case "b" -> doc.show.toggleBlack()
+                        case "n" -> doc.show.notes = !doc.show.notes
+                        else -> return false
+                    }
+                    return true
+                }
                 if (!mod || !doc.editable) return false
                 when (s.lowercaseAscii()) {
+                    case "a" -> doc.selectAll()
                     case "m" -> doc.insertPage()
                     case "d" -> doc.duplicate()
                     case "c" -> doc.copy()
@@ -526,6 +684,9 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
                     case "y" -> history(true)
                     case "b" -> action("bold")
                     case "i" -> action("italic")
+                    case "u" -> action("underline")
+                    case "]" -> doc.layer(true, !shift)
+                    case "[" -> doc.layer(false, !shift)
                     else -> return false
                 }
             }
@@ -538,7 +699,11 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
                 else if (gesture?.at != None) abortDrag() else doc.select(-1L)
             }
 
-            case Named(NamedKey.F5) -> pane.show(true)
+            case Named(NamedKey.F5) -> {
+                if (!shift) doc.go(0L);
+                pane.show(true)
+            }
+
             case Named(NamedKey.Home) -> doc.go(0L)
             case Named(NamedKey.End) -> doc.go(doc.count - 1L)
             case Named(NamedKey.ArrowLeft) ->
@@ -564,11 +729,20 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
         val view = viewport ?: return false
         val wasPlaying = doc.playing
         when (event) {
-            case Pointer(InputPointerEvent.Button(_, MouseButton.Left, val state, val count)) -> {
+            case Pointer(
+                InputPointerEvent.Button(val ptr, MouseButton.Left, val state, val count)
+            ) -> {
                 if (state == ElementState.Released)
                     endDrag()
                 else
-                    press(view, ctx.localPosition ?: return false, count)
+                    press(
+                        view,
+                        ctx.localPosition ?: return false,
+                        count,
+                        ptr.state.modifiers.shift ||
+                            ptr.state.modifiers.control ||
+                            ptr.state.modifiers.superKey
+                    )
             }
 
             case Pointer(InputPointerEvent.Moved(_)) -> {
@@ -616,7 +790,8 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
             reveal,
             palette,
             field,
-            ribbon.tab
+            ribbon.tab,
+            pane.outline
         )
         if (field != "" && view.inputBox.width > 0.0 && view.inputBox.height > 0.0) {
             view.measured = Some(host.measure(Constraints.tight(view.inputBox.size)))
@@ -666,6 +841,24 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
         }
         if (doc.editable)
             ribbon.scene(context, view.band, bridge.studio, area) { item -> choose(item) }
+        if (doc.playing && doc.show.running) {
+            context
+                .onFrameComplete { result ->
+                    if (scope.isMounted &&
+                        doc.playing &&
+                        result.submission ==
+                        FrameSubmission.Accepted
+                    ) {
+                        if (doc.show.advance) {
+                            doc.step(true)
+                            if (!doc.playing) pane.show(false)
+                            repaint()
+                        } else
+                            scope.requestFrame()
+                    }
+                    Unit
+                }
+        }
         if (focusField || focusStage || refreshStyle) {
             context
                 .onFrameComplete { result ->

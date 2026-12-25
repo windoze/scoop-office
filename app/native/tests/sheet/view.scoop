@@ -12,6 +12,22 @@ import scoop.window.TextReplacement
 @Test
 private class SheetViewTest {
     @Test
+    fun rangeDraft() {
+        val pad = FormulaPad(
+            plainParagraph(SourceStamp(0L, 0L), "", body),
+            ByteRange(0L, 0L),
+            "=SUM("
+        )
+        val input = pad.input
+        input.move(Position(input.doc.length))
+        assertTrue(pickFormula(input) != None)
+        input.type("A1:B2")
+        assertTrue(pickFormula(input) == None)
+        input.type(")")
+        assertEquals(Some("=SUM(A1:B2)"), acceptedSheetDraft(input))
+    }
+
+    @Test
     fun compositionCancelAndExplicitClear() {
         val source = plainParagraph(SourceStamp(0L, 0L), "", body)
         val direct = FormulaPad(source, ByteRange(0L, 0L), "").input
@@ -154,6 +170,7 @@ private class SheetViewTest {
                     .use { surface ->
                         val f = SheetFrame(Size(1180.0, 720.0), book, 0L)
                         surface.draw { c -> painter.paint(c, studio, f, None, None, "") }
+                        assertTrue(painter.fit(studio, book, true, 0L) > 46.0)
                         val before = surface.snapshot().use { img -> img.encodePng() }
                         assertTrue(before.size > 1000L)
                         book.edit("=2+3")
@@ -183,6 +200,13 @@ private class SheetViewTest {
                             }
                         }
                         assertTrue(different)
+                        book.page.chartIndex = 0L
+                        for (kind in ["line", "bar", "area", "pie", "doughnut"]) {
+                            book.chart(kind)
+                            surface.draw { c -> painter.paint(c, studio, f, None, None, "") }
+                            val raster = surface.snapshot().use { img -> img.encodePng() }
+                            assertTrue(raster.size > 1000L)
+                        }
                     }
                 painter.clear()
             }

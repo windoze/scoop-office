@@ -78,6 +78,13 @@ internal class WordNavigation(private val studio: Studio) {
         return Frame(book, viewport, rail + (width - paper.width * scale) / 2.0, top, scale)
     }
 
+    fun zoomBy(current: Double, delta: Long) {
+        val n = (current * 100.0 + 0.5).toLong()
+        zoom = if (delta == 0L)
+            100L
+        else if (delta > 0L) minSize(300L, n + delta) else maxSize(25L, n + delta)
+    }
+
     fun click(size: Size, view: Frame, p: Point): Boolean {
         val width = size.width
         if (p.y >= size.height - 29.0) {
@@ -195,20 +202,28 @@ internal class WordNavigation(private val studio: Studio) {
                 }
     }
 
-    fun footer(c: Canvas, size: Size, view: Frame, message: String) {
+    fun footer(c: Canvas, size: Size, view: Frame, message: String, selection: Long = 0L) {
         val w = size.width
         val y = size.height - 29.0
         c.drawRect(Rect(0.0, y, w, 29.0), Paint(Color.White))
         c.drawRect(Rect(0.0, y, w, 1.0), Paint(rule))
         val chars = view.book.story.input.index.graphemes.size - 1L
-        val status = f"第 ${view.page + 1L} / ${view.book.pageTotal} 页     ${chars} 个字符"
-        studio.label(c, status, 16.0, y + 6.0, 12.0, faint)
+        val pages = f"第 ${view.page + 1L} / ${view.book.pageTotal} 页"
+        val info = if (selection > 0L) f"已选 ${selection} / ${chars} 个字符" else f"${chars} 个字符"
+        val status = if (w < 550.0) pages else pages + "     " + info
+        val right = if (w >= 800.0) w - 244.0 else if (w >= 440.0) w - 174.0 else w
+        val start = if (selection > 0L) 316.0 else 240.0
+        c
+            .withState { layer ->
+                layer.clipRect(Rect(0.0, y, maxSize(1L, right.toLong()).toDouble(), 29.0))
+                studio.label(layer, status, 16.0, y + 6.0, 12.0, faint)
+            }
         val text = if (view.book.complete) message else view.book.progress
-        if (w > 510.0 && text != "") {
+        if (right > start + 54.0 && text != "") {
             c
                 .withState { layer ->
-                    layer.clipRect(Rect(224.0, y, w - 470.0, 29.0))
-                    studio.label(layer, shortLabel(text, 50L), 224.0, y + 6.0, 12.0, wordBlue)
+                    layer.clipRect(Rect(start, y, right - start - 6.0, 29.0))
+                    studio.label(layer, shortLabel(text, 50L), start, y + 6.0, 12.0, wordBlue)
                 }
         }
         if (w >= 800.0) {

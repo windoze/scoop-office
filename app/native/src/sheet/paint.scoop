@@ -3,6 +3,7 @@ package scoop.examples.wordlite
 import scoop.collections.*
 import scoop.document.editing.*
 import scoop.graphics.*
+import scoop.math.*
 import scoop.io.encoding.Base64
 import scoop.office.xlsx.*
 import scoop.text.*
@@ -19,7 +20,7 @@ private val lines = Color(0.863, 0.897, 0.889)
 
 private val emphasis = Color(0.13, 0.22, 0.25)
 
-private fun tintFrom(hex: String, fallback: Color): Color {
+internal fun tintFrom(hex: String, fallback: Color): Color {
     if (hex.charLength != 6L) return fallback
     val n = hex.toLongOrNone(16) ?: return fallback
     return Color(
@@ -106,6 +107,18 @@ internal class SheetField(
 internal class SheetPainter {
     private val fragments = LinkedHashMap<String, ParagraphFragment>()
     private var generation: HistoryPoint? = None
+    private val charts = HashMap<Long, XlsxChart>()
+    private var activePage = -1L
+    private var lastSelection: XlsxMerge? = None
+    private var stats = ""
+    private fun refreshFor(book: SheetBook) {
+        val current = book.history.currentPoint
+        if (generation?.id == None || generation!! !== current || book.active != activePage) {
+            clear()
+            generation = Some(current)
+            activePage = book.active
+        }
+    }
     private val plain = XlsxStyle(size = 10.0, font = "sans-serif")
     private val heavy = plain.{bold: true}
     private val italic = plain.{italic: true}
@@ -114,12 +127,26 @@ internal class SheetPainter {
 
     fun clear() {
         fragments.clear()
+        charts.clear()
+        lastSelection = None
         generation = None
     }
 
-    private fun text(studio: Studio, raw: String, style: XlsxStyle, id: Long): ParagraphFragment {
+    private fun text(
+        studio: Studio,
+        raw: String,
+        style: XlsxStyle,
+        id: Long,
+        width: Double
+    ): ParagraphFragment {
         val label = if (raw.charLength > 220L) raw.substring(0L, 220L) + "…" else raw
-        val key = id.toString() + "|" + label
+        val key = id.toString() +
+            "|" +
+            style.size.toString() +
+            "|" +
+            (if (style.wrap) width.toString() else "") +
+            "|" +
+            label
         when (fragments[key]) {
             case Some(val hit) -> return hit
             case None -> Unit
@@ -135,20 +162,51 @@ internal class SheetPainter {
                 FontSynthesis.Oblique
             else if (style.bold) FontSynthesis.Bold else FontSynthesis.Off
         }
-        val result = studio
+        val prepared = studio
             .layout
             .prepare(
                 plainParagraph(
                     SourceStamp(0L, 0L),
-                    label.replace("\n", " ").replace("\r", " "), body.{font: font}
+                    (if (style.wrap) label else label.replace("\n", " ")).replace("\r", ""), body.{
+                        font: font
+                    }
                 )
             )
-            .natural()
+        val result = if (style.wrap)
+            prepared.layout(max(1.0, width)).fragment
+        else
+            prepared.natural()
         if (fragments.size >= 900L) fragments.remove(fragments.keys.iterator().next()!!)
         fragments.put(key, result)
         return result
     }
 
+    fun fit(studio: Studio, book: SheetBook, column: Boolean, index: Long): Double {
+        refreshFor(book)
+        val p = book.page
+        var best = if (column) 46.0 else 30.0
+        for (k in p.keys()) {
+            val row = k / sheetCols
+            val col = k % sheetCols
+            if ((if (column) col else row) != index || p.merge(row, col) != None) continue
+            val cell = p.get(k) ?: continue
+            val s = book.style(cell.style)
+            val raw = xlsxDisplay(cell, s, book.date1904)
+            val padding = 16.0 + s.indent.toDouble() * 10.0
+            val fragment = text(
+                studio,
+                raw,
+                if (column) s.{wrap: false} else s,
+                cell.style,
+                p.x.length(col) - padding
+            )
+            best = max(
+                best,
+                if (column) fragment.size.width + padding + 2.0 else fragment.size.height + 6.0
+            )
+        }
+        return best
+    }
     private fun label(
         c: Canvas,
         studio: Studio,
@@ -167,11 +225,21 @@ internal class SheetPainter {
                 case - 4L -> symbol
                 case _ -> plain
             }
-        val frag = text(studio, value, style, id)
+        val inset = 8.0 + min(style.indent, 250L).toDouble() * 10.0
+        val available = max(1.0, bounds.width - inset - 6.0)
+        var frag = text(studio, value, style, id, available)
+        if (style.shrink && !style.wrap && frag.size.width > available)
+            frag = text(
+                studio,
+                value,
+                style.{size: max(2.0, style.size * available / frag.size.width)},
+                id,
+                available
+            )
         val left = when (align) {
-            case "right" -> bounds.width - frag.size.width - 8.0
+            case "right" -> bounds.width - frag.size.width - inset
             case "center" -> (bounds.width - frag.size.width) / 2.0
-            case _ -> 8.0
+            case _ -> inset
         }
         val x = bounds.x + (if (left > 3.0) left else 3.0)
         val y = bounds.y +
@@ -206,11 +274,32 @@ internal class SheetPainter {
         val area = frame.box(range)
         if (area.width <= 0.0 || area.height <= 0.0) return
         val cell = frame.p.cell(range.row, range.column)
-        val style = frame.book.style(cell?.style ?: 0L)
+        val base = frame.book.style(cell?.style ?: 0L)
+        val mark = frame.p.highlight(range.row, range.column)
+        val style = if (mark?.background == None)
+            base
+        else
+            base.{
+                background: if (mark!!.background == "") base.background else mark!!.background,
+                color: if (mark!!.font == "") base.color else mark!!.font
+            }
         if (style.background != "") c.drawRect(area, Paint(tintFrom(style.background, Color.White)))
+        if ((mark?.fraction ?: 0.0) > 0.0 && area.height > 6.0)
+            c
+                .drawRect(
+                    Rect(
+                        area.x + 1.0,
+                        area.y + 3.0,
+                        (area.width - 2.0) * mark!!.fraction,
+                        area.height - 6.0
+                    ),
+                    Paint(tintFrom(mark!!.bar, emphasis))
+                )
         c.drawRect(Rect(area.x, area.y + area.height - 1.0, area.width, 1.0), rulePaint)
         c.drawRect(Rect(area.x + area.width - 1.0, area.y, 1.0, area.height), rulePaint)
         if (cell?.value == None) return
+        if (style.bottom != "" || style.top != "" || style.left != "" || style.right != "")
+            sheetBorders(c, area, style)
         val v = cell!!
         val align = if (style.alignment != "")
             style.alignment
@@ -219,11 +308,21 @@ internal class SheetPainter {
             Color(0.76, 0.20, 0.16)
         else
             tintFrom(style.color, emphasis)
-        label(c, studio, area, sheetDisplay(v, style), color, align, v.style, Some(style))
+        label(
+            c,
+            studio,
+            area,
+            xlsxDisplay(v, style, frame.book.date1904),
+            color,
+            align,
+            v.style,
+            Some(style)
+        )
     }
 
     private fun artwork(c: Canvas, studio: Studio, frame: SheetFrame) {
-        for (drawing in frame.p.info.drawings) {
+        for (index in 0L..<frame.p.info.drawings.size) {
+            val drawing = frame.p.info.drawings[index]
             if (drawing.column <
                 0L ||
                 drawing.row <
@@ -234,12 +333,7 @@ internal class SheetPainter {
                 sheetRows
             )
                 continue
-            val bounds = Rect(
-                frame.grid.x + frame.p.x.offset(drawing.column) - frame.p.left,
-                frame.grid.y + frame.p.y.offset(drawing.row) - frame.p.top,
-                sheetClamp(drawing.width * 4.0 / 3.0, 12.0, 8000.0),
-                sheetClamp(drawing.height * 4.0 / 3.0, 12.0, 8000.0)
-            )
+            val bounds = frame.art(drawing)
             if (bounds.x +
                 bounds.width <
                 frame.grid.x ||
@@ -252,6 +346,30 @@ internal class SheetPainter {
                 frame.gridBottom
             )
                 continue
+            if (drawing.chart?.kind != None) {
+                val chart = charts[index] ?:
+                    resolveXlsxChart(drawing.chart!!, frame.p.info.name) { name, r, col ->
+                        var cell: XlsxCell? = None
+                        for (p in frame.book.pages)
+                            if (p.info.name.lowercaseAscii() == name.lowercaseAscii()) {
+                                cell = p.cell(r, col);
+                                break
+                            }
+                        cell
+                    }
+                if (charts.size < 16L) charts[index] = chart
+                sheetChart(c, bounds, chart, index == frame.p.chartIndex) { box, title, bold ->
+                    label(
+                        c,
+                        studio,
+                        box,
+                        title,
+                        if (bold) emphasis else faint,
+                        id = if (bold) -2L else -1L
+                    )
+                }
+                continue
+            }
             val obj = drawing.item
             val data = if (obj.preview.size > 0L)
                 obj.preview
@@ -304,7 +422,11 @@ internal class SheetPainter {
                 }
                 for (m in merged)
                     paintCell(grid, studio, f, m)
-                artwork(grid, studio, f)
+                if (p.reference != None) {
+                    val ref = f.box(p.reference!!)
+                    grid.drawRect(ref, Paint(Color(0.15, 0.43, 0.87, 0.12)))
+                    grid.drawRect(ref, Paint(Color(0.15, 0.43, 0.87), PaintingStyle.Stroke, 1.8))
+                }
                 val current = p.currentBox()
                 val box = f.box(if (selected.countCells == 1L) current else selected)
                 if (selected.countCells > 1L)
@@ -322,6 +444,11 @@ internal class SheetPainter {
                         Rect(box.x + box.width - 3.0, box.y + box.height - 3.0, 5.0, 5.0),
                         Paint(forest)
                     )
+            }
+        c
+            .withState { layer ->
+                layer.clipRect(f.grid);
+                artwork(layer, studio, f)
             }
         c.drawRect(Rect(0.0, f.grid.y - 29.0, f.size.width, 29.0), Paint(header))
         c.drawRect(Rect(0.0, f.grid.y - 29.0, f.grid.x, f.grid.height + 29.0), Paint(header))
@@ -416,15 +543,16 @@ internal class SheetPainter {
             label(c, studio, b, tool.title, color, id = id)
         }
         if (f.size.width > 640.0) {
-            val sel = f.p.selection.countCells
-            val info = if (sel > 1L)
-                "选中 " + sel.toString() + " 个单元格"
-            else
-                f.p.count.toString() + " 个单元格"
+            if (lastSelection != Some(f.p.selection)) {
+                stats = f.p.summary();
+                lastSelection = Some(f.p.selection)
+            }
+            val info = stats
+            val width = if (f.size.width >= 900.0) 360.0 else 160.0
             label(
                 c,
                 studio,
-                Rect(f.size.width - 171.0, f.bottom, 160.0, 36.0),
+                Rect(f.size.width - width - 11.0, f.bottom, width, 36.0),
                 info,
                 faint,
                 "right"
@@ -444,6 +572,7 @@ internal class SheetPainter {
         field: SheetField?,
         resize: SheetResize?
     ) {
+        refreshFor(f.book)
         surface(canvas, studio, f, field)
         when (resize) {
             case Some(val drag) -> {
@@ -468,17 +597,44 @@ internal class SheetPainter {
         hovered: String,
         includeGrid: Boolean = true
     ) {
-        val current = f.book.history.currentPoint
-        if (generation?.id == None || generation!! !== current) {
-            clear()
-            generation = Some(current)
-        }
+        refreshFor(f.book)
         c
             .withState { canvas ->
                 canvas.clipRect(Rect(0.0, 0.0, f.size.width, f.size.height))
                 canvas.drawRect(Rect(0.0, 0.0, f.size.width, f.size.height), Paint(Color.White))
                 if (includeGrid) paintGrid(canvas, studio, f, field, resize)
                 toolbar(canvas, studio, f, hovered)
+                if (field?.target !=
+                    None &&
+                    field!!.target !=
+                    SheetInput.Address &&
+                    field!!.target !=
+                    SheetInput.Cell &&
+                    field!!.target !=
+                    SheetInput.Fill
+                ) {
+                    canvas.drawRoundRect(f.nameBox, 4.0, 4.0, Paint(header))
+                    label(
+                        canvas,
+                        studio,
+                        f.nameBox,
+                        when (field!!.target) {
+                            case Rename -> "表名";
+                            case Duplicate -> "副本名称";
+                            case Equal -> "等于";
+                            case Expression -> "条件公式";
+                            case Contains -> "包含";
+                            case Greater -> "大于";
+                            case Less -> "小于";
+                            case Format -> "数字格式";
+                            case AxisX -> "横轴标题";
+                            case AxisY -> "纵轴标题";
+                            else -> "图表标题"
+                        },
+                        forest,
+                        id = -2L
+                    )
+                }
                 if (field?.target == Some(SheetInput.Fill)) {
                     canvas.drawRoundRect(f.nameBox, 4.0, 4.0, Paint(header))
                     label(canvas, studio, f.nameBox, "填充色", forest, id = -2L)

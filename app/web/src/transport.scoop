@@ -20,7 +20,13 @@ private fun pixels(
 )
 
 /** Same painter as PNG export. Screen frames stay in straight RGBA8. */
-internal fun Studio.screen(book: Book, page: Long, top: Int = 0, limit: Int = 0) {
+internal fun Studio.screen(
+    book: Book,
+    page: Long,
+    top: Int = 0,
+    limit: Int = 0,
+    marks: Array<scoop.document.editing.SourceMark> = []
+) {
     val p = book.story.paper
     // Keep very large custom paper sizes within a bounded frame budget.
     val scale = if (p.width * p.height > 1500000.0) 1 else 2
@@ -32,7 +38,7 @@ internal fun Studio.screen(book: Book, page: Long, top: Int = 0, limit: Int = 0)
             surface
                 .draw { c ->
                     if (top != 0) c.translate(0.0, -top.toDouble())
-                    sheet(c, book, page, None, None, true)
+                    sheet(c, book, page, None, None, true, marks)
                 }
             @Unsafe {
                 val buffer = pixelBuffer(w * h * 4) ?:

@@ -1,326 +1,80 @@
 package scoop.examples.wordlite
 
-import scoop.collections.*
-import scoop.math.pow
 import scoop.office.xlsx.*
+import scoop.collections.HashMap
 import scoop.text.*
 
-/** A formula only reads native workbook cells. Unsupported syntax (including
- * external links) leaves the imported formula, tokens and cached result intact. */
-private fun unsupportedFormula(): Nothing = throw IllegalArgumentException(None)
-
-private fun formulaError(code: String): Nothing = throw IllegalArgumentException(Some(code))
-
-internal fun sheetDecimal(n: Double): String {
-    if (n >= -9007199254740991.0 && n <= 9007199254740991.0 && n.toLong().toDouble() == n)
-        return n.toLong().toString()
-    return n.toString()
-}
-
-private struct SheetValue(
-    val kind: String,
-    val text: String,
-    val span: XlsxMerge? = None,
-    val page: SheetPage? = None
-) {
-    fun number(): Double {
-        when (kind) {
-            case "blank" -> return 0.0
-            case "error" -> formulaError(text)
-            case "text" -> Unit
-            case "number" -> Unit
-            case "boolean" -> Unit
-            case _ -> unsupportedFormula()
-        }
-        val n = text.trim().toDoubleOrNone() ?: formulaError("#VALUE!")
-        if (!n.isFinite()) formulaError("#VALUE!")
-        return n
-    }
-}
-
-private fun sheetNumber(value: Double): SheetValue {
-    if (!value.isFinite()) formulaError("#NUM!")
-    return SheetValue("number", sheetDecimal(value))
-}
-
-private class SheetTotals(private val name: String) {
-    private var total = 0.0
-    private var count = 0L
-    private var low = 0.0
-    private var high = 0.0
-
-    fun add(item: SheetValue) {
-        if (item.kind == "error" && (name != "COUNT" || item.text == "#CIRC!"))
-            formulaError(item.text)
-        if (item.kind != "number") return
-        val v = item.number()
-        if (count == 0L || v < low) low = v
-        if (count == 0L || v > high) high = v
-        count += 1L
-        total += v
-    }
-
-    fun result(): SheetValue = sheetNumber(
-        when (name) {
-            case "MIN" -> low
-            case "MAX" -> high
-            case "COUNT" -> count.toDouble()
-            case "AVERAGE" -> if (count == 0L) formulaError("#DIV/0!") else total / count.toDouble()
-            case _ -> total
-        }
+/** Formula caches are derived, so history only stores the source edits. */
+internal fun SheetPage.calculationGrid(): XlsxGrid {
+    val hidden = HashMap<Long, Boolean>()
+    for (row in info.rows)
+        if (row.hidden) hidden[row.index] = true
+    return XlsxGrid(
+        info.name,
+        { keys() },
+        { formulaKeys },
+        { k -> get(k) },
+        { k, c -> calculated(k, c) }, Some({ k, c -> put(k, c) }), info.merges, { r ->
+            hidden[r] == Some(true)
+        }, info.pivots
     )
 }
 
-/** One evaluation pass per batch, memoized by worksheet and sparse coordinate.
- * A range skips empty rows by binary searching the ordered keys. */
-internal class SheetCalculation(private val pages: ArrayList<SheetPage>) {
-    private val names = HashMap<String, Long>()
-    private val status = Array<HashMap<Long, Int>>(pages.size) { _ -> HashMap<Long, Int>() }
-    private var depth = 0L
-    private var visits = 0L
-
-    fun run() {
-        for (i in 0L..<pages.size)
-            names[pages[i].info.name.lowercaseAscii()] = i
-        for (p in pages)
-            for (key in p.formulaKeys) {
-                val _ = resolve(p, key)
-            }
+internal fun sheetDecimals(format: String, add: Boolean): String {
+    val before = format.substringBefore(";")
+    val part = if (before.contains('.')) before.substringAfter('.') else ""
+    var n = 0L
+    for (ch in part.toMutableCharArray()) {
+        if (ch != '0' && ch != '#') break
+        n += 1L
     }
-
-    fun page(name: String): SheetPage = pages[names[name.lowercaseAscii()] ?: formulaError("#REF!")]
-
-    private fun resolve(p: SheetPage, key: Long): SheetValue {
-        val cell = p.get(key) ?: return SheetValue("blank", "")
-        if (cell.formula == "") return SheetValue(cell.kind, cell.value)
-        val memo = status[names[p.info.name.lowercaseAscii()]!!]
-        when (memo[key] ?: 0) {
-            case 1 -> formulaError("#CIRC!")
-            case 2 -> return SheetValue(cell.kind, cell.value)
-            case _ -> Unit
-        }
-        if (depth >= 96L || cell.formula.byteLength > 32768L)
-            return SheetValue(cell.kind, cell.value)
-        memo[key] = 1
-        depth += 1L
-        val result = try {
-            SheetFormula(cell.formula.trim(), p, this).parse()
-        } catch (error: IllegalArgumentException) {
-            when (error.message) {
-                case Some(val reason) -> SheetValue("error", reason)
-                case None -> SheetValue(cell.kind, cell.value)
-            }
-        } finally {
-            depth -= 1L
-        }
-        memo[key] = 2
-        if (result.kind != cell.kind || result.text != cell.value)
-            p.calculated(key, cell.{kind: result.kind, value: result.text})
-        return result
+    n = sheetLimit(n + (if (add) 1L else -1L), 0L, 12L)
+    val value = StringBuilder()
+    for (symbol in ["¥", "￥", "€", "$", "£"])
+        if (before.contains(symbol)) value.append(symbol)
+    value.append(if (before.contains("#,##")) "#,##0" else "0")
+    if (n > 0L) value.append(".")
+    while (n > 0L) {
+        value.append("0");
+        n -= 1L
     }
+    if (before.contains('%')) value.append("%")
+    if (before.contains("E+")) value.append("E+00")
+    return value.toString()
+}
 
-    private fun include(totals: SheetTotals, range: XlsxMerge, p: SheetPage) {
-        val keys = p.keys()
-        val start = sheetKey(range.row, range.column)
-        val end = sheetKey(range.lastRow, range.lastColumn)
-        var left = 0L
-        var right = keys.size
-        while (left < right) {
-            val mid = (left + right) / 2L
-            if (keys[mid] < start) left = mid + 1L else right = mid
-        }
-        while (left < keys.size && keys[left] <= end) {
-            visits += 1L
-            if (visits > 3000000L) unsupportedFormula()
-            val c = keys[left] % sheetCols
-            if (c >= range.column && c <= range.lastColumn) totals.add(resolve(p, keys[left]))
-            left += 1L
-        }
+internal fun sheetEdges(s: XlsxStyle, mask: Long): XlsxStyle {
+    val line = "thin"
+    return s.{
+        left: if ((mask and 1L) != 0L) line else s.left,
+        right: if ((mask and 2L) != 0L) line else s.right,
+        top: if ((mask and 4L) != 0L) line else s.top,
+        bottom: if ((mask and 8L) != 0L) line else s.bottom
     }
+}
 
-    private class SheetFormula(
-        private val raw: String,
-        private val here: SheetPage,
-        private val calc: SheetCalculation
-    ) {
-        private val chars = raw.toMutableCharArray()
-        private var at = 0L
-        private var token = ""
-
-        private fun digit(c: Char): Boolean = c >= '0' && c <= '9'
-        private fun symbol(c: Char): Boolean = (c >= 'a' && c <= 'z') ||
-            (c >= 'A' && c <= 'Z') ||
-            c ==
-            '_' ||
-            c ==
-            '$' ||
-            c.code >
-            127
-        private fun next() {
-            while (
-                at <
-                    chars.size &&
-                    (
-                        chars[at] ==
-                            ' ' ||
-                            chars[at] ==
-                            '\t' ||
-                            chars[at] ==
-                            '\n' ||
-                            chars[at] ==
-                            '\r'
-                    )
-            )
-                at += 1L
-            if (at == chars.size) {
-                token = ""
-                return
-            }
-            val start = at
-            val ch = chars[at]
-            at += 1L
-            if (digit(ch) || ch == '.') {
-                while (at < chars.size && digit(chars[at]))
-                    at += 1L
-                if (ch != '.' && at < chars.size && chars[at] == '.') {
-                    at += 1L
-                    while (at < chars.size && digit(chars[at]))
-                        at += 1L
-                }
-                if (at < chars.size && (chars[at] == 'e' || chars[at] == 'E')) {
-                    at += 1L
-                    if (at < chars.size && (chars[at] == '+' || chars[at] == '-')) at += 1L
-                    while (at < chars.size && digit(chars[at]))
-                        at += 1L
-                }
-            } else if (ch == '\'') {
-                while (at < chars.size) {
-                    val v = chars[at]
-                    at += 1L
-                    if (v != '\'') continue
-                    if (at < chars.size && chars[at] == '\'') at += 1L else break
-                }
-                if (at == chars.size || chars[at] != '!') unsupportedFormula()
-                at += 1L
-            } else if (symbol(ch)) {
-                while (
-                    at < chars.size && (symbol(chars[at]) || digit(chars[at]) || chars[at] == '.')
-                )
-                    at += 1L
-                if (at < chars.size && chars[at] == '!') at += 1L
-            }
-            token = raw.substring(start, at)
+internal fun SheetPage.summary(): String {
+    val r = selection
+    if (r.countCells <= 1L) return count.toString() + " 个单元格"
+    if (r.countCells > sheetBlockLimit) return "已选 " + r.countCells.toString() + " 格"
+    var n = 0L
+    var sum = 0.0
+    var filled = 0L
+    for (i in r.row..r.lastRow)
+        for (j in r.column..r.lastColumn) {
+            val v = cell(i, j) ?: continue
+            if (v.kind != "blank") filled += 1L
+            if (v.kind != "number") continue
+            val d = v.value.toDoubleOrNone() ?: continue
+            sum += d
+            n += 1L
         }
-        private fun take(value: String): Boolean {
-            if (token != value) return false
-            next()
-            return true
-        }
-        private fun address(): XlsxAddress {
-            val a = parseXlsxAddress(token) ?: unsupportedFormula()
-            next()
-            return a
-        }
-        private fun operand(depth: Long): SheetValue {
-            if (depth > 100L) unsupportedFormula()
-            if (take("-")) return sheetNumber(-operand(depth + 1L).number())
-            if (take("+")) return sheetNumber(operand(depth + 1L).number())
-            if (take("(")) {
-                val v = expression(1, depth + 1L)
-                if (!take(")")) unsupportedFormula()
-                return v
-            }
-            if (token == "") unsupportedFormula()
-            val n = token.toDoubleOrNone()
-            if (n != None) {
-                next()
-                return sheetNumber(n!!)
-            }
-            val name = token.uppercaseAscii()
-            if (name ==
-                "SUM" ||
-                name ==
-                "COUNT" ||
-                name ==
-                "MIN" ||
-                name ==
-                "MAX" ||
-                name ==
-                "AVERAGE"
-            ) {
-                next()
-                if (!take("(")) unsupportedFormula()
-                val total = SheetTotals(name)
-                if (!take(")")) {
-                    while (true) {
-                        val arg = expression(1, depth + 1L)
-                        when (arg.span) {
-                            case Some(val r) -> calc.include(total, r, arg.page!!)
-                            case None -> total.add(arg)
-                        }
-                        if (!take(",") && !take(";")) break
-                    }
-                    if (!take(")")) unsupportedFormula()
-                }
-                return total.result()
-            }
-            var p = here
-            if (token.endsWith('!')) {
-                val title = if (token.startsWith('\''))
-                    token.substring(1L, token.charLength - 2L).replace("''", "'")
-                else
-                    token.substring(0L, token.charLength - 1L)
-                if (title.contains("[") || title.contains("]")) unsupportedFormula()
-                p = calc.page(title)
-                next()
-            }
-            val a = address()
-            if (take(":")) {
-                val b = address()
-                return SheetValue(
-                    "range",
-                    "",
-                    Some(sheetBox(a.row, a.column, b.row, b.column)),
-                    Some(p)
-                )
-            }
-            return calc.resolve(p, sheetKey(a.row, a.column))
-        }
-        private fun expression(priority: Int, depth: Long): SheetValue {
-            var v = operand(depth)
-            while (take("%"))
-                v = sheetNumber(v.number() / 100.0)
-            while (true) {
-                val rank = when (token) {
-                    case "+" -> 1
-                    case "-" -> 1
-                    case "*" -> 2
-                    case "/" -> 2
-                    case "^" -> 3
-                    case _ -> 0
-                }
-                if (rank < priority) break
-                val op = token
-                next()
-                val left = v.number()
-                val right = expression(rank + 1, depth + 1L).number()
-                v = sheetNumber(
-                    when (op) {
-                        case "+" -> left + right
-                        case "-" -> left - right
-                        case "*" -> left * right
-                        case "/" -> if (right == 0.0) formulaError("#DIV/0!") else left / right
-                        case _ -> pow(left, right)
-                    }
-                )
-            }
-            return v
-        }
-        fun parse(): SheetValue {
-            next()
-            val value = expression(1, 0L)
-            if (token != "" || value.kind == "range") unsupportedFormula()
-            return if (value.kind == "blank") sheetNumber(0.0) else value
-        }
-    }
+    val countLabel = "计数 " + filled.toString()
+    if (n == 0L) return countLabel
+    return "平均值 " +
+        xlsxFormatNumber((sum / n.toDouble()).toString(), "#,##0.##") +
+        "     " +
+        countLabel +
+        "     求和 " +
+        xlsxFormatNumber(sum.toString(), "#,##0.##")
 }

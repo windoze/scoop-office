@@ -155,12 +155,24 @@ private fun sheetExtent(
 internal class SheetPage(initial: XlsxSheet) {
     var info = initial.{cells: []}
     private val store = HashMap<Long, XlsxCell>()
+    private var highlights = HashMap<Long, XlsxHighlight>()
+    fun highlight(r: Long, c: Long): XlsxHighlight? = highlights[sheetKey(r, c)]
+    fun rebuildHighlights() {
+        if (info.rules.size == 0L) highlights.clear() else highlights = xlsxHighlights(snapshot())
+    }
     private val formulas = HashMap<Long, Boolean>()
     private var order: Array<Long>? = None
     val count: Long get() = store.size
     val formulaKeys: Set<Long> get() = formulas.keys
     var x = SheetAxis(sheetCols, 112.0)
     var y = SheetAxis(sheetRows, 30.0)
+    var reference: XlsxMerge? = None
+    var chartIndex = -1L
+    val selectedChart: XlsxChart?
+        get() = if (chartIndex >= 0L && chartIndex < info.drawings.size)
+            info.drawings[chartIndex].chart
+        else
+            None
     var cursor = XlsxAddress(0L, 0L)
     var anchor = cursor
     var left = 0.0
@@ -233,8 +245,16 @@ internal class SheetPage(initial: XlsxSheet) {
                 sheetCols
             )
                 continue
-            val right = x.offset(item.column) + sheetClamp(item.width * 4.0 / 3.0, 12.0, 8000.0)
-            val bottom = y.offset(item.row) + sheetClamp(item.height * 4.0 / 3.0, 12.0, 8000.0)
+            val right = x.offset(item.column) +
+                item.offsetX *
+                4.0 /
+                3.0 +
+                sheetClamp(item.width * 4.0 / 3.0, 12.0, 8000.0)
+            val bottom = y.offset(item.row) +
+                item.offsetY *
+                4.0 /
+                3.0 +
+                sheetClamp(item.height * 4.0 / 3.0, 12.0, 8000.0)
             if (right > artWidth) artWidth = right
             if (bottom > artHeight) artHeight = bottom
         }
@@ -288,6 +308,7 @@ internal class SheetPage(initial: XlsxSheet) {
     fun currentBox(): XlsxMerge = merge(cursor.row, cursor.column) ?:
         XlsxMerge(cursor.row, cursor.column, cursor.row, cursor.column)
     fun select(r: Long, c: Long, expand: Boolean = false) {
+        chartIndex = -1L
         val yy = y.visible(r, r < cursor.row)
         val xx = x.visible(c, c < cursor.column)
         val area = merge(yy, xx)

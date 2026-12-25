@@ -1,0 +1,160 @@
+package scoop.examples.wordlite
+
+import scoop.collections.*
+import scoop.document.editing.*
+import scoop.office.editing.*
+import scoop.office.xlsx.*
+
+internal struct SheetDelta(val index: Long, val patch: SheetPatch)
+
+internal struct SheetReceipt(
+    val request: Long,
+    val code: String,
+    val actor: String,
+    val reviewer: String = "",
+    val reason: String = ""
+)
+
+private class SheetOffer(val patch: WorkbookPatch, val propose: Boolean, var receipt: SheetReceipt)
+
+private fun containsRegion(p: WorkbookRegion, q: WorkbookRegion): Boolean = p.sheet ==
+    q.sheet &&
+    p.bounds.row <=
+    q.bounds.row &&
+    p.bounds.column <=
+    q.bounds.column &&
+    p.bounds.lastRow >=
+    q.bounds.lastRow &&
+    p.bounds.lastColumn >=
+    q.bounds.lastColumn
+
+/** Local owner provides an immutable grant. Only addressed cells and receipts
+ * leave this adapter. No mutable model or formula cache can be submitted. */
+internal class SheetPort(
+    private val book: SheetBook,
+    private val actor: String,
+    private val access: EditAccess,
+    private val scope: Array<WorkbookRegion>,
+    private val changed: () -> Unit = {}
+) {
+    private val owner = book.epoch
+    private var closed = false
+    private var base = book.frame()
+    private var serial = 0L
+    private val offers = HashMap<Long, SheetOffer>()
+    val connected: Boolean get() = !closed && owner == book.epoch && !book.reading
+    fun close() {
+        closed = true;
+        offers.clear()
+    }
+    private fun check() {
+        if (!connected) throw IllegalArgumentException(Some("Disconnected"))
+    }
+    private fun allowed(p: WorkbookRegion): Boolean {
+        for (g in scope)
+            if (containsRegion(g, p)) return true
+        return false
+    }
+    fun refresh() {
+        check();
+        base = book.frame()
+    }
+    fun read(sheet: Long, row: Long, column: Long): XlsxCell? {
+        check()
+        if (!allowed(WorkbookRegion(sheet, XlsxMerge(row, column, row, column))))
+            throw IllegalArgumentException(Some("NoPermission"))
+        val ids = xlsxSheetIds(base.book.sheets)
+        for (i in 0L..<ids.size)
+            if (ids[i] == sheet) {
+                for (c in base.book.sheets[i].cells)
+                    if (c.row == row && c.column == column) return Some(c.{tokens: []})
+                return None
+            }
+        throw IllegalArgumentException(Some("MissingTarget"))
+    }
+    fun status(n: Long): SheetReceipt? {
+        check()
+        return offers[n]?.receipt
+    }
+    private fun publish(patch: WorkbookPatch, accepted: Boolean): String {
+        val result = book.transact(patch, accepted)
+        if (result == "Applied") changed()
+        return result
+    }
+    fun submit(
+        n: Long,
+        writes: Array<WorkbookWrite>,
+        reads: Array<WorkbookRegion> = [],
+        propose: Boolean = true
+    ): SheetReceipt {
+        check()
+        val patch = WorkbookPatch(base, Array<WorkbookWrite>(writes.size) { i -> writes[i] }, reads)
+        val old = offers[n]
+        if (old?.propose != None) {
+            if (old!!.propose != propose || !WorkbookEdits().same(old!!.patch, patch))
+                return SheetReceipt(n, "ReusedSequence", actor)
+            return old!!.receipt
+        }
+        if (n != serial + 1L)
+            return SheetReceipt(n, if (n > serial) "SequenceGap" else "ReceiptExpired", actor)
+        if (if (propose) !access.suggest else !access.write)
+            return SheetReceipt(n, "NoPermission", actor)
+        for (w in writes) {
+            if (!allowed(WorkbookRegion(w.sheet, XlsxMerge(w.row, w.column, w.row, w.column))))
+                return SheetReceipt(n, "NoPermission", actor)
+        }
+        for (d in patch.dependencies)
+            if (!allowed(d)) return SheetReceipt(n, "NoPermission", actor)
+        if (offers.size >= 256L) {
+            var found = 0L
+            for (k in offers.keys)
+                if (offers[k]!!.receipt.code != "PendingReview" && (found == 0L || k < found))
+                    found = k
+            if (found == 0L) return SheetReceipt(n, "QueueFull", actor)
+            val _ = offers.remove(found)
+        }
+        val code = if (propose) book.transact(patch, false, true) else publish(patch, false)
+        val receipt = SheetReceipt(n, code, actor)
+        offers[n] = SheetOffer(patch, propose, receipt)
+        serial = n
+        return receipt
+    }
+    fun review(n: Long, accept: Boolean): SheetReceipt {
+        check()
+        if (!access.review) return SheetReceipt(n, "NoPermission", actor)
+        val o = offers[n] ?: return SheetReceipt(n, "UnknownProposal", actor)
+        if (o.receipt.code != "PendingReview") return o.receipt
+        val result = if (accept) publish(o.patch, true) else "Rejected"
+        o.receipt = if (result == "Applied" || result == "Rejected")
+            SheetReceipt(n, if (accept) "Accepted" else result, actor, "local")
+        else
+            SheetReceipt(n, "Refresh", actor, "local", result)
+        return o.receipt
+    }
+}
+
+internal fun blockedByBatch(step: SheetChange?, changes: Array<SheetDelta>): Boolean {
+    val previous = step ?: return false
+    if (previous.structure?.before?.active !=
+        None ||
+        previous.replaceAll ||
+        previous.add !=
+        "" ||
+        previous.reorders
+    )
+        return true
+    for (change in changes) {
+        if (change.index == previous.index)
+            for (p in previous.patch)
+                if (change.patch.key == p.key) return true
+        for (d in previous.batch)
+            if (change.index == d.index && d.patch.key == change.patch.key) return true
+        if (previous.oldStyles?.size !=
+            None &&
+            (change.patch.next?.style ?: 0L) >=
+            previous.oldStyles!!.size
+        )
+            return true
+    }
+    return false
+}

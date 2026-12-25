@@ -1,12 +1,15 @@
 package scoop.examples.wordlite
 
 import scoop.office.*
+import scoop.office.editing.*
+import scoop.document.editing.*
 import scoop.office.xlsx.*
 import scoop.office.pptx.*
 import scoop.office.objects.*
 import scoop.json.*
 import scoop.io.encoding.Base64
 import scoop.text.*
+import scoop.platform.time.SystemClock
 
 private fun stringValue(x: String): JsonValue = JsonValue.fromString(x)
 
@@ -53,6 +56,110 @@ private fun imageUrl(bytes: Array<Byte>): String {
     return "data:" + mime + ";base64," + Base64.Default.encode(bytes)
 }
 
+private fun chartData(c: XlsxChart): JsonValue = jsonObject {
+    add("title", stringValue(c.title))
+    add("kind", stringValue(c.kind))
+    add("legend", boolean(c.legend))
+    add("grouping", stringValue(c.grouping))
+    add("dataLabels", boolean(c.dataLabels));
+    add("legendPosition", stringValue(c.legendPosition))
+    add("xTitle", stringValue(c.xTitle));
+    add("yTitle", stringValue(c.yTitle))
+    add(
+        "series",
+        listing(c.series) { s, _ ->
+            jsonObject {
+                add("name", stringValue(s.name))
+                add("nameRef", stringValue(s.nameRef))
+                add("valueRef", stringValue(s.valueRef))
+                add("labelRef", stringValue(s.labelRef))
+                add("color", stringValue(s.color))
+                add("values", listing(s.values) { v, _ -> stringValue(v) })
+                add("labels", listing(s.labels) { v, _ -> stringValue(v) })
+            }
+        }
+    )
+}
+
+private fun labelsOf(v: JsonValue): Array<String> = Array<String>(v.size) { i -> v[i].asString() }
+
+private fun chartOf(c: JsonValue): XlsxChart {
+    val series = c.list("series")
+    return XlsxChart(
+        c.string("kind"),
+        c.string("title"),
+        Array<XlsxSeries>(series.size) { i ->
+            val s = series[i]
+            XlsxSeries(
+                s.string("name"),
+                labelsOf(s.list("values")),
+                labelsOf(s.list("labels")),
+                s.string("nameRef"),
+                s.string("valueRef"),
+                s.string("labelRef"),
+                s.string("color")
+            )
+        },
+        c.flag("legend"),
+        c.string("grouping", "standard"), c.flag("dataLabels"), c.string("legendPosition", "b"), c
+            .string("xTitle"), c.string("yTitle")
+    )
+}
+
+private fun drawingOf(v: JsonValue, before: XlsxSheet): XlsxDrawing {
+    val source = original(before.drawings, v, XlsxDrawing(0L, 0L, OfficeObject("chart")))
+    val table = v["chart"]
+    val chart = if (table?.size != None) Some(chartOf(table!!)) else source.chart
+    return source.{
+        row: v.number("row"),
+        column: v.number("col"),
+        offsetX: v.decimal("offsetX"),
+        offsetY: v.decimal("offsetY"),
+        width: v.decimal("width", source.width),
+        height: v.decimal("height", source.height),
+        chart: chart
+    }
+}
+
+private fun regionOf(a: JsonValue): XlsxMerge = XlsxMerge(
+    a[0L].asLong(),
+    a[1L].asLong(),
+    a[2L].asLong(),
+    a[3L].asLong()
+)
+
+private fun regionData(b: XlsxMerge): JsonValue = jsonArray {
+    add(integer(b.row));
+    add(integer(b.column));
+    add(integer(b.lastRow));
+    add(integer(b.lastColumn))
+}
+
+private fun pivotOf(v: JsonValue): XlsxPivot = XlsxPivot(
+    v.string("name"),
+    v.string("source"),
+    regionOf(v.list("range")),
+    v.number("rowField"),
+    v.number("valueField"),
+    v.number("columnField", -1L),
+    v.string("operation", "sum"),
+    v.number("row"),
+    v.number("col")
+)
+
+private fun rulesOf(items: JsonValue): Array<XlsxRule> = Array<XlsxRule>(items.size) { i ->
+    val r = items[i]
+    XlsxRule(
+        regionOf(r.list("range")),
+        r.string("kind"),
+        r.string("value"),
+        r.string("second"),
+        r.string("color", "FFC7CE"),
+        r.string("low", "FFF2CC"),
+        r.string("font")
+    )
+}
+
 private fun sheetData(w: XlsxWorkbook): JsonValue = jsonObject {
     add("active", integer(w.active))
     add("date1904", boolean(w.date1904))
@@ -71,6 +178,19 @@ private fun sheetData(w: XlsxWorkbook): JsonValue = jsonObject {
                 add("background", stringValue(s.background))
                 add("align", stringValue(s.alignment))
                 add("format", stringValue(s.numberFormat))
+                add("vertical", stringValue(s.vertical))
+                add("wrap", boolean(s.wrap))
+                add("left", stringValue(s.left))
+                add("right", stringValue(s.right))
+                add("top", stringValue(s.top))
+                add("bottom", stringValue(s.bottom))
+                add("leftColor", stringValue(s.leftColor))
+                add("rightColor", stringValue(s.rightColor))
+                add("topColor", stringValue(s.topColor))
+                add("bottomColor", stringValue(s.bottomColor))
+                add("indent", integer(s.indent))
+                add("rotation", integer(s.rotation))
+                add("shrink", boolean(s.shrink))
             }
         }
     )
@@ -80,6 +200,50 @@ private fun sheetData(w: XlsxWorkbook): JsonValue = jsonObject {
             jsonObject {
                 add("id", integer(i))
                 add("name", stringValue(s.name))
+                add("uid", integer(s.id))
+                add("frozenRows", integer(s.frozenRows))
+                add("frozenColumns", integer(s.frozenColumns))
+                add("autoFilter", stringValue(s.autoFilter))
+                add(
+                    "rules",
+                    listing(s.rules) { r, _ ->
+                        jsonObject {
+                            add("range", regionData(r.range));
+                            add("kind", stringValue(r.kind));
+                            add("value", stringValue(r.value));
+                            add("second", stringValue(r.second));
+                            add("color", stringValue(r.color));
+                            add("low", stringValue(r.low));
+                            add("font", stringValue(r.font))
+                        }
+                    }
+                )
+                add(
+                    "pivots",
+                    listing(s.pivots) { p, _ ->
+                        jsonObject {
+                            add("range", regionData(p.range));
+                            add("name", stringValue(p.name));
+                            add("source", stringValue(p.source));
+                            add("rowField", integer(p.rowField));
+                            add("columnField", integer(p.columnField));
+                            add("valueField", integer(p.valueField));
+                            add("operation", stringValue(p.operation));
+                            add("row", integer(p.row));
+                            add("col", integer(p.column))
+                        }
+                    }
+                )
+                add(
+                    "rows",
+                    listing(s.rows) { r, _ ->
+                        jsonArray {
+                            add(integer(r.index));
+                            add(measure(r.height));
+                            add(boolean(r.hidden))
+                        }
+                    }
+                )
                 add("hidden", boolean(s.hidden))
                 add(
                     "cells",
@@ -90,8 +254,11 @@ private fun sheetData(w: XlsxWorkbook): JsonValue = jsonObject {
                             add("col", integer(c.column))
                             add("value", stringValue(c.value))
                             add("kind", stringValue(c.kind))
+                            if (c.hyperlink != "") add("hyperlink", stringValue(c.hyperlink))
                             if (c.style != 0L) add("style", integer(c.style))
                             if (c.formula != "") add("formula", stringValue(c.formula))
+                            if (c.arrayRef != "") add("arrayRef", stringValue(c.arrayRef))
+                            if (c.spill != "") add("spill", stringValue(c.spill))
                         }
                     }
                 )
@@ -119,8 +286,12 @@ private fun sheetData(w: XlsxWorkbook): JsonValue = jsonObject {
                 )
                 add(
                     "drawings",
-                    listing(s.drawings) { d, _ ->
+                    listing(s.drawings) { d, j ->
                         jsonObject {
+                            add("id", integer(j))
+                            add("offsetX", measure(d.offsetX))
+                            add("offsetY", measure(d.offsetY))
+                            if (d.chart?.kind != None) add("chart", chartData(d.chart!!))
                             add("row", integer(d.row))
                             add("col", integer(d.column))
                             add("width", measure(d.width))
@@ -139,6 +310,80 @@ private fun sheetData(w: XlsxWorkbook): JsonValue = jsonObject {
     )
 }
 
+private fun transactionMessage(reason: String): String = Json
+    .stringify(jsonObject { add("code", stringValue(reason)) })
+
+private fun transactBook(input: JsonValue, t: JsonValue): String {
+    val frame = WorkbookFrame(saveBook(XlsxWorkbook([]), input), input.number("structure"))
+    val old = WorkbookFrame(saveBook(XlsxWorkbook([]), t.list("before")), t.number("structure"))
+    val ops = t.list("writes")
+    val reads = t.list("reads")
+    val grants = t.list("scope")
+    val plan = WorkbookPatch(
+        old,
+        Array<WorkbookWrite>(ops.size) { i ->
+            val w = ops[i]
+            WorkbookWrite(
+                w.number("sheet", -1L),
+                w.number("row", -1L),
+                w.number("column", -1L),
+                w.string("kind", "keep"),
+                w.string("value"),
+                w.number("style", -1L)
+            )
+        },
+        Array<WorkbookRegion>(reads.size) { i ->
+            val r = reads[i]
+            WorkbookRegion(r.number("sheet", -1L), regionOf(r.list("range")))
+        },
+        Some(input.number("localMillis", SystemClock.now().toEpochMilliseconds()))
+    )
+    if (t.flag("scoped")) {
+        for (d in plan.dependencies) {
+            var allowed = false
+            for (i in 0L..<grants.size) {
+                val g = grants[i]
+                val b = regionOf(g.list("range"))
+                if (g.number("sheet") ==
+                    d.sheet &&
+                    b.row <=
+                    d.bounds.row &&
+                    b.column <=
+                    d.bounds.column &&
+                    b.lastRow >=
+                    d.bounds.lastRow &&
+                    b.lastColumn >=
+                    d.bounds.lastColumn
+                )
+                    allowed = true
+            }
+            if (!allowed) return transactionMessage("Forbidden")
+        }
+    }
+    val model = WorkbookEdits()
+    val error = model.validate(frame, plan)
+    if (error != None)
+        return transactionMessage(
+            when (error!!) {
+                case EditCode.HistoryExpired -> "HistoryExpired"
+                case EditCode.InvalidRange -> "InvalidRange"
+                case EditCode.MissingTarget -> "MissingTarget"
+                case EditCode.PreconditionFailed -> "PreconditionFailed"
+                case EditCode.Overlap -> "Overlap"
+                case EditCode.NoChange -> "NoChange"
+                else -> "Unsupported"
+            }
+        )
+    val applied = model.apply(frame, plan) ?: return transactionMessage("CalculationFailed")
+    return Json
+        .stringify(
+            jsonObject {
+                add("code", stringValue("OK"))
+                add("result", sheetData(applied.document.book))
+            }
+        )
+}
+
 private fun saveBook(w: XlsxWorkbook, v: JsonValue): XlsxWorkbook {
     val formats = v.list("styles")
     val styles = Array<XlsxStyle>(formats.size) { i ->
@@ -154,7 +399,20 @@ private fun saveBook(w: XlsxWorkbook, v: JsonValue): XlsxWorkbook {
             color: f.string("color"),
             background: f.string("background"),
             alignment: f.string("align"),
-            numberFormat: f.string("format", "General")
+            numberFormat: f.string("format", "General"),
+            vertical: f.string("vertical"),
+            wrap: f.flag("wrap"),
+            left: f.string("left"),
+            right: f.string("right"),
+            top: f.string("top"),
+            bottom: f.string("bottom"),
+            leftColor: f.string("leftColor"),
+            rightColor: f.string("rightColor"),
+            topColor: f.string("topColor"),
+            bottomColor: f.string("bottomColor"),
+            indent: f.number("indent"),
+            rotation: f.number("rotation"),
+            shrink: f.flag("shrink")
         }
     }
     val rows = v.list("sheets")
@@ -171,17 +429,52 @@ private fun saveBook(w: XlsxWorkbook, v: JsonValue): XlsxWorkbook {
                 column: c.number("col"),
                 value: c.string("value"),
                 kind: c.string("kind", "text"),
+                hyperlink: c.string("hyperlink", cell.hyperlink),
                 formula: formula,
+                arrayRef: c.string("arrayRef"),
+                spill: c.string("spill"),
                 style: c.number("style"),
                 tokens: if (formula == cell.formula && !c.flag("changed")) cell.tokens else []
             }
         }
+        val pivots = s.list("pivots")
         val spans = s.list("merges")
         val merges = Array<XlsxMerge>(spans.size) { j ->
             val m = spans[j]
             XlsxMerge(m[0L].asLong(), m[1L].asLong(), m[2L].asLong(), m[3L].asLong())
         }
-        before.{name: s.string("name"), cells: cells, merges: merges, hidden: s.flag("hidden")}
+        val rowInfo = s.list("rows")
+        val cols = s.list("columns")
+        val items = s.list("drawings")
+        val heights = Array<XlsxRow>(rowInfo.size) { k ->
+            val r = rowInfo[k]
+            XlsxRow(r[0L].asLong(), r[1L].asDouble(), r.size > 2L && r[2L].asBoolean())
+        }
+        val widths = Array<XlsxColumn>(cols.size) { k ->
+            val v = cols[k]
+            XlsxColumn(
+                v[0L].asLong(),
+                v[1L].asLong(),
+                v[2L].asDouble(),
+                v.size > 3L && v[3L].asBoolean()
+            )
+        }
+        val drawings = Array<XlsxDrawing>(items.size) { k -> drawingOf(items[k], before) }
+        before.{
+            name: s.string("name"),
+            id: s.number("uid", before.id),
+            frozenRows: s.number("frozenRows", before.frozenRows),
+            frozenColumns: s.number("frozenColumns", before.frozenColumns),
+            autoFilter: s.string("autoFilter", before.autoFilter),
+            cells: cells,
+            merges: merges,
+            rules: rulesOf(s.list("rules")),
+            pivots: Array<XlsxPivot>(pivots.size) { j -> pivotOf(pivots[j]) },
+            hidden: s.flag("hidden"),
+            rows: heights,
+            columns: widths,
+            drawings: drawings
+        }
     }
     return XlsxWorkbook(sheets, styles, v.number("active"), v.flag("date1904"))
 }
@@ -198,6 +491,15 @@ private fun indexImage(media: ArrayList<Array<Byte>>, image: Array<Byte>): Long 
 
 private fun slideData(deck: PptxPresentation): JsonValue = jsonObject {
     val media = ArrayList<Array<Byte>>()
+    add(
+        "theme",
+        jsonObject {
+            add("name", stringValue(deck.theme.name))
+            add("heading", stringValue(deck.theme.heading))
+            add("body", stringValue(deck.theme.body))
+            add("colors", listing(deck.theme.colors) { c, _ -> stringValue(c) })
+        }
+    )
     add("width", measure(deck.width))
     add("height", measure(deck.height))
     add(
@@ -206,6 +508,35 @@ private fun slideData(deck: PptxPresentation): JsonValue = jsonObject {
             jsonObject {
                 add("id", integer(i))
                 add("name", stringValue(s.name))
+                add("uid", integer(s.id))
+                add("section", stringValue(s.section.id))
+                add("sectionName", stringValue(s.section.name))
+                add("layout", stringValue(s.layout))
+                add("layoutName", stringValue(s.layoutName))
+                val t = s.transition
+                add(
+                    "transition",
+                    jsonObject {
+                        add("effect", stringValue(t.effect))
+                        add("direction", stringValue(t.direction))
+                        add("duration", integer(t.duration))
+                        add("advance", integer(t.advance))
+                        add("click", boolean(t.click))
+                    }
+                )
+                add(
+                    "animations",
+                    listing(s.animations) { fx, _ ->
+                        jsonObject {
+                            add("target", integer(fx.target))
+                            add("effect", stringValue(fx.effect))
+                            add("trigger", stringValue(fx.trigger))
+                            add("duration", integer(fx.duration))
+                            add("delay", integer(fx.delay))
+                            add("exit", boolean(fx.exit))
+                        }
+                    }
+                )
                 add("notes", stringValue(s.notes))
                 add("background", stringValue(s.background))
                 add("hidden", boolean(s.hidden))
@@ -214,6 +545,9 @@ private fun slideData(deck: PptxPresentation): JsonValue = jsonObject {
                     listing(s.shapes) { a, j ->
                         jsonObject {
                             add("id", integer(j))
+                            add("uid", integer(a.id))
+                            add("placeholder", stringValue(a.placeholder))
+                            add("placeholderIndex", integer(a.placeholderIndex))
                             add("kind", stringValue(a.kind))
                             add("text", stringValue(a.text))
                             add("x", measure(a.x))
@@ -221,6 +555,10 @@ private fun slideData(deck: PptxPresentation): JsonValue = jsonObject {
                             add("width", measure(a.width))
                             add("height", measure(a.height))
                             add("rotation", measure(a.rotation))
+                            add("flipX", boolean(a.flipX));
+                            add("flipY", boolean(a.flipY))
+                            if (a.paragraphs.size > 0L)
+                                add("bullet", stringValue(a.paragraphs[0L].bullet))
                             add("fill", stringValue(a.fill))
                             add("stroke", stringValue(a.stroke))
                             add("color", stringValue(a.font.color))
@@ -276,7 +614,26 @@ private fun saveDeck(deck: PptxPresentation, v: JsonValue): PptxPresentation {
                 bytes = Base64.Default.decode(image.substringAfter(','))
                 mime = image.substringAfter(':').substringBefore(';')
             }
+            val align = a.string("align", "left")
+            val bullet = a.string("bullet")
+            val lines = text.split('\n')
+            val paras = if (text == prior.text && !a.flag("formatted"))
+                prior.paragraphs
+            else if (bullet != "" || prior.paragraphs.size > 0L)
+                Array<PptxParagraph>(lines.size) { k ->
+                    val existing = if (k < prior.paragraphs.size)
+                        prior.paragraphs[k]
+                    else
+                        PptxParagraph([])
+                    val link = if (existing.runs.size > 0L) existing.runs[0L].hyperlink else ""
+                    existing.{runs: [PptxRun(lines[k], font, link)], align: align, bullet: bullet}
+                }
+            else
+                []
             prior.{
+                id: a.number("uid", prior.id),
+                placeholder: a.string("placeholder", prior.placeholder),
+                placeholderIndex: a.number("placeholderIndex", prior.placeholderIndex),
                 kind: a.string("kind", "text"),
                 text: text,
                 x: a.decimal("x"),
@@ -284,16 +641,42 @@ private fun saveDeck(deck: PptxPresentation, v: JsonValue): PptxPresentation {
                 width: a.decimal("width", 300.0),
                 height: a.decimal("height", 54.0),
                 rotation: a.decimal("rotation"),
+                flipX: a.flag("flipX"),
+                flipY: a.flag("flipY"),
                 font: font,
                 fill: a.string("fill"),
                 stroke: a.string("stroke"),
                 align: a.string("align", "left"),
                 image: bytes,
                 mime: mime,
-                paragraphs: if (text == prior.text && !a.flag("formatted")) prior.paragraphs else []
+                paragraphs: paras
             }
         }
+        val t = s["transition"] ?: jsonObject {}
+        val effects = s.list("animations")
         slide.{
+            id: s.number("uid", slide.id),
+            section: PptxSection(s.string("section"), s.string("sectionName")),
+            layout: s.string("layout", "cust"),
+            layoutName: s.string("layoutName"),
+            animations: Array<PptxAnimation>(effects.size) { k ->
+                val fx = effects[k]
+                PptxAnimation(
+                    fx.number("target"),
+                    fx.string("effect", "fade"),
+                    fx.string("trigger", "click"),
+                    fx.number("duration", 500L),
+                    fx.number("delay"),
+                    fx.flag("exit")
+                )
+            },
+            transition: PptxTransition(
+                t.string("effect", "none"),
+                t.string("direction", "l"),
+                t.number("duration", 500L),
+                t.number("advance", -1L),
+                t["click"]?.asBoolean() ?: true
+            ),
             name: s.string("name"),
             background: s.string("background", "FFFFFF"),
             notes: s.string("notes"),
@@ -301,7 +684,20 @@ private fun saveDeck(deck: PptxPresentation, v: JsonValue): PptxPresentation {
             shapes: shapes
         }
     }
-    return PptxPresentation(slides, v.decimal("width", 960.0), v.decimal("height", 540.0))
+    val theme = v["theme"] ?: jsonObject {}
+    val colors = theme.list("colors")
+    val design = if (colors.size == 12L)
+        PptxTheme(
+            theme.string("name", "Scoop"),
+            theme.string("heading", "Arial"),
+            theme.string("body", "Arial"),
+            Array<String>(12L) { i -> colors[i].asString() }
+        )
+    else
+        PptxTheme()
+    return identifyPresentation(
+        PptxPresentation(slides, v.decimal("width", 960.0), v.decimal("height", 540.0), design)
+    )
 }
 
 /** Only the editing worker owns the original models. UI snapshots contain
@@ -318,7 +714,7 @@ internal class Panels {
             }
 
             case Presentation(val deck) -> {
-                val source = Json.stringify(slideData(deck))
+                val source = Json.stringify(slideData(identifyPresentation(deck)))
                 presentation = deck
                 source
             }
@@ -326,10 +722,90 @@ internal class Panels {
             else -> throw IllegalArgumentException(Some("请选择工作簿或演示文稿"))
         }
     }
+    /** Only return derived values. Coordinates keep sparse updates independent of
+     * the ordering of the UI's working set. The original file stays untouched. */
+    fun calculate(source: String): String {
+        val input = Json.parse(source)
+        if (input["transaction"]?.size != None)
+            return transactBook(input, input.list("transaction"))
+        val structure = input.string("worksheet")
+        if (structure != "") {
+            val data = saveBook(XlsxWorkbook([]), input)
+            val edited = editXlsxSheet(
+                data,
+                structure,
+                regionOf(input.list("selection")),
+                input.string("title")
+            )
+            return Json.stringify(sheetData(edited))
+        }
+        val book = calculateXlsx(
+            saveBook(XlsxWorkbook([]), input),
+            Some(input.number("localMillis", SystemClock.now().toEpochMilliseconds()))
+        )
+        if (input["pivot"]?.size != None) {
+            val spec = pivotOf(input.list("pivot"))
+            for (s in book.sheets)
+                if (s.name == spec.source) {
+                    val report = xlsxPivotSheet(s, spec, input.string("title"))
+                    return Json.stringify(sheetData(XlsxWorkbook([report])).list("sheets")[0L])
+                }
+            throw IllegalArgumentException(Some("未找到透视表数据源"))
+        }
+        return Json
+            .stringify(
+                listing(book.sheets) { s, _ ->
+                    val highlights = xlsxHighlights(s)
+                    jsonArray {
+                        for (cell in s.cells) {
+                            val style = if (cell.style >= 0L && cell.style < book.styles.size)
+                                book.styles[cell.style]
+                            else
+                                XlsxStyle()
+                            val marker = highlights[cell.row * 16384L + cell.column]
+                            if (marker?.background !=
+                                None ||
+                                cell.spill !=
+                                "" ||
+                                cell.formula !=
+                                "" ||
+                                (cell.kind == "number" && style.numberFormat != "General")
+                            ) {
+                                add(
+                                    jsonArray {
+                                        add(integer(cell.row))
+                                        add(integer(cell.column))
+                                        add(stringValue(cell.kind))
+                                        add(stringValue(cell.value))
+                                        add(stringValue(xlsxDisplay(cell, style, book.date1904)))
+                                        if (input.flag("derived")) {
+                                            add(stringValue(cell.arrayRef));
+                                            add(stringValue(cell.spill))
+                                            if (marker?.background != None) {
+                                                add(stringValue(marker!!.background));
+                                                add(stringValue(marker!!.font));
+                                                add(stringValue(marker!!.bar));
+                                                add(measure(marker!!.fraction))
+                                            }
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            )
+    }
     fun save(ext: String, source: String): Array<Byte> {
         val content = Json.parse(source)
         val model = if (content["sheets"]?.size != None)
-            OfficeFile.Workbook(saveBook(workbook, content))
+            OfficeFile
+                .Workbook(
+                    calculateXlsx(
+                        saveBook(workbook, content),
+                        Some(content.number("localMillis", SystemClock.now().toEpochMilliseconds()))
+                    )
+                )
         else
             OfficeFile.Presentation(saveDeck(presentation, content))
         return writeOffice(model, ext)

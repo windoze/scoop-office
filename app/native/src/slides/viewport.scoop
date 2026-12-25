@@ -58,7 +58,8 @@ internal class DeckViewport(
     private val reveal: Boolean,
     private val palette: String,
     field: String,
-    private val tab: Long = 0L
+    private val tab: Long = 0L,
+    outline: SlideOutline = SlideOutline()
 ) {
     private val pageWidth = deckClamp(doc.deck.width, 1.0, 1000000.0)
     private val pageHeight = deckClamp(doc.deck.height, 1.0, 1000000.0)
@@ -86,7 +87,7 @@ internal class DeckViewport(
         val selected = doc.selected >= 0L
         val font = value?.font ?: PptxFont()
         band.quick("play", "放映", 68.0, true)
-        band.tabs(["开始", "插入", "排列", "幻灯片", "放映"], tab)
+        band.tabs(["开始", "插入", "排列", "幻灯片", "设计", "切换", "动画", "放映", "对象", "表格"], tab)
         when (tab) {
             case 0L -> {
                 band.tool("undo", "撤销", enabled = doc.history.canUndo)
@@ -158,14 +159,32 @@ internal class DeckViewport(
                         enabled = selected && doc.selected + 1L < doc.current.shapes.size
                     )
                 band.tool("back", "置于底层", enabled = doc.selected > 0L)
+                band
+                    .tool(
+                        "raise",
+                        "上移一层",
+                        enabled = selected && doc.selected + 1L < doc.current.shapes.size
+                    )
+                band.tool("lower", "下移一层", enabled = doc.selected > 0L)
                 band.tool("rotateLeft", "左转 90°", enabled = selected)
                 band.tool("rotateRight", "右转 90°", enabled = selected)
                 band.gap()
+                band.tool("edgeLeft", "左对齐", enabled = selected)
                 band.tool("centerX", "水平居中", enabled = selected)
+                band.tool("edgeRight", "右对齐", enabled = selected)
+                band.tool("edgeTop", "顶端对齐", enabled = selected)
+                band.tool("edgeBottom", "底端对齐", enabled = selected)
                 band.tool("centerY", "垂直居中", enabled = selected)
             }
 
             case 3L -> {
+                val grouped = doc.current.section.id != ""
+                band.tool("section-new", "新建节")
+                band.tool("section-rename", "重命名", enabled = grouped)
+                band.tool("section-up", "上移节", enabled = grouped)
+                band.tool("section-down", "下移节", enabled = grouped)
+                band.tool("section-remove", "移除节", enabled = grouped)
+                band.gap()
                 band.tool("add", "新建幻灯片", kind = "primary")
                 band.tool("duplicate", "复制页", enabled = doc.count > 0L)
                 band.tool("remove", "删除页", enabled = doc.count > 1L)
@@ -180,6 +199,119 @@ internal class DeckViewport(
                         doc.count > 0L
                     )
                 band.tool("background", "背景", palette == "background", doc.count > 0L)
+            }
+
+            case 4L -> {
+                for (n in ["Scoop", "海岸", "夜幕", "暖纸"])
+                    band.tool("theme-" + n, n, doc.deck.theme.name == n)
+                band.gap()
+                val k = doc.current.layout
+                band.tool("layout-title", "标题页", k == "title")
+                band.tool("layout-obj", "标题和内容", k == "obj")
+                band.tool("layout-twoObj", "两栏", k == "twoObj")
+                band.tool("layout-titleOnly", "仅标题", k == "titleOnly")
+                band.tool("layout-blank", "空白", k == "blank")
+            }
+
+            case 5L -> {
+                val t = doc.current.transition
+                for (name in ["none", "fade", "push", "wipe", "cover"]) {
+                    val label = when (name) {
+                        case "fade" -> "淡化";
+                        case "push" -> "推进";
+                        case "wipe" -> "擦除";
+                        case "cover" -> "覆盖";
+                        else -> "无"
+                    }
+                    band.tool("transition-" + name, label, t.effect == name)
+                }
+                band.gap()
+                band
+                    .tool(
+                        "direction",
+                        when (t.direction) {
+                            case "u" -> "向上";
+                            case "d" -> "向下";
+                            case "r" -> "向右";
+                            else -> "向左"
+                        }
+                    )
+                band.tool("time", t.duration.toString() + " ms")
+                band
+                    .tool(
+                        "advance",
+                        if (t.advance < 0L) "手动换页" else (t.advance / 1000L).toString() + " 秒自动"
+                    )
+                band.tool("click", "单击换页", t.click)
+                band.tool("all", "应用到全部")
+            }
+
+            case 6L -> {
+                val index = doc.animationIndex()
+                val enabled = index >= 0L
+                val fx = if (enabled) doc.current.animations[index] else PptxAnimation(0L)
+                for (name in ["appear", "fade", "fly", "wipe", "zoom"]) {
+                    val label = when (name) {
+                        case "fade" -> "淡化";
+                        case "fly" -> "飞入";
+                        case "wipe" -> "擦除";
+                        case "zoom" -> "缩放";
+                        else -> "出现"
+                    }
+                    band.tool("fx-" + name, label, enabled && fx.effect == name, selected)
+                }
+                band.gap()
+                band
+                    .tool(
+                        "fx-select",
+                        (if (index < 0L) "动画" else (index + 1L).toString()) +
+                            " / " +
+                            doc.current.animations.size.toString(),
+                        enabled = doc.current.animations.size > 0L
+                    )
+                band
+                    .tool(
+                        "fx-trigger",
+                        if (fx.trigger == "click")
+                            "单击时"
+                        else if (fx.trigger == "with") "同时" else "之后",
+                        enabled = enabled
+                    )
+                band.tool("fx-exit", "退出", fx.exit, enabled)
+                band.tool("fx-speed", fx.duration.toString() + " ms", enabled = enabled)
+                band.tool("fx-delay", "延迟 " + fx.delay.toString(), enabled = enabled)
+                band.tool("fx-earlier", "提前", enabled = index > 0L)
+                band
+                    .tool(
+                        "fx-later",
+                        "推后",
+                        enabled = enabled && index + 1L < doc.current.animations.size
+                    )
+                band.tool("fx-clear", "删除", enabled = enabled)
+            }
+
+            case 8L -> {
+                val n = doc.selectedIds().size
+                band.tool("selectAll", "全选对象")
+                band.tool("flipX", "水平翻转", enabled = selected);
+                band.tool("flipY", "垂直翻转", enabled = selected)
+                band.tool("stroke", "轮廓颜色", enabled = selected);
+                band.tool("noStroke", "无轮廓", enabled = selected)
+                band.tool("bullets", "项目符号", enabled = text);
+                band.gap()
+                band.tool("distributeX", "横向分布", enabled = n >= 3L);
+                band.tool("distributeY", "纵向分布", enabled = n >= 3L)
+                band.tool("sameWidth", "等宽", enabled = n >= 2L);
+                band.tool("sameHeight", "等高", enabled = n >= 2L)
+            }
+
+            case 9L -> {
+                val table = doc.shape?.kind == Some("table")
+                band.tool("table", "插入表格");
+                band.tool("addRow", "添加行", enabled = table);
+                band.tool("delRow", "删除末行", enabled = table)
+                band.tool("addColumn", "添加列", enabled = table);
+                band.tool("delColumn", "删除末列", enabled = table)
             }
 
             else -> {
@@ -221,24 +353,26 @@ internal class DeckViewport(
     private val miniWidth = extent(rail - 49.0)
     private val miniScale = deckClamp(miniWidth / pageWidth, 0.000001, 152.0 / pageHeight)
     private val miniHeight = pageHeight * miniScale
-    val pitch = miniHeight + 22.0
-    val maxScroll = extent(doc.count.toDouble() * pitch + 4.0 - strip.height)
+    val thumbnails = outline.measure(doc.deck.slides, miniHeight + 22.0)
+    val maxScroll = extent(thumbnails.height + 4.0 - strip.height)
     private fun scrollToPage(): Double {
-        val y = doc.page.toDouble() * pitch
-        val end = y + pitch
+        if (doc.count == 0L) return 0.0
+        val row = thumbnails.forPage(doc.page)
+        val y = row.top
+        val end = y + row.height
         val target = if (!reveal)
             scroll
         else if (y < scroll) y else if (end > scroll + strip.height) end - strip.height else scroll
         return deckClamp(target, 0.0, maxScroll)
     }
     val offset = scrollToPage()
-    val first = (offset / pitch).toLong()
-    val limit = minSize(doc.count, ((offset + strip.height) / pitch).toLong() + 1L)
+    val first = thumbnails.at(offset)
+    val limit = minSize(thumbnails.rows.size, thumbnails.at(offset + strip.height) + 1L)
     fun thumb(number: Long): Rect {
         val w = pageWidth * miniScale
         return Rect(
             32.0 + (miniWidth - w) / 2.0,
-            strip.y + 10.0 + number.toDouble() * pitch - offset,
+            strip.y + 10.0 + thumbnails.forPage(number).top - offset,
             w,
             miniHeight
         )
@@ -349,6 +483,8 @@ internal class DeckViewport(
     }
     val buttons = controls.toArray()
     val inputBox = when (field) {
+        case "section" -> Rect(6.0, top + 5.0, if (rail > 30.0) rail - 12.0 else 168.0, 24.0)
+
         case "hex" -> {
             val panel = paletteBox ?: Rect(0.0, 0.0, 0.0, 0.0)
             Rect(panel.x + 24.0, panel.y + 151.0, 69.0, 20.0)

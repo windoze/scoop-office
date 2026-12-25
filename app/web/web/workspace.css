@@ -52,3 +52,49 @@ body[data-family=slide] button.primary:hover:not(:disabled) { background:#933919
   #panel-tools { gap:3px }
 }
 @media(max-width:570px) { #switches button {font-size:13px} #sheet-info {display:none} }
+
+/* The toolbar stays reachable in small windows without covering the grid. */
+.sheet-ribbon {display:grid;gap:4px;min-width:0}
+.sheet-pages,.sheet-tools,.sheet-status { display:flex;align-items:center;gap:4px }
+.sheet-pages button {font-weight:500;border-radius:0;border-bottom:2px solid transparent;padding:0 14px}
+.sheet-pages button[aria-pressed=true] {background:transparent;color:var(--accent);border-bottom-color:var(--accent);font-weight:650}
+.sheet-tools { white-space:nowrap;min-height:34px }
+.sheet-tools input:not([type=color]),.sheet-tools select {height:30px;border-radius:5px;background:white;border:1px solid var(--rule);padding:4px 7px}
+.sheet-tools .sheet-size {width:60px}
+.sheet-tools #pattern {width:200px}
+.sheet-tools #chart-name {width:146px}
+.sheet-tools .chart-hint {font-size:12px;color:var(--quiet);padding-left:6px}
+.sheet-status {flex:none;justify-content:space-between;background:#f4f7f8;border-top:1px solid var(--rule)}
+.sheet-status .book-tabs {border-top:0;min-width:0}
+.sheet-status #sheet-info {margin-right:20px;white-space:pre;font-variant-numeric:tabular-nums}
+.grid-cell,.grid-title {display:flex;flex-direction:column;justify-content:center;line-height:1.25}
+.grid-title {cursor:default}
+.sheet-resize {position:absolute;right:0;top:0;width:6px;height:100%;cursor:col-resize}
+.sheet-resize.row {top:auto;bottom:0;width:100%;height:6px;cursor:row-resize}
+.sheet-resize:hover {background:var(--accent)}
+.sheet-chart {pointer-events:auto;background:white;cursor:move;border:1px solid #cad6da;box-shadow:0 1px 4px #2542540b;touch-action:none}
+.reading .sheet-chart {cursor:default;touch-action:auto}
+.sheet-chart.selected {outline:2px solid var(--accent);outline-offset:-1px}
+.sheet-chart svg {width:100%;height:100%;display:block}
+
+body button:focus-visible,body select:focus-visible,body input:focus-visible,body textarea:focus-visible {outline:2px solid var(--accent);outline-offset:2px}
+body[data-family=sheet] nav > .space {display:none}
+body[data-family=sheet] nav {align-items:flex-start;gap:9px}
+body[data-family=sheet] #panel-actions,body[data-family=sheet] #panel-tools {align-self:flex-start}
+body[data-family=sheet] #panel-tools {min-width:0;flex:1}
+.sheet-ribbon {width:100%;min-width:0}
+.sheet-pages,.sheet-tools {overflow-x:auto;scrollbar-width:thin;padding:1px 2px}
+.sheet-pages>*,.sheet-tools>* {flex:none}
+.sheet-pages {border-bottom:1px solid #ebf0f1}
+.sheet-pages button[aria-pressed=true] {background:transparent;color:var(--accent)}
+#selected-count {color:var(--accent);white-space:nowrap}
+#whole-page[aria-pressed=true] {background:var(--wash);color:var(--accent)}
+@media(max-width:720px){
+ body[data-family=sheet] #panel-tools {flex:1 0 100%}
+ body[data-family=sheet] nav {gap:2px}
+ #selected-count {display:none}
+}
+@media(max-width:480px){#whole-page {display:none}}
+
+.grid-cell.formula-point {background-color:#e3efff!important;outline:1px dashed #316bcb;outline-offset:-1px}
+#keys form {max-height:80dvh;overflow-y:auto}

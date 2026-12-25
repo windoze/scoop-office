@@ -20,7 +20,7 @@ def run(*args, **kwargs):
     return subprocess.run(args, check=True, **kwargs)
 
 
-def smoke_macos(binary, fixture, work):
+def smoke_macos(binary, fixture, work, headless):
     # Launch the actual Mach-O so failures and timeouts include the process output.
     # Exercise the packaged document renderer even on VMs without a Metal device.
     run(binary, "--preview", work / "preview", "--open", fixture, timeout=120)
@@ -32,30 +32,23 @@ def smoke_macos(binary, fixture, work):
         if not image.startswith(b"\x89PNG\r\n\x1a\n") or not image.endswith(b"IEND\xaeB`\x82"):
             raise RuntimeError(f"Invalid preview image for page {page}")
 
-    # The native window surface requires Metal and an active display.
-    probe = """import Metal
-import CoreGraphics
-let available = MTLCreateSystemDefaultDevice()?.makeCommandQueue() != nil
-print(available && CGDisplayIsActive(CGMainDisplayID()) != 0 ? "metal" : "raster")"""
-    mode = subprocess.check_output(["xcrun", "swift", "-e", probe], text=True, timeout=90).strip()
-    if mode == "raster":
-        print("No Metal command queue or active display. Packaged raster preview passed.", flush=True)
-        return
-    if mode != "metal":
-        raise RuntimeError(f"Unexpected display probe result: {mode!r}")
+    # A hosted Mac can expose a Metal device without delivering a display
+    # link. Select the renderer explicitly, never retry failed tests as raster.
+    mode = "--smoke-raster" if headless else "--smoke"
     log = work / "smoke.log"
     with log.open("wb") as output:
         try:
-            run(binary, "--smoke", stdout=output, stderr=subprocess.STDOUT, timeout=120)
+            run(binary, mode, stdout=output, stderr=subprocess.STDOUT, timeout=120)
         finally:
             messages = log.read_text(errors="replace")
             print(messages, flush=True)
     if "Scoop Office native smoke passed" not in messages:
-        raise RuntimeError("Native window test exited before completing the workspace checks")
+        raise RuntimeError("Native smoke test exited before completing the workspace checks")
 
 
 def main():
     options = argparse.ArgumentParser()
+    options.add_argument("--headless", action="store_true", help="Use raster surfaces for macOS CI")
     options.add_argument("--offline", action="store_true")
     options.add_argument("--ui", type=Path, default=ROOT.parent / "scoop-ui")
     options.add_argument("--output", type=Path, default=ROOT / "artifacts")
@@ -85,7 +78,7 @@ def main():
             run("codesign", "--verify", "--deep", "--strict", app)
             run("lipo", app / "Contents/MacOS/scoop-office", "-verify_arch", "arm64")
             assert not any(f.suffix in (".wasm", ".asar") or "Electron" in f.name for f in app.rglob("*"))
-            smoke_macos(app / "Contents/MacOS/scoop-office", fixture, work)
+            smoke_macos(app / "Contents/MacOS/scoop-office", fixture, work, args.headless)
             run("ditto", "-c", "-k", "--keepParent", app, out / "macos-input.zip")
         elif sys.platform == "win32":
             installer, = (base / "nsis").glob("*.exe")

@@ -145,7 +145,7 @@ jobs:
       - name: Test the Scoop editors and saved document history
         run: python scripts/native.py --test --ui build/ui
       - name: Build native packages and test startup and conversion
-        run: python scripts/package.py --ui build/ui
+        run: python scripts/package.py --ui build/ui ${{ runner.os == 'macOS' && '--headless' || '' }}
       - uses: actions/upload-artifact@v7
         with:
           name: office-${{ matrix.platform }}

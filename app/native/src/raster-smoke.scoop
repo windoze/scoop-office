@@ -1,0 +1,76 @@
+package scoop.examples.wordlite
+
+import scoop.graphics.*
+import scoop.graphics.text.FontCollection
+
+// Exercise the actual release executable on builders without a window session.
+private fun checkFrame(paint: (Canvas) -> Unit) {
+    RasterSurface(1320, 782)
+        .use { surface ->
+            surface.draw { c -> paint(c) }
+            val data = surface.readPixels()
+            var changed = 0L
+            var i = 4L
+            while (i < data.size && changed < 256L) {
+                if (data[i] != data[0L] || data[i + 1L] != data[1L] || data[i + 2L] != data[2L])
+                    changed += 1L
+                i += 4L
+            }
+            if (changed < 256L) throw IllegalStateException(Some("empty raster frame"))
+            Unit
+        }
+}
+
+internal fun smokeRaster() {
+    val size = Size(1320.0, 782.0)
+    val sheet = SheetBook(sheetExample())
+    val slides = DeckSession(slidesExample(false))
+    Studio()
+        .use { studio ->
+            val book = Typesetter(studio.layout, wordExample(false)).layout()
+            if (book.count == 0L || book.unavailable)
+                throw IllegalStateException(Some("empty document"))
+            val painter = SheetPainter()
+            try {
+                FontCollection()
+                    .use { fonts ->
+                        SlideArtwork(fonts)
+                            .use { art ->
+                                for (reading in [false, true]) {
+                                    checkFrame { c ->
+                                        studio.sheet(c, book, 0L, None, None, !reading)
+                                    }
+                                    sheet.reading = reading
+                                    val grid = SheetFrame(size, sheet, 0L)
+                                    checkFrame { c ->
+                                        painter.paint(c, studio, grid, None, None, "")
+                                    }
+                                    slides.reading = reading
+                                    val view = DeckViewport(
+                                        size,
+                                        slides,
+                                        !reading,
+                                        0.0,
+                                        true,
+                                        "",
+                                        ""
+                                    )
+                                    checkFrame { c ->
+                                        drawSlides(c, studio, art, view, slides, "", None, "", "")
+                                    }
+                                }
+                                slides.present(true)
+                                val full = DeckViewport(size, slides, false, 0.0, true, "", "")
+                                checkFrame { c ->
+                                    drawSlides(c, studio, art, full, slides, "", None, "", "")
+                                }
+                            }
+                    }
+            } finally {
+                painter.clear()
+            }
+        }
+    println(
+        "Scoop Office native smoke passed (raster): text, workbook, presentation, read-only, slideshow"
+    )
+}

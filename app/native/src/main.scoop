@@ -42,6 +42,10 @@ fun main(args: Array<String>) {
         return
     }
 
+    if (args.size == 2L && args[1L] == "--smoke-raster") {
+        smokeRaster()
+        return
+    }
     val smoke = args.size > 1L && args[1L] == "--smoke"
     val reading = args.size > 1L && args[1L] == "--read-only"
     val i = if (reading) 2L else 1L

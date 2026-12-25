@@ -817,6 +817,24 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
                     (key.modifiers.control || key.modifiers.superKey)
                 ) {
                     when (key.logicalKey) {
+                        case Character("=") -> {
+                            session.navigation.zoomBy(view.scale, 10L);
+                            scope.requestLayout();
+                            return true
+                        }
+
+                        case Character("+") -> {
+                            session.navigation.zoomBy(view.scale, 10L);
+                            scope.requestLayout();
+                            return true
+                        }
+
+                        case Character("-") -> {
+                            session.navigation.zoomBy(view.scale, -10L);
+                            scope.requestLayout();
+                            return true
+                        }
+
                         case Character("f") -> {
                             openFind()
                             return true
@@ -860,6 +878,9 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
                         case Character("b") -> action("加粗")
                         case Character("i") -> action("斜体")
                         case Character("u") -> action("下划线")
+                        case Character("l") -> action("居左")
+                        case Character("e") -> action("居中")
+                        case Character("r") -> action("居右")
                         case Character("g") ->
                             session.find.run(if (key.modifiers.shift) "find.prev" else "find.next")
                         case _ -> return false
@@ -1209,7 +1230,20 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
         val text = if (session.actions.message != "")
             session.actions.message
         else if (pending > 0L) pending.toString() + " 处待处理修订" else ""
-        session.navigation.footer(c, size, layout, text)
+        val range = editor.range
+        // Count grapheme clusters without copying selected text every frame.
+        val edges = editor.doc.input.index.graphemes
+        fun index(offset: Long): Long {
+            var a = 0L
+            var b = edges.size
+            while (a < b) {
+                val m = (a + b) / 2L
+                if (edges[m] < offset) a = m + 1L else b = m
+            }
+            return a
+        }
+        val selected = if (range.start == range.end) 0L else index(range.end) - index(range.start)
+        session.navigation.footer(c, size, layout, text, selected)
     }
 }
 

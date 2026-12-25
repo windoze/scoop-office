@@ -104,6 +104,7 @@ function apply(next, reset = false, reveal = false) {
     }
   }
   if (redraw && !reset) prioritizeEdit();
+  updateSelection();
   updateControls();
   // Preserve the last caret until its new geometry and pixels are ready.
   if (reset) overlay();
@@ -113,6 +114,19 @@ function apply(next, reset = false, reveal = false) {
   schedule();
 }
 
+const graphemes=typeof Intl.Segmenter==="function"?new Intl.Segmenter("zh-CN",{granularity:"grapheme"}):null;
+let lastSelection;
+function updateSelection(){
+  const text=state.selected||"";
+  if(text===lastSelection)return;
+  lastSelection=text;
+  const hint=$("selected-count");
+  hint.hidden=!text;
+  if(!text)return;
+  let count=0;
+  for(const item of graphemes?graphemes.segment(text):text)count++;
+  hint.textContent="已选 "+count.toLocaleString("zh-CN")+" 个字符";
+}
 function updateChars() {
   $("chars").textContent = state.chars.toLocaleString("zh-CN") + " 字符";
 }
@@ -320,7 +334,8 @@ function markPage(i) {
 function resize() {
   if (!state) return;
   inset = parseFloat(getComputedStyle(paper).paddingTop);
-  if (fit) scale = Math.max(.15, Math.min(2, (viewport.clientWidth - (small.matches ? 28 : 68)) / state.width));
+  if(fit)scale=Math.max(.15,Math.min(2,(viewport.clientWidth-(small.matches?28:68))/state.width,
+    fit==="page"?(viewport.clientHeight-2*inset)/state.height:2));
   const ratio = state.width + "/" + state.height;
   pageHeight = state.height * scale;
   paper.style.setProperty("--page-width", state.width * scale + "px");
@@ -328,17 +343,20 @@ function resize() {
   $("thumbs").style.setProperty("--page-ratio", ratio);
   $("scale").textContent = Math.round(scale * 100) + "%";
   $("zoom").value = Math.round(scale * 100);
-  $("fit").classList.toggle("active", fit);
+  $("fit").classList.toggle("active",!!fit&&fit!=="page");
+  $("whole-page").classList.toggle("active",fit==="page");
+  $("fit").setAttribute("aria-pressed",String(!!fit&&fit!=="page"));
+  $("whole-page").setAttribute("aria-pressed",String(fit==="page"));
   placeInput();
   schedule();
 }
 function zoom(to) {
   cancelReveal();
   const top = viewport.scrollTop / (pageHeight + gap);
-  fit = to === "fit";
+  fit = to === "page"?"page":to==="fit";
   if (!fit) scale = clamp(to, .4, 2);
   resize();
-  viewport.scrollTop = top * (pageHeight + gap);
+  viewport.scrollTop = fit==="page"?current*(pageHeight+gap):top * (pageHeight + gap);
 }
 function fold(hide) {
   document.body.classList.toggle("folded", hide);
@@ -353,6 +371,7 @@ $("smaller").onclick = () => zoom(scale - .1);
 $("larger").onclick = () => zoom(scale + .1);
 $("scale").onclick = () => zoom(1);
 $("fit").onclick = () => zoom("fit");
+$("whole-page").onclick=()=>zoom("page");
 function goTo(index) {
   if (!state) return;
   cancelReveal();
@@ -631,7 +650,11 @@ document.addEventListener("keydown", event => {
     return;
   }
   if (event.target !== ime && event.target !== viewport) return;
-  const shortcut = { a: "全选", b: "加粗", i: "斜体", u: "下划线" };
+  if(mod&&["=","+","-","0"].includes(key)){
+    event.preventDefault();
+    zoom(key==="0"?1:scale+(key==="-"?-.1:.1));return;
+  }
+  const shortcut = { a: "全选", b: "加粗", i: "斜体", u: "下划线",l:"居左",e:"居中",r:"居右",j:"两端" };
   if (mod && shortcut[letter]) command(shortcut[letter]);
   else if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(key)) {
     let name = key.replace("Arrow", "");

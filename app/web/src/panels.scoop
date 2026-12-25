@@ -53,6 +53,66 @@ private fun imageUrl(bytes: Array<Byte>): String {
     return "data:" + mime + ";base64," + Base64.Default.encode(bytes)
 }
 
+private fun chartData(c: XlsxChart): JsonValue = jsonObject {
+    add("title", stringValue(c.title))
+    add("kind", stringValue(c.kind))
+    add("legend", boolean(c.legend))
+    add("grouping", stringValue(c.grouping))
+    add(
+        "series",
+        listing(c.series) { s, _ ->
+            jsonObject {
+                add("name", stringValue(s.name))
+                add("nameRef", stringValue(s.nameRef))
+                add("valueRef", stringValue(s.valueRef))
+                add("labelRef", stringValue(s.labelRef))
+                add("color", stringValue(s.color))
+                add("values", listing(s.values) { v, _ -> stringValue(v) })
+                add("labels", listing(s.labels) { v, _ -> stringValue(v) })
+            }
+        }
+    )
+}
+
+private fun labelsOf(v: JsonValue): Array<String> = Array<String>(v.size) { i -> v[i].asString() }
+
+private fun chartOf(c: JsonValue): XlsxChart {
+    val series = c.list("series")
+    return XlsxChart(
+        c.string("kind"),
+        c.string("title"),
+        Array<XlsxSeries>(series.size) { i ->
+            val s = series[i]
+            XlsxSeries(
+                s.string("name"),
+                labelsOf(s.list("values")),
+                labelsOf(s.list("labels")),
+                s.string("nameRef"),
+                s.string("valueRef"),
+                s.string("labelRef"),
+                s.string("color")
+            )
+        },
+        c.flag("legend"),
+        c.string("grouping", "standard")
+    )
+}
+
+private fun drawingOf(v: JsonValue, before: XlsxSheet): XlsxDrawing {
+    val source = original(before.drawings, v, XlsxDrawing(0L, 0L, OfficeObject("chart")))
+    val table = v["chart"]
+    val chart = if (table?.size != None) Some(chartOf(table!!)) else source.chart
+    return source.{
+        row: v.number("row"),
+        column: v.number("col"),
+        offsetX: v.decimal("offsetX"),
+        offsetY: v.decimal("offsetY"),
+        width: v.decimal("width", source.width),
+        height: v.decimal("height", source.height),
+        chart: chart
+    }
+}
+
 private fun sheetData(w: XlsxWorkbook): JsonValue = jsonObject {
     add("active", integer(w.active))
     add("date1904", boolean(w.date1904))
@@ -71,6 +131,19 @@ private fun sheetData(w: XlsxWorkbook): JsonValue = jsonObject {
                 add("background", stringValue(s.background))
                 add("align", stringValue(s.alignment))
                 add("format", stringValue(s.numberFormat))
+                add("vertical", stringValue(s.vertical))
+                add("wrap", boolean(s.wrap))
+                add("left", stringValue(s.left))
+                add("right", stringValue(s.right))
+                add("top", stringValue(s.top))
+                add("bottom", stringValue(s.bottom))
+                add("leftColor", stringValue(s.leftColor))
+                add("rightColor", stringValue(s.rightColor))
+                add("topColor", stringValue(s.topColor))
+                add("bottomColor", stringValue(s.bottomColor))
+                add("indent", integer(s.indent))
+                add("rotation", integer(s.rotation))
+                add("shrink", boolean(s.shrink))
             }
         }
     )
@@ -80,6 +153,17 @@ private fun sheetData(w: XlsxWorkbook): JsonValue = jsonObject {
             jsonObject {
                 add("id", integer(i))
                 add("name", stringValue(s.name))
+                add("uid", integer(s.id))
+                add(
+                    "rows",
+                    listing(s.rows) { r, _ ->
+                        jsonArray {
+                            add(integer(r.index));
+                            add(measure(r.height));
+                            add(boolean(r.hidden))
+                        }
+                    }
+                )
                 add("hidden", boolean(s.hidden))
                 add(
                     "cells",
@@ -119,8 +203,12 @@ private fun sheetData(w: XlsxWorkbook): JsonValue = jsonObject {
                 )
                 add(
                     "drawings",
-                    listing(s.drawings) { d, _ ->
+                    listing(s.drawings) { d, j ->
                         jsonObject {
+                            add("id", integer(j))
+                            add("offsetX", measure(d.offsetX))
+                            add("offsetY", measure(d.offsetY))
+                            if (d.chart?.kind != None) add("chart", chartData(d.chart!!))
                             add("row", integer(d.row))
                             add("col", integer(d.column))
                             add("width", measure(d.width))
@@ -154,7 +242,20 @@ private fun saveBook(w: XlsxWorkbook, v: JsonValue): XlsxWorkbook {
             color: f.string("color"),
             background: f.string("background"),
             alignment: f.string("align"),
-            numberFormat: f.string("format", "General")
+            numberFormat: f.string("format", "General"),
+            vertical: f.string("vertical"),
+            wrap: f.flag("wrap"),
+            left: f.string("left"),
+            right: f.string("right"),
+            top: f.string("top"),
+            bottom: f.string("bottom"),
+            leftColor: f.string("leftColor"),
+            rightColor: f.string("rightColor"),
+            topColor: f.string("topColor"),
+            bottomColor: f.string("bottomColor"),
+            indent: f.number("indent"),
+            rotation: f.number("rotation"),
+            shrink: f.flag("shrink")
         }
     }
     val rows = v.list("sheets")
@@ -181,7 +282,33 @@ private fun saveBook(w: XlsxWorkbook, v: JsonValue): XlsxWorkbook {
             val m = spans[j]
             XlsxMerge(m[0L].asLong(), m[1L].asLong(), m[2L].asLong(), m[3L].asLong())
         }
-        before.{name: s.string("name"), cells: cells, merges: merges, hidden: s.flag("hidden")}
+        val rowInfo = s.list("rows")
+        val cols = s.list("columns")
+        val items = s.list("drawings")
+        val heights = Array<XlsxRow>(rowInfo.size) { k ->
+            val r = rowInfo[k]
+            XlsxRow(r[0L].asLong(), r[1L].asDouble(), r.size > 2L && r[2L].asBoolean())
+        }
+        val widths = Array<XlsxColumn>(cols.size) { k ->
+            val v = cols[k]
+            XlsxColumn(
+                v[0L].asLong(),
+                v[1L].asLong(),
+                v[2L].asDouble(),
+                v.size > 3L && v[3L].asBoolean()
+            )
+        }
+        val drawings = Array<XlsxDrawing>(items.size) { k -> drawingOf(items[k], before) }
+        before.{
+            name: s.string("name"),
+            id: s.number("uid", before.id),
+            cells: cells,
+            merges: merges,
+            hidden: s.flag("hidden"),
+            rows: heights,
+            columns: widths,
+            drawings: drawings
+        }
     }
     return XlsxWorkbook(sheets, styles, v.number("active"), v.flag("date1904"))
 }
@@ -407,10 +534,42 @@ internal class Panels {
             else -> throw IllegalArgumentException(Some("请选择工作簿或演示文稿"))
         }
     }
+    /** Only return derived values. Coordinates keep sparse updates independent of
+     * the ordering of the UI's working set. The original file stays untouched. */
+    fun calculate(source: String): String {
+        val book = calculateXlsx(saveBook(XlsxWorkbook([]), Json.parse(source)))
+        return Json
+            .stringify(
+                listing(book.sheets) { s, _ ->
+                    jsonArray {
+                        for (cell in s.cells) {
+                            val style = if (cell.style >= 0L && cell.style < book.styles.size)
+                                book.styles[cell.style]
+                            else
+                                XlsxStyle()
+                            if (cell.formula !=
+                                "" ||
+                                (cell.kind == "number" && style.numberFormat != "General")
+                            ) {
+                                add(
+                                    jsonArray {
+                                        add(integer(cell.row))
+                                        add(integer(cell.column))
+                                        add(stringValue(cell.kind))
+                                        add(stringValue(cell.value))
+                                        add(stringValue(xlsxDisplay(cell, style, book.date1904)))
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            )
+    }
     fun save(ext: String, source: String): Array<Byte> {
         val content = Json.parse(source)
         val model = if (content["sheets"]?.size != None)
-            OfficeFile.Workbook(saveBook(workbook, content))
+            OfficeFile.Workbook(calculateXlsx(saveBook(workbook, content)))
         else
             OfficeFile.Presentation(saveDeck(presentation, content))
         return writeOffice(model, ext)

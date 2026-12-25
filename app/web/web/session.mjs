@@ -51,7 +51,7 @@ class Channel {
 }
 
 export const screenCachePages = 12;
-const read = new Set(["state", "export", "save", "formulaSource", "panelOpen", "panelSave"]);
+const read = new Set(["state", "export", "save", "formulaSource", "panelOpen", "panelSave", "sheetCalc"]);
 const spawn = name => new Worker(new URL("./worker.mjs", import.meta.url), { type: "module", name });
 
 // Each Wasm instance owns a private heap. Fetch the large immutable inputs

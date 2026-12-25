@@ -275,6 +275,11 @@ internal class WebEditor {
                 return
             }
 
+            case 29 -> {
+                reply(3, panels.calculate(String.fromUtf8(incoming(0))))
+                return
+            }
+
             case 28 -> {
                 if (text !=
                     "sans-serif" &&

@@ -52,7 +52,7 @@ internal class SheetFrame(
         val b = OfficeBand(size.width, Color(0.047, 0.425, 0.300), Color(0.839, 0.953, 0.907))
         val s = book.style(p.selected?.style ?: 0L)
         b.quick("add", "新建工作表", 104.0)
-        b.tabs(["开始", "单元格", "公式", "工作表"], tab)
+        b.tabs(["开始", "单元格", "公式", "数字", "图表", "工作表"], tab)
         when (tab) {
             case 0L -> {
                 b.tool("undo", "撤销", enabled = book.history.canUndo)
@@ -106,6 +106,17 @@ internal class SheetFrame(
                 b.tool("middle", "垂直居中", s.vertical == "center")
                 b.tool("bottom", "底端对齐", s.vertical == "bottom")
                 b.gap()
+                b.tool("wrap", "自动换行", s.wrap)
+                b.tool("shrink", "缩小适应", s.shrink)
+                b.tool("indent", "增加缩进")
+                b.tool("outdent", "减少缩进")
+                b.gap()
+                b.tool("allBorders", "所有框线")
+                b.tool("outline", "外框线")
+                b.tool("bottomBorder", "下框线")
+                b.tool("noBorders", "无框线")
+                b.gap()
+                b.tool("fit", "自动列宽")
                 b.tool("custom", "自定义填充色")
                 b.tool("noFill", "清除填充")
                 b.tool("clearStyle", "清除格式")
@@ -119,7 +130,49 @@ internal class SheetFrame(
                 b.tool("MAX", "最大值")
                 b.tool("MIN", "最小值")
                 b.gap()
+                b.tool("COUNTA", "非空计数")
+                b.tool("PRODUCT", "乘积")
+                b.gap()
+                b.tool("fillDown", "向下填充")
+                b.tool("fillRight", "向右填充")
                 b.tool("edit", "编辑公式")
+            }
+
+            case 3L -> {
+                b.tool("fmt0", "常规", s.numberFormat == "General", value = "General")
+                b.tool("fmt1", "数值", s.numberFormat == "0.00", value = "0.00")
+                b.tool("fmt2", "千分位", s.numberFormat == "#,##0.00", value = "#,##0.00")
+                b.tool("fmt3", "人民币", s.numberFormat == "¥#,##0.00", value = "¥#,##0.00")
+                b
+                    .tool(
+                        "fmt4",
+                        "会计",
+                        s.numberFormat == "¥#,##0.00;(¥#,##0.00);-",
+                        value = "¥#,##0.00;(¥#,##0.00);-"
+                    )
+                b.tool("fmt5", "百分比", s.numberFormat == "0.00%", value = "0.00%")
+                b.tool("fmt6", "日期", s.numberFormat == "yyyy-mm-dd", value = "yyyy-mm-dd")
+                b.tool("fmt7", "时间", s.numberFormat == "hh:mm:ss", value = "hh:mm:ss")
+                b.tool("fmt8", "科学计数", s.numberFormat == "0.00E+00", value = "0.00E+00")
+                b.tool("fmt9", "文本", s.numberFormat == "@", value = "@")
+                b.gap()
+                b.tool("moreDecimals", "增加小数位")
+                b.tool("lessDecimals", "减少小数位")
+                b.tool("customNumber", "自定义格式")
+            }
+
+            case 4L -> {
+                val chart = p.selectedChart
+                b.tool("chart-column", "柱形图", chart?.kind == Some("column"), value = "column")
+                b.tool("chart-bar", "条形图", chart?.kind == Some("bar"), value = "bar")
+                b.tool("chart-line", "折线图", chart?.kind == Some("line"), value = "line")
+                b.tool("chart-area", "面积图", chart?.kind == Some("area"), value = "area")
+                b.tool("chart-pie", "饼图", chart?.kind == Some("pie"), value = "pie")
+                b.tool("chart-doughnut", "圆环图", chart?.kind == Some("doughnut"), value = "doughnut")
+                b.gap()
+                b.tool("chartTitle", "编辑标题", enabled = chart?.kind != None)
+                b.tool("legend", "图例", chart?.legend == Some(true), enabled = chart?.kind != None)
+                b.tool("remove", "删除图表", enabled = chart?.kind != None)
             }
 
             else -> {
@@ -135,7 +188,10 @@ internal class SheetFrame(
     }
     init {
         var tx = if (book.reading) 86.0 else 122.0
-        val edge = if (size.width >= 640.0) size.width - 176.0 else size.width - 4.0
+        val edge = if (size.width >= 640.0)
+            size.width - (if (size.width >= 900.0) 370.0 else 176.0)
+        else
+            size.width - 4.0
         for (i in firstTab..<book.pages.size) {
             val sheet = book.pages[i].info
             if (sheet.hidden) {
@@ -205,8 +261,17 @@ internal class SheetFrame(
         p.top = sheetClamp(p.top + dy, 0.0, maxY())
         p.visited(grid.width, grid.height)
     }
+    fun art(d: XlsxDrawing): Rect = Rect(
+        grid.x + p.x.offset(d.column) - p.left + d.offsetX * 4.0 / 3.0,
+        grid.y + p.y.offset(d.row) - p.top + d.offsetY * 4.0 / 3.0,
+        sheetClamp(d.width * 4.0 / 3.0, 12.0, 8000.0),
+        sheetClamp(d.height * 4.0 / 3.0, 12.0, 8000.0)
+    )
     fun reveal() {
-        val b = box(p.currentBox())
+        val b = if (p.selectedChart?.kind != None)
+            art(p.info.drawings[p.chartIndex])
+        else
+            box(p.currentBox())
         val right = b.x + b.width - grid.x - grid.width
         val below = b.y + b.height - grid.y - grid.height
         scroll(

@@ -342,7 +342,7 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
   let tab = "",
     focusEffect = -1;
   const collapsed = new Set();
-  const groups = ["章节", "设计", "切换", "动画", "放映"];
+  const groups = ["章节", "设计", "排列", "切换", "动画", "放映"];
   const playback = player(frame, canvas, slide, () => step(1));
   const speaker = el("div", "sl-speaker");
   speaker.hidden = true;
@@ -515,6 +515,15 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     ]);
     batch(updates);
   }
+  function layer(delta,edge=false){
+    if(!selected||readonly())return;
+    const objects=slide().shapes,from=objects.indexOf(selected);
+    const to=edge?(delta<0?0:objects.length-1):from+delta;
+    if(from===to||from<0||to<0||to>=objects.length)return;
+    // Keep the array identity held by add/remove history. Shape ids and animation targets stay intact.
+    const move=(i,j)=>objects.splice(j,0,...objects.splice(i,1));
+    change(()=>move(from,to),()=>move(to,from));
+  }
   function showTools() {
     tools.replaceChildren();
     tools.hidden = !tab;
@@ -658,6 +667,23 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
           )
         );
       } else tools.append(el("span", "sl-tip", selected ? "选择效果添加动画" : "请先选择幻灯片中的对象"));
+    }
+    if(tab==="排列"){
+      const i=p.shapes.indexOf(selected),item=selected;
+      const off=i<0;
+      button("上移一层",()=>layer(1),false,off||i===p.shapes.length-1);
+      button("下移一层",()=>layer(-1),false,i<=0);
+      button("置于顶层",()=>layer(1,true),false,off||i===p.shapes.length-1);
+      button("置于底层",()=>layer(-1,true),false,i<=0);
+      tools.append(el("span","sep"));
+      for(const [name,axis,k] of [["左对齐","x",0],["水平居中","x",.5],["右对齐","x",1],["顶端对齐","y",0],["垂直居中","y",.5],["底端对齐","y",1]]){
+        const value=off?0:((axis==="x"?width-item.width:height-item.height)*k);
+        button(name,()=>patch(item,{[axis]:value}),!off&&item[axis]===value,off);
+      }
+      tools.append(el("span","sep"));
+      button("左转 90°",()=>patch(item,{rotation:(item.rotation||0)-90}),false,off);
+      button("右转 90°",()=>patch(item,{rotation:(item.rotation||0)+90}),false,off);
+      if(off)tools.append(el("span","sl-tip","选择对象后按幻灯片边缘或中心对齐"));
     }
     if (tab === "放映") {
       button("从头开始", () => present(true, true));
@@ -956,6 +982,11 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     else if (event.target.closest("button") && [" ","enter"].includes(key)) return;
     else if (key === "home") go(0);
     else if (key === "end") go(slides.length-1);
+    else if(!readonly()&&selected&&mod&&["[","]","{","}"].includes(key))layer(key==="["||key==="{"?-1:1,event.shiftKey);
+    else if(!readonly()&&selected&&mod&&["b","i","u"].includes(key)){
+      const name={b:"bold",i:"italic",u:"underline"}[key];
+      format({[name]:!selected[name]});
+    }
     else if (!readonly() && mod && key === "m") insertSlide(false);
     else if (!readonly() && mod && key === "d") { if(selected) copyItem(selected); else insertSlide(true); }
     else if (selected && !readonly() && mod && key==="c") clipboard = structuredClone(selected);

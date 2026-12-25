@@ -53,6 +53,11 @@
         <p>撤销 <kbd><span class="modifier"></span> + Z</kbd></p>
         <p>重做 <kbd><span class="modifier"></span> + Shift + Z</kbd></p>
         <p>查找文字 <kbd><span class="modifier"></span> + F</kbd></p>
+        <p>编辑单元格或对象 <kbd>F2</kbd></p>
+        <p>表格向下或向右填充 <kbd><span class="modifier"></span> + D / R</kbd></p>
+        <p>表格切换绝对引用 <kbd>F4</kbd></p>
+        <p>新增幻灯片 <kbd><span class="modifier"></span> + M</kbd></p>
+        <p>从头放映 <kbd>F5</kbd></p>
         <p>返回起始页 <kbd><span class="modifier"></span> + Shift + H</kbd></p>
         <div><button class="primary">关闭</button></div>
       </form>
@@ -129,7 +134,7 @@
     <button id="side" data-icon="side" title="页面缩略图"></button>
     <span class="sep"></span>
     <label>第 <input id="page" inputmode="numeric" aria-label="转到页码" value="1"> / <span id="count">–</span> 页</label>
-    <span class="sep"></span><span id="chars"></span>
+    <span class="sep"></span><span id="chars"></span><span id="selected-count" hidden></span>
     <div class="space"></div>
     <span id="private" data-icon="lock">文件仅在本机处理</span>
     <span class="sep"></span>
@@ -137,6 +142,7 @@
     <input id="zoom" type="range" min="40" max="200" value="100" step="5" aria-label="缩放比例">
     <button id="larger" data-icon="plus" title="放大"></button>
     <button id="scale" title="还原为 100%">100%</button>
+    <button id="whole-page" title="缩放至一整页">整页</button>
     <button id="fit" data-icon="fit" title="适合宽度"></button>
   </footer>
   <input hidden type="file" id="source" accept=".docx,.doc,.odt,.wps,.wpt,.xlsx,.xls,.ods,.et,.ett,.pptx,.ppt,.odp,.dps,.dpt,.wordlite,.json">

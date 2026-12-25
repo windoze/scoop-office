@@ -13,6 +13,14 @@ internal fun sheetEntry(cell: XlsxCell, text: String): XlsxCell {
     if (text.startsWith('=') && text.charLength > 1L)
         return item.{kind: "number", formula: text.substring(1L), value: ""}
     if (text.startsWith('\'')) return item.{value: text.substring(1L)}
+    val upper = text.uppercaseAscii()
+    if (upper == "TRUE" || upper == "FALSE")
+        return item.{kind: "boolean", value: if (upper == "TRUE") "1" else "0"}
+    if (text.endsWith('%')) {
+        val percent = text.substring(0L, text.charLength - 1L).toDoubleOrNone()
+        if (percent?.isFinite() == Some(true))
+            return item.{kind: "number", value: (percent!! / 100.0).toString()}
+    }
     val raw = if (text.startsWith('+') || text.startsWith('-')) text.substring(1L) else text
     if (raw.startsWith('0') && raw.charLength > 1L) {
         val next = raw.substring(1L, 2L)
@@ -22,33 +30,12 @@ internal fun sheetEntry(cell: XlsxCell, text: String): XlsxCell {
     return item
 }
 
-internal fun sheetDisplay(c: XlsxCell, style: XlsxStyle): String {
-    if (c.kind == "boolean") return if (c.value == "1") "TRUE" else "FALSE"
-    if (c.value == "" && c.formula != "") return "=" + c.formula
-    if (c.kind != "number") return c.value
-    val pct = style.numberFormat.contains('%')
-    val grouped = style.numberFormat.contains("#,##0")
-    if (!pct && !grouped) return c.value
-    val n = c.value.toDoubleOrNone() ?: return c.value
-    val number = sheetDecimal(if (pct) n * 100.0 else n)
-    if (pct) return number + "%"
-    if (number.lowercaseAscii().contains('e')) return number
-    val parts = number.split('.')
-    val digits = parts[0L]
-    val first = if (digits.startsWith('-')) 1L else 0L
-    val out = StringBuilder()
-    for (i in 0L..<digits.charLength) {
-        if (i > first && (digits.charLength - i) % 3L == 0L) out.append(',')
-        out.append(digits.substring(i, i + 1L))
-    }
-    if (parts.size > 1L) {
-        out.append('.')
-        out.append(parts[1L])
-    }
-    return out.toString()
-}
-
-internal struct SheetPatch(val key: Long, val old: XlsxCell?, val next: XlsxCell?)
+internal struct SheetPatch(
+    val key: Long,
+    val old: XlsxCell?,
+    val next: XlsxCell?,
+    val autoFormat: String = ""
+)
 
 /** Dirty tracking and undo share one immutable batch per user action. Scalar edits
  * never retain an entire worksheet. Calculated caches are derived on replay. */
@@ -62,6 +49,7 @@ internal struct SheetChange(
     val before: XlsxSheet? = None,
     val after: XlsxSheet? = None,
     val add: String = "",
+    val formatOnly: Boolean = false,
     val geometry: Boolean = false
 )
 
@@ -90,8 +78,12 @@ internal class SheetBook(initial: XlsxWorkbook) {
     }
 
     private fun recalculate() {
-        SheetCalculation(pages).run()
+        recalculateXlsx(
+            Array<XlsxGrid>(pages.size) { i -> pages[i].calculationGrid() },
+            original.date1904
+        )
     }
+    val date1904: Boolean get() = original.date1904
     fun snapshot(): XlsxWorkbook = original.{
         sheets: Array<XlsxSheet>(pages.size) { i -> pages[i].snapshot() },
         styles: styles,
@@ -113,6 +105,7 @@ internal class SheetBook(initial: XlsxWorkbook) {
             return
         }
         val p = page
+        p.chartIndex = -1L
         p.cursor = step.cursor
         p.anchor = step.anchor
         styles = (if (forward) step.newStyles else step.oldStyles) ?: styles
@@ -126,7 +119,7 @@ internal class SheetBook(initial: XlsxWorkbook) {
         }
         for (item in step.patch)
             p.put(item.key, if (forward) item.next else item.old)
-        if (step.patch.size > 0L && step.newStyles?.size == None) recalculate()
+        if (step.patch.size > 0L && !step.formatOnly) recalculate()
     }
 
     private fun commit(step: SheetChange, label: String) {
@@ -168,8 +161,26 @@ internal class SheetBook(initial: XlsxWorkbook) {
     private fun put(batch: ArrayList<SheetPatch>, r: Long, c: Long, text: String) {
         val previous = page.cell(r, c)
         if (previous?.value == None && text == "") return
-        val next = sheetEntry(previous ?: XlsxCell(r, c), text)
-        if (previous?.value ==
+        val base = previous ?: XlsxCell(r, c)
+        val format = style(base.style).numberFormat
+        val day = if (format == "@") None else xlsxDateSerial(text, date1904)
+        val next = if (format == "@" && text != "")
+            base.{kind: "text", value: text, formula: "", tokens: []}
+        else if (day != None)
+            base.{kind: "number", value: day!!.toString(), formula: "", tokens: []}
+        else
+            sheetEntry(base, text)
+        val auto = if (format != "General" && format != "")
+            ""
+        else if (day != None)
+            "yyyy-mm-dd"
+        else if (text.endsWith('%') && next.kind == "number" && next.formula == "")
+            (if (text.contains('.')) "0.00%" else "0%")
+        else
+            ""
+        if (auto ==
+            "" &&
+            previous?.value ==
             Some(next.value) &&
             previous?.formula ==
             Some(next.formula) &&
@@ -180,17 +191,60 @@ internal class SheetBook(initial: XlsxWorkbook) {
         )
             return
         val remove = next.kind == "blank" && next.style == 0L && next.hyperlink == ""
-        batch.add(SheetPatch(sheetKey(r, c), previous, if (remove) None else Some(next)))
+        batch.add(SheetPatch(sheetKey(r, c), previous, if (remove) None else Some(next), auto))
     }
 
+    /** Promote a typed percentage or ISO date and its suggested style in one undo record. */
+    private fun commitInput(batch: ArrayList<SheetPatch>, label: String) {
+        if (batch.size == 0L) return
+        val items = batch.toArray()
+        val added = ArrayList<XlsxStyle>()
+        val mapping = HashMap<String, Long>()
+        val output = ArrayList<SheetPatch>()
+        for (item in items) {
+            if (item.autoFormat == "") {
+                output.add(item);
+                continue
+            }
+            val next = item.next!!
+            val key = next.style.toString() + item.autoFormat
+            if (!mapping.containsKey(key)) {
+                val s = style(next.style).{numberFormat: item.autoFormat}
+                var idx = 0L
+                while (idx < styles.size && styles[idx] != s)
+                    idx += 1L
+                if (idx == styles.size) {
+                    idx += added.size;
+                    added.add(s)
+                }
+                mapping[key] = idx
+            }
+            output.add(item.{next: Some(next.{style: mapping[key]!!})})
+        }
+        val step = change().{patch: output.toArray()}
+        if (added.size == 0L)
+            commit(step, label)
+        else {
+            val updated = ArrayList<XlsxStyle>()
+            for (s in styles)
+                updated.add(s)
+            for (s in added)
+                updated.add(s)
+            commit(step.{oldStyles: Some(styles), newStyles: Some(updated.toArray())}, label)
+        }
+    }
     fun edit(text: String) {
         if (reading || text == page.text()) return
         val batch = ArrayList<SheetPatch>()
         put(batch, page.cursor.row, page.cursor.column, text)
-        if (batch.size > 0L) commit(change().{patch: batch.toArray()}, "编辑单元格")
+        commitInput(batch, "编辑单元格")
     }
 
     fun clear() {
+        if (page.selectedChart?.kind != None) {
+            chart("remove");
+            return
+        }
         if (reading) return
         val r = page.selection
         checkSize(r)
@@ -235,7 +289,7 @@ internal class SheetBook(initial: XlsxWorkbook) {
                 c += 1L
             }
         }
-        if (batch.size > 0L) commit(change().{patch: batch.toArray()}, "粘贴")
+        commitInput(batch, "粘贴")
     }
 
     fun format(property: String, value: String = "") {
@@ -252,7 +306,15 @@ internal class SheetBook(initial: XlsxWorkbook) {
             for (j in r.column..r.lastColumn) {
                 val previous = page.cell(i, j)
                 val old = previous ?: XlsxCell(i, j, kind = "blank")
-                if (!remap.containsKey(old.style)) {
+                val mask = if (property == "outline")
+                    (if (j == r.column) 1L else 0L) +
+                        (if (j == r.lastColumn) 2L else 0L) +
+                        (if (i == r.row) 4L else 0L) +
+                        (if (i == r.lastRow) 8L else 0L)
+                else
+                    0L
+                val styleKey = old.style * 16L + mask
+                if (!remap.containsKey(styleKey)) {
                     val s = style(old.style)
                     val next = when (property) {
                         case "bold" -> s.{bold: !current.bold}
@@ -269,6 +331,28 @@ internal class SheetBook(initial: XlsxWorkbook) {
                         case "underline" -> s.{underline: !current.underline}
                         case "fill" -> s.{background: value}
                         case "align" -> s.{alignment: value}
+                        case "wrap" -> s.{wrap: !current.wrap, shrink: false}
+                        case "shrink" -> s.{shrink: !current.shrink, wrap: false}
+                        case "indent" -> s.{indent: sheetLimit(s.indent + 1L, 0L, 250L)}
+                        case "outdent" -> s.{indent: sheetLimit(s.indent - 1L, 0L, 250L)}
+                        case "number" -> s.{numberFormat: value}
+                        case "moreDecimals" -> s.{numberFormat: sheetDecimals(s.numberFormat, true)}
+                        case "lessDecimals" ->
+                            s.{numberFormat: sheetDecimals(s.numberFormat, false)}
+                        case "allBorders" -> sheetEdges(s, 15L)
+                        case "outline" -> sheetEdges(s, mask)
+                        case "bottomBorder" -> s.{bottom: "medium"}
+                        case "noBorders" ->
+                            s.{
+                                left: "",
+                                right: "",
+                                top: "",
+                                bottom: "",
+                                leftColor: "",
+                                rightColor: "",
+                                topColor: "",
+                                bottomColor: ""
+                            }
                         case "percent" ->
                             s.{numberFormat: if (current.numberFormat == "0%") "General" else "0%"}
                         case "group" ->
@@ -284,9 +368,9 @@ internal class SheetBook(initial: XlsxWorkbook) {
                     while (id < updated.size && updated[id] != next)
                         id += 1L
                     if (id == updated.size) updated.add(next)
-                    remap[old.style] = id
+                    remap[styleKey] = id
                 }
-                val id = remap[old.style]!!
+                val id = remap[styleKey]!!
                 if (old.style != id)
                     batch.add(SheetPatch(sheetKey(i, j), previous, Some(old.{style: id})))
             }
@@ -294,11 +378,109 @@ internal class SheetBook(initial: XlsxWorkbook) {
             commit(
                 change().{
                     patch: batch.toArray(),
+                    formatOnly: true,
                     oldStyles: Some(styles),
                     newStyles: Some(updated.toArray())
                 },
                 "设置单元格格式"
             )
+    }
+
+    fun fillDown(down: Boolean) {
+        if (reading) return
+        val r = page.selection
+        checkSize(r)
+        for (m in page.info.merges)
+            if (m.overlaps(r)) throw IllegalArgumentException(Some("请先取消合并单元格"))
+        val batch = ArrayList<SheetPatch>()
+        for (i in r.row..r.lastRow)
+            for (j in r.column..r.lastColumn) {
+                val y = if (down) r.row else i
+                val x = if (down) j else r.column
+                if (i == y && j == x) continue
+                val old = page.cell(i, j)
+                val base = page.cell(y, x)
+                if (old?.value == None && base?.value == None) continue
+                val next = if (base?.value == None)
+                    None
+                else
+                    Some(
+                        base!!.{
+                            row: i,
+                            column: j,
+                            formula: shiftXlsxFormula(base!!.formula, i - y, j - x),
+                            tokens: []
+                        }
+                    )
+                batch.add(SheetPatch(sheetKey(i, j), old, next))
+            }
+        if (batch.size != 0L)
+            commit(change().{patch: batch.toArray()}, if (down) "向下填充" else "向右填充")
+    }
+
+    fun chart(kind: String, title: String = "") {
+        if (reading) return
+        val selected = page.selectedChart
+        if (selected?.kind != None) {
+            val chart = selected!!
+            if (kind == "remove") {
+                replaceChart(None);
+                return
+            }
+            val change = when (kind) {
+                case "legend" -> chart.{legend: !chart.legend}
+                case "title" -> chart.{title: title}
+                else -> chart.{kind: kind}
+            }
+            replaceChart(Some(page.info.drawings[page.chartIndex].{chart: Some(change)}))
+            return
+        }
+        if (kind == "remove" || kind == "legend" || kind == "title") return
+        val r = page.selection
+        checkSize(r)
+        val categories = r.column <
+            r.lastColumn &&
+            page.cell(r.lastRow, r.column)?.kind !=
+            Some("number")
+        val col = if (categories) r.column + 1L else r.column
+        val header = r.row < r.lastRow && page.cell(r.row, col)?.kind != Some("number")
+        if (r.lastColumn - col >= 255L) throw IllegalArgumentException(Some("最多可选 255 个系列"))
+        var numbers = false
+        for (i in r.row..r.lastRow)
+            for (j in col..r.lastColumn)
+                if (page.cell(i, j)?.kind == Some("number")) numbers = true
+        if (!numbers) throw IllegalArgumentException(Some("请先选中包含数值的数据区域"))
+        val label = if (header) page.cell(r.row, col)?.value ?: "" else ""
+        val drawing = xlsxChartDrawing(
+            page.info.name,
+            r,
+            kind,
+            if (label != "" && col == r.lastColumn) label else "图表标题",
+            header,
+            categories
+        )
+        replaceChart(Some(drawing))
+    }
+
+    fun moveChart(row: Long, col: Long) {
+        if (reading || page.selectedChart?.kind == None) return
+        val item = page.info.drawings[page.chartIndex]
+        if (item.row == row && item.column == col) return
+        replaceChart(Some(item.{row: row, column: col, offsetX: 0.0, offsetY: 0.0}))
+    }
+    private fun replaceChart(item: XlsxDrawing?) {
+        val before = page.info
+        val changed = ArrayList<XlsxDrawing>()
+        val index = if (page.selectedChart?.kind != None) page.chartIndex else before.drawings.size
+        for (i in 0L..<before.drawings.size) {
+            if (i != index)
+                changed.add(before.drawings[i])
+            else if (item?.row != None) changed.add(item!!)
+        }
+        if (index == before.drawings.size && item?.row != None) changed.add(item!!)
+        val after = before.{drawings: changed.toArray()}
+        commit(change().{before: Some(before), after: Some(after), geometry: true}, "编辑图表")
+        if (item?.row != None) page.chartIndex = index
     }
 
     fun toggleMerge() {

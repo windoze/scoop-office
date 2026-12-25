@@ -1,0 +1,70 @@
+package scoop.examples.wordlite
+
+import scoop.office.xlsx.*
+import scoop.test.*
+
+@Test
+private class SheetFeatureTest {
+    @Test fun typedFormattingAndFill() {
+        val b = SheetBook(sheetExample(true))
+        val p = b.page
+        b.edit("8")
+        p.select(0L, 1L)
+        b.edit("=IF($A1>0,$A1*$A$1,0)")
+        p.select(1L, 0L)
+        b.edit("4")
+        val _ = p.go("B1:B2")
+        b.fillDown(true)
+        assertEquals("32", p.cell(1L, 1L)!!.value)
+        b.undo()
+        assertEquals(None, p.cell(1L, 1L)?.value)
+        b.redo()
+        b.format("outline")
+        b.format("number", "¥#,##0.00")
+        b.format("wrap")
+        val s = b.style(p.selected!!.style)
+        assertEquals("¥32.00", xlsxDisplay(p.selected!!, s))
+        assertEquals("thin", s.bottom)
+        assertEquals("", s.top)
+        assertEquals(true, s.wrap)
+        p.select(0L, 2L)
+        b.format("number", "@")
+        b.edit("=1+1")
+        assertEquals("text", p.selected!!.kind)
+        p.select(1L, 2L)
+        b.edit("25%")
+        assertEquals("0.25", p.selected!!.value)
+        assertEquals("25%", xlsxDisplay(p.selected!!, b.style(p.selected!!.style)))
+        b.history.markSaved()
+        b.paste("2024-02-29\t=YEAR(C2)")
+        assertEquals("2024", p.cell(1L, 3L)!!.value)
+        assertEquals("45351", p.selected!!.value)
+        b.undo()
+        assertEquals("0.25", p.selected!!.value)
+        assertEquals(false, b.history.isDirty)
+    }
+    @Test fun chartHistory() {
+        val b = SheetBook(sheetExample())
+        val p = b.page
+        val _ = p.go("D2:E8")
+        b.chart("line")
+        val i = p.chartIndex
+        b.chart("title", "开支")
+        b.chart("bar")
+        b.moveChart(10L, 2L)
+        val d = readXlsx(writeXlsx(b.snapshot())).sheets[0L].drawings[i]
+        assertEquals("开支", d.chart!!.title)
+        assertEquals("bar", d.chart!!.kind)
+        assertEquals("20160", d.chart!!.series[1L].values[0L])
+        b.reading = true
+        b.clear()
+        assertEquals(i, p.chartIndex)
+        b.reading = false
+        b.clear()
+        assertEquals(i, p.info.drawings.size)
+        b.undo()
+        assertEquals(i + 1L, p.info.drawings.size)
+        b.redo()
+        assertEquals(i, p.info.drawings.size)
+    }
+}

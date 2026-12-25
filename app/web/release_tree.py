@@ -17,6 +17,7 @@ ASSETS = {
     "workspace.css",
     "workspace.mjs",
     "sheet.mjs",
+    "charts.mjs",
     "calculate.mjs",
     "slides.mjs",
     "presentation.mjs",

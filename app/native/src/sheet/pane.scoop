@@ -26,8 +26,24 @@ internal fun sheetComposing(draft: FormulaPad?): Boolean {
     return pad.input.marked != None
 }
 
+/** A formula picker edits only the draft. A press after an operand commits
+ * normally. A press after an operator inserts a reference at the caret. */
+internal fun pickFormula(input: Editor): ByteRange? {
+    val range = input.range
+    if (input.marked != None || range.start == 0L) return None
+    val prefix = input.doc.text(ByteRange(0L, range.start)).trim()
+    if (!prefix.startsWith('=') ||
+        !"=+-*/^&<>,;(".contains(prefix.substring(prefix.charLength - 1L))
+    )
+        return None
+    var quoted = false
+    for (c in prefix.toMutableCharArray())
+        if (c == '"') quoted = !quoted
+    return if (quoted) None else Some(range)
+}
+
 internal enum SheetInput {
-    Cell, Address, Fill
+    Cell, Address, Fill, Format, Title
 }
 
 internal fun sheetFill(raw: String): String? {
@@ -104,6 +120,7 @@ internal class SheetPane(val bridge: OfficeBridge, initial: XlsxWorkbook) : Offi
     }
     fun finish(cancel: Boolean = false) {
         val pad = draft ?: return
+        p.reference = None
         val operation = target
         target = SheetInput.Cell
         draft = None
@@ -117,6 +134,8 @@ internal class SheetPane(val bridge: OfficeBridge, initial: XlsxWorkbook) : Offi
                     case Some(val color) -> change { book.format("fill", color) }
                     case None -> bridge.notify("请输入十六进制填充色，如 #D5F1E4")
                 }
+            case Format -> if (value.trim() != "") change { book.format("number", value.trim()) }
+            case Title -> change { book.chart("title", value) }
             case Cell -> change { book.edit(value) }
         }
     }
@@ -130,6 +149,9 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
     private var area: InputArea? = None
     private var connection: TextInputConnection? = None
     private var frame: SheetFrame? = None
+    private var picking: XlsxAddress? = None
+    private var pickedRange = ByteRange(0L, 0L)
+    private var chartDrag: Point? = None
     private var selecting = false
     private var fieldDrag = false
     private var resizing: SheetResize? = None
@@ -176,6 +198,8 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
     }
 
     private fun cancelDrag() {
+        picking = None
+        chartDrag = None
         selecting = false
         resizing = None
         fieldDrag = false
@@ -354,7 +378,11 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
                     case InsertNewline -> p.step(1L, 0L)
                     case InsertTab -> p.step(0L, 1L)
                     case InsertBacktab -> p.step(0L, -1L)
-                    case Cancel -> p.anchor = p.cursor
+
+                    case Cancel -> {
+                        p.chartIndex = -1L;
+                        p.anchor = p.cursor
+                    }
                 }
             }
     }
@@ -398,6 +426,28 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
                     case "undo" -> book.undo()
                     case "redo" -> book.redo()
                     case "merge" -> book.toggleMerge()
+                    case "chartTitle" ->
+                        state.begin(SheetInput.Title, p.selectedChart?.title ?: "", true)
+                    case "customNumber" ->
+                        state
+                            .begin(
+                                SheetInput.Format,
+                                book.style(p.selected?.style ?: 0L).numberFormat,
+                                true
+                            )
+                    case "legend" -> book.chart("legend")
+                    case "remove" -> book.chart("remove")
+                    case "fit" ->
+                        book
+                            .resize(
+                                true,
+                                p.cursor.column,
+                                painter.fit(state.bridge.studio, book, true, p.cursor.column)
+                            )
+                    case "fillDown" -> book.fillDown(true)
+                    case "fillRight" -> book.fillDown(false)
+                    case "PRODUCT" -> state.begin(SheetInput.Cell, book.sumSuggestion(t.id))
+                    case "COUNTA" -> state.begin(SheetInput.Cell, book.sumSuggestion(t.id))
                     case "sum" -> state.begin(SheetInput.Cell, book.sumSuggestion())
                     case "top" -> book.format("vertical", "top")
                     case "middle" -> book.format("vertical", "center")
@@ -421,11 +471,27 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
                     case "left" -> book.format("align", t.id)
                     case "right" -> book.format("align", t.id)
                     case "center" -> book.format("align", t.id)
-                    case _ -> book.format(t.id, t.fill)
+                    case _ ->
+                        if (t.id.startsWith("fmt"))
+                            book.format("number", t.fill)
+                        else if (t.id.startsWith("chart-"))
+                            book.chart(t.fill)
+                        else
+                            book.format(t.id, t.fill)
                 }
             }
     }
 
+    private fun reference(f: SheetFrame, at: Point) {
+        val start = picking ?: return
+        val input = state.draft?.input ?: return
+        val box = sheetBox(start.row, start.column, f.row(at.y), f.column(at.x))
+        if (p.reference == Some(box)) return
+        p.reference = Some(box)
+        input.select(pickedRange)
+        input.type(box.address())
+        pickedRange = ByteRange(pickedRange.start, input.range.end)
+    }
     private fun press(at: Point, f: SheetFrame, clicks: Int, expand: Boolean) {
         val address = f.nameBox.contains(at)
         if (address || (f.formula.contains(at) && !book.reading)) {
@@ -443,6 +509,16 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
             }
             return
         }
+        if (state.target == SheetInput.Cell && state.draft?.range != None && f.grid.contains(at)) {
+            val selection = pickFormula(state.draft!!.input)
+            if (selection != None) {
+                pickedRange = selection!!
+                picking = Some(XlsxAddress(f.row(at.y), f.column(at.x)))
+                p.reference = None
+                reference(f, at)
+                return
+            }
+        }
         state.finish()
         for (tool in f.tools) {
             if (tool.bounds.contains(at)) {
@@ -451,9 +527,40 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
             }
         }
         resizing = f.measureResize(at)
-        if (resizing?.index != None) return
+        if (resizing?.index != None) {
+            if (clicks >= 2) {
+                val drag = resizing!!
+                resizing = None
+                state
+                    .change {
+                        book
+                            .resize(
+                                drag.column,
+                                drag.index,
+                                painter.fit(state.bridge.studio, book, drag.column, drag.index)
+                            )
+                    }
+            }
+            return
+        }
         if (at.x >= f.gridRight || at.y >= f.gridBottom) return
         if (f.grid.contains(at)) {
+            for (j in 0L..<p.info.drawings.size) {
+                val i = p.info.drawings.size - 1L - j
+                val d = p.info.drawings[i]
+                if (d.chart?.kind == None) continue
+                val b = f.art(d)
+                if (!b.contains(at)) continue
+                p.chartIndex = i
+                if (!book.reading) {
+                    ribbon.tab = 4L
+                    if (clicks >= 2)
+                        state.begin(SheetInput.Title, d.chart!!.title, true)
+                    else
+                        chartDrag = Some(Point(at.x - b.x, at.y - b.y))
+                }
+                return
+            }
             p.select(f.row(at.y), f.column(at.x), expand)
             if (clicks >= 2 && !book.reading)
                 state.begin(SheetInput.Cell, p.text(), true)
@@ -484,7 +591,26 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
                 InputPointerEvent.Button(val ptr, MouseButton.Left, val button, val count)
             ) -> {
                 if (button == ElementState.Released) {
-                    if (!selecting && !fieldDrag && resizing?.index == None) return false
+                    val drag = chartDrag
+                    if (drag?.x != None) {
+                        val pos = ctx.localPosition
+                        if (pos?.x != None)
+                            state
+                                .change {
+                                    book
+                                        .moveChart(
+                                            f.row(pos!!.y - drag!!.y + 0.5),
+                                            f.column(pos!!.x - drag!!.x + 0.5)
+                                        )
+                                }
+                    } else if (picking ==
+                        None &&
+                        !selecting &&
+                        !fieldDrag &&
+                        resizing?.index ==
+                        None
+                    )
+                        return false
                     when (resizing) {
                         case Some(val target) ->
                             state
@@ -508,7 +634,9 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
 
             case Pointer(InputPointerEvent.Moved(_)) -> {
                 val at = ctx.localPosition ?: return false
-                if (selecting)
+                if (picking != None)
+                    reference(f, at)
+                else if (selecting)
                     p.select(f.row(at.y), f.column(at.x), true)
                 else if (fieldDrag)
                     line?.hit(at, true)
@@ -550,6 +678,8 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
                 val ctrl = key.modifiers.control || key.modifiers.superKey
                 if (ctrl && state.draft?.range == None) {
                     when (key.logicalKey) {
+                        case Character("d") -> state.change { book.fillDown(true) }
+                        case Character("r") -> state.change { book.fillDown(false) }
                         case Character("b") -> state.change { book.format("bold") }
                         case Character("i") -> state.change { book.format("italic") }
                         case Character("u") -> state.change { book.format("underline") }

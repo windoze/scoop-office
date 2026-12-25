@@ -1,0 +1,315 @@
+package scoop.examples.wordlite
+
+import scoop.graphics.*
+import scoop.math.*
+import scoop.office.xlsx.*
+import scoop.text.*
+
+private fun thickness(edge: String): Double = when (edge) {
+    case "medium" -> 2.0
+    case "thick" -> 3.0
+    case "double" -> 3.0
+    else -> 1.0
+}
+
+internal fun sheetBorders(c: Canvas, b: Rect, s: XlsxStyle) {
+    val fallback = Color(0.18, 0.25, 0.26)
+    if (s.left != "")
+        c
+            .drawRect(
+                Rect(b.x, b.y, thickness(s.left), b.height),
+                Paint(tintFrom(s.leftColor, fallback))
+            )
+    if (s.top != "")
+        c.drawRect(Rect(b.x, b.y, b.width, thickness(s.top)), Paint(tintFrom(s.topColor, fallback)))
+    if (s.right != "") {
+        val w = thickness(s.right)
+        c
+            .drawRect(
+                Rect(b.x + b.width - w, b.y, w, b.height),
+                Paint(tintFrom(s.rightColor, fallback))
+            )
+    }
+    if (s.bottom != "") {
+        val h = thickness(s.bottom)
+        c
+            .drawRect(
+                Rect(b.x, b.y + b.height - h, b.width, h),
+                Paint(tintFrom(s.bottomColor, fallback))
+            )
+    }
+}
+
+private val chartPalette = [
+    "2373B5",
+    "F1964F",
+    "119781",
+    "8158AC",
+    "D4556A",
+    "EBB739",
+    "346B88",
+    "90A951"
+]
+
+private fun seriesColor(index: Long, custom: String = ""): Color = tintFrom(
+    custom,
+    tintFrom(chartPalette[index % chartPalette.size], Color.Black)
+)
+
+private fun pointValue(s: XlsxSeries, i: Long): Double? {
+    if (i >= s.values.size) return None
+    val n = s.values[i].toDoubleOrNone()
+    return if (n?.isFinite() == Some(true)) n else None
+}
+
+private fun drawWedge(
+    c: Canvas,
+    x: Double,
+    y: Double,
+    r: Double,
+    inner: Double,
+    start: Double,
+    end: Double,
+    tint: Color
+) {
+    val steps = ((end - start) * 20.0).toLong() + 2L
+    val arc = path {
+        moveTo(Point(x + inner * cos(start), y + inner * sin(start)))
+        for (i in 0L..steps) {
+            val a = start + (end - start) * i.toDouble() / steps.toDouble()
+            lineTo(Point(x + r * cos(a), y + r * sin(a)))
+        }
+        if (inner > 0.0)
+            for (i in 0L..steps) {
+                val a = end - (end - start) * i.toDouble() / steps.toDouble()
+                lineTo(Point(x + inner * cos(a), y + inner * sin(a)))
+            }
+        closeContour()
+    }
+    try {
+        c.drawPath(arc, Paint(tint))
+        c.drawPath(arc, Paint(Color.White, PaintingStyle.Stroke, 1.2))
+    } finally {
+        arc.close()
+    }
+}
+
+private fun drawCurve(
+    c: Canvas,
+    s: XlsxSeries,
+    area: Boolean,
+    origin: Double,
+    delta: Double,
+    zero: Double,
+    scale: Double,
+    tint: Color
+) {
+    val stride = 1L + s.values.size / 2000L
+    val line = path {
+        var index = 0L
+        var last = 0.0
+        var open = false
+        while (index < s.values.size) {
+            val v = pointValue(s, index)
+            val x = origin + index.toDouble() * delta
+            if (v == None) {
+                if (area && open) {
+                    lineTo(Point(last, zero));
+                    closeContour()
+                }
+                open = false
+            } else {
+                val p = Point(x, zero - v!! * scale)
+                if (!open) {
+                    if (area) {
+                        moveTo(Point(x, zero));
+                        lineTo(p)
+                    } else
+                        moveTo(p)
+                } else
+                    lineTo(p)
+                open = true
+                last = x
+            }
+            index += stride
+        }
+        if (area && open) {
+            lineTo(Point(last, zero));
+            closeContour()
+        }
+    }
+    try {
+        c.drawPath(line, if (area) Paint(tint) else Paint(tint, PaintingStyle.Stroke, 2.5))
+    } finally {
+        line.close()
+    }
+    if (!area && s.values.size <= 60L)
+        for (i in 0L..<s.values.size) {
+            val v = pointValue(s, i) ?: continue
+            c
+                .drawRoundRect(
+                    Rect(origin + i.toDouble() * delta - 3.0, zero - v * scale - 3.0, 6.0, 6.0),
+                    3.0,
+                    3.0,
+                    Paint(tint)
+                )
+        }
+}
+
+internal fun sheetChart(
+    c: Canvas,
+    b: Rect,
+    chart: XlsxChart,
+    active: Boolean,
+    label: (Rect, String, Boolean) -> Unit
+) {
+    val outline = if (active) Color(0.06, 0.48, 0.33) else Color(0.80, 0.84, 0.87)
+    c.drawRect(b, Paint(Color.White))
+    c.drawRect(b, Paint(outline, PaintingStyle.Stroke, if (active) 2.0 else 1.0))
+    val data = chart.series
+    if (data.size == 0L || b.width < 118.0 || b.height < 92.0) return
+    c.save()
+    c.clipRect(b)
+    try {
+        val pie = chart.kind == "pie" || chart.kind == "doughnut"
+        val horizontal = chart.kind == "bar"
+        val base = data[0L]
+        val top = b.y + (if (chart.title == "") 14.0 else 38.0)
+        val bottom = b.y + b.height - (if (chart.legend) 51.0 else 31.0)
+        val left = b.x + (if (horizontal) 89.0 else 67.0)
+        val width = b.x + b.width - left - 16.0
+        val height = bottom - top
+        label(Rect(b.x + 5.0, b.y + 5.0, b.width - 10.0, 27.0), chart.title, true)
+        val categories = base.labels
+        if (chart.legend) {
+            val n = min(
+                max(1L, (b.width / 70.0).toLong()),
+                if (pie) base.values.size else data.size
+            )
+            for (j in 0L..<n) {
+                val step = b.width / n.toDouble()
+                val x = b.x + j.toDouble() * step + 7.0
+                val y = b.y + b.height - 26.0
+                val title = if (!pie)
+                    data[j].name
+                else if (j < categories.size) categories[j] else (j + 1L).toString()
+                c
+                    .drawRect(
+                        Rect(x, y + 6.0, 9.0, 9.0),
+                        Paint(seriesColor(j, if (pie) "" else data[j].color))
+                    )
+                label(Rect(x + 9.0, y, step - 15.0, 21.0), title, false)
+            }
+        }
+        if (pie) {
+            val n = min(base.values.size, 1000L)
+            var total = 0.0
+            for (i in 0L..<n)
+                total += abs(pointValue(base, i) ?: 0.0)
+            if (total <= 0.0 || !total.isFinite()) return
+            val r = min(b.width - 18.0, height + 12.0) * 0.5
+            var angle = -1.5707963267948966
+            for (i in 0L..<n) {
+                val next = angle + abs(pointValue(base, i) ?: 0.0) / total * 6.283185307179586
+                if (next > angle)
+                    drawWedge(
+                        c,
+                        b.x + b.width * 0.5,
+                        top + r,
+                        r,
+                        if (chart.kind == "pie") 0.0 else r * 0.52,
+                        angle,
+                        next,
+                        seriesColor(i)
+                    )
+                angle = next
+            }
+            return
+        }
+        var lo = 0.0
+        var hi = 0.0
+        var count = 0L
+        for (s in data) {
+            count = max(count, s.values.size)
+            for (i in 0L..<s.values.size) {
+                val v = pointValue(s, i) ?: continue
+                hi = max(v, hi)
+                lo = min(v, lo)
+            }
+        }
+        if (count == 0L) return
+        if (hi == lo) hi = 1.0
+        val rough = (hi - lo) / 4.0
+        if (!rough.isFinite() || rough <= 0.0) return
+        val unit = pow(10.0, floor(log10(rough)))
+        if (unit == 0.0) return
+        val step = ceil(rough / unit) * unit
+        lo = floor(lo / step) * step
+        hi = ceil(hi / step) * step
+        val scale = (if (horizontal) width else height) / (hi - lo)
+        val zero = if (horizontal) left - lo * scale else top + hi * scale
+        val delta = (if (horizontal) height else width) / count.toDouble()
+        val band = delta * 0.68 / data.size.toDouble()
+        for (i in 0L..6L) {
+            val v = lo + i.toDouble() * step
+            if (v > hi + step * 0.01) break
+            val rule = Paint(
+                if (abs(v) < step * 0.001) Color(0.65, 0.71, 0.76) else Color(0.89, 0.91, 0.93)
+            )
+            val text = xlsxFormatNumber(
+                v.toString(),
+                if (abs(v) >= 1000000.0) "0.#E+00" else "#,##0.##"
+            )
+            if (horizontal) {
+                val x = zero + v * scale
+                c.drawRect(Rect(x, top, 1.0, height), rule)
+                label(Rect(x - 32.0, bottom + 2.0, 64.0, 19.0), text, false)
+            } else {
+                val y = zero - v * scale
+                c.drawRect(Rect(left, y, width, 1.0), rule)
+                label(Rect(b.x, y - 10.0, left - b.x, 20.0), text, false)
+            }
+        }
+        val interval = max(1L, ceil((if (horizontal) 20.0 else 58.0) / delta).toLong())
+        var at = 0L
+        while (at < count) {
+            val name = if (at < categories.size) categories[at] else (at + 1L).toString()
+            val offset = (at.toDouble() + 0.5) * delta
+            val w = delta * interval.toDouble()
+            label(
+                if (horizontal)
+                    Rect(b.x, top + offset - 10.0, left - b.x, 20.0)
+                else
+                    Rect(left + offset - w / 2.0, bottom + 3.0, w, 20.0),
+                name,
+                false
+            )
+            at += interval
+        }
+        for (j in 0L..<data.size) {
+            val s = data[j]
+            val tint = seriesColor(j, s.color)
+            if (chart.kind == "line" || chart.kind == "area") {
+                drawCurve(c, s, chart.kind == "area", left + delta * 0.5, delta, zero, scale, tint)
+                continue
+            }
+            var i = 0L
+            while (i < s.values.size) {
+                val v = (pointValue(s, i) ?: 0.0) * scale
+                val pos = (i.toDouble() + 0.16) * delta + j.toDouble() * band
+                if (v != 0.0)
+                    c
+                        .drawRect(
+                            if (horizontal)
+                                Rect(zero + min(v, 0.0), top + pos, abs(v), max(1.0, band - 1.0))
+                            else
+                                Rect(left + pos, zero - max(0.0, v), max(1.0, band - 1.0), abs(v)),
+                            Paint(tint)
+                        )
+                i += 1L + count / 1600L
+            }
+        }
+    } finally {
+        c.restore()
+    }
+}

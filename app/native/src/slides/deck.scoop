@@ -465,6 +465,10 @@ internal class DeckSession(initial: PptxPresentation, private val changed: () ->
         val next = when (id) {
             case "rotateLeft" -> item.{rotation: item.rotation - 90.0}
             case "rotateRight" -> item.{rotation: item.rotation + 90.0}
+            case "edgeLeft" -> item.{x: 0.0}
+            case "edgeRight" -> item.{x: deck.width - item.width}
+            case "edgeTop" -> item.{y: 0.0}
+            case "edgeBottom" -> item.{y: deck.height - item.height}
             case "centerX" -> item.{x: (deck.width - item.width) * 0.5}
             case "centerY" -> item.{y: (deck.height - item.height) * 0.5}
             else -> return
@@ -472,17 +476,17 @@ internal class DeckSession(initial: PptxPresentation, private val changed: () ->
         if (next.rotation != item.rotation || next.x != item.x || next.y != item.y)
             updateShape(next)
     }
-    fun layer(top: Boolean) {
+    fun layer(top: Boolean, single: Boolean = false) {
         val at = selected
         val shapes = current.shapes
-        val to = if (top) shapes.size - 1L else 0L
-        if (!editable || at < 0L || at == to) return
+        val to = if (single) at + (if (top) 1L else -1L) else if (top) shapes.size - 1L else 0L
+        if (!editable || at < 0L || to < 0L || to >= shapes.size || at == to) return
         val next = Array<PptxShape>(shapes.size) { i ->
             if (i == to)
                 shapes[at]
-            else if (top && i >= at)
+            else if (top && i >= at && i < to)
                 shapes[i + 1L]
-            else if (!top && i <= at) shapes[i - 1L] else shapes[i]
+            else if (!top && i <= at && i > to) shapes[i - 1L] else shapes[i]
         }
         replace(current.{shapes: next}, to)
     }

@@ -8,6 +8,24 @@ import scoop.graphics.text.FontCollection
 
 @Test
 private class NativePresentation {
+    @Test fun layerAndEdgeChangesReplay() {
+        val d = DeckSession(slidesExample(false))
+        d.select(0L)
+        val original = d.shape!!.x
+        val second = d.current.shapes[1L].x
+        val third = d.current.shapes[2L].x
+        d.layer(true, true)
+        assertEquals(1L, d.selected)
+        assertEquals(second, d.current.shapes[0L].x)
+        assertEquals(third, d.current.shapes[2L].x)
+        d.arrange("edgeRight")
+        assertEquals(d.deck.width - d.shape!!.width, d.shape!!.x)
+        d.undo()
+        d.undo()
+        assertEquals(original, d.current.shapes[0L].x)
+        assertFalse(d.history.isDirty)
+    }
+
     @Test fun undoRestoresSavedDocumentAndSelection() {
         val state = DeckSession(slidesExample(false))
         state.go(1L)

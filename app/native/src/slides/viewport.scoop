@@ -159,10 +159,21 @@ internal class DeckViewport(
                         enabled = selected && doc.selected + 1L < doc.current.shapes.size
                     )
                 band.tool("back", "置于底层", enabled = doc.selected > 0L)
+                band
+                    .tool(
+                        "raise",
+                        "上移一层",
+                        enabled = selected && doc.selected + 1L < doc.current.shapes.size
+                    )
+                band.tool("lower", "下移一层", enabled = doc.selected > 0L)
                 band.tool("rotateLeft", "左转 90°", enabled = selected)
                 band.tool("rotateRight", "右转 90°", enabled = selected)
                 band.gap()
+                band.tool("edgeLeft", "左对齐", enabled = selected)
                 band.tool("centerX", "水平居中", enabled = selected)
+                band.tool("edgeRight", "右对齐", enabled = selected)
+                band.tool("edgeTop", "顶端对齐", enabled = selected)
+                band.tool("edgeBottom", "底端对齐", enabled = selected)
                 band.tool("centerY", "垂直居中", enabled = selected)
             }
 

@@ -41,13 +41,37 @@ internal fun sheetExample(blank: Boolean = false): XlsxWorkbook {
     }
     val budget = XlsxSheet(
         "建设预算", cells.toArray(), merges = [XlsxMerge(0L, 0L, 0L, 5L)],
+        drawings = [
+            xlsxChartDrawing("建设预算", XlsxMerge(1L, 3L, 7L, 4L), "column", "项目预算 · 元").{
+                column: 6L,
+                offsetX: 9.0,
+                chart: Some(
+                    XlsxChart(
+                        "column",
+                        "项目预算 · 元",
+                        [
+                            XlsxSeries(
+                                "预算",
+                                [],
+                                [],
+                                "'建设预算'!$E$2",
+                                "'建设预算'!$E$3:$E$8",
+                                "'建设预算'!$A$3:$A$8"
+                            )
+                        ],
+                        false
+                    )
+                )
+            }
+        ],
         rows = [XlsxRow(0L, 34.0), XlsxRow(1L, 26.0)],
         columns = [
-            XlsxColumn(0L, 0L, 24.0),
-            XlsxColumn(1L, 1L, 22.0),
-            XlsxColumn(2L, 3L, 14.0),
-            XlsxColumn(4L, 4L, 19.0),
-            XlsxColumn(5L, 5L, 16.0)
+            XlsxColumn(0L, 0L, 17.0),
+            XlsxColumn(1L, 1L, 15.0),
+            XlsxColumn(2L, 2L, 10.0),
+            XlsxColumn(3L, 3L, 13.0),
+            XlsxColumn(4L, 4L, 15.0),
+            XlsxColumn(5L, 5L, 12.0)
         ]
     )
     val entries = XlsxSheet(

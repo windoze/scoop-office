@@ -76,6 +76,7 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
       toolbar,
       model: doc.model,
       media: doc.media,
+      calculate: input => call("sheetCalc", "", [], input).then(v => JSON.parse(v.source)),
       reading: reading(),
       change,
       notify,

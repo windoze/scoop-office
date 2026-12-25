@@ -1,85 +1,194 @@
 import assert from "node:assert/strict";
 
 export async function checkFormats(run, base) {
-  const { sheetExample } = await import(new URL("sheet.mjs",base));
-  const { slideExample } = await import(new URL("slides.mjs",base));
-  const { recalculate } = await import(new URL("calculate.mjs",base));
-  const save = (model,ext) => {
-    const {bytes} = run("panelSave",ext,[],JSON.stringify(model));
-    const signature = ["xlsx","pptx","ods","odp"].includes(ext) ? [80,75] : [208,207];
-    assert.deepEqual([...bytes.slice(0,2)], signature,ext);
+  const { sheetExample } = await import(new URL("sheet.mjs", base));
+  const { slideExample } = await import(new URL("slides.mjs", base));
+  const { recalculate, shiftFormula } = await import(new URL("calculate.mjs", base));
+  const save = (model, ext) => {
+    const { bytes } = run("panelSave", ext, [], JSON.stringify(model));
+    const signature = ["xlsx", "pptx", "ods", "odp"].includes(ext) ? [80, 75] : [208, 207];
+    assert.deepEqual([...bytes.slice(0, 2)], signature, ext);
     return bytes;
   };
-  const open = (data,ext) => JSON.parse(run("panelOpen",ext,[],data).source);
+  const open = (data, ext) => JSON.parse(run("panelOpen", ext, [], data).source);
 
-  for(const ext of ["docx","odt","doc","wps"]) {
+  for (const ext of ["docx", "odt", "doc", "wps"]) {
     run("new");
-    run("type","文字与表格 2026");
-    const data = run("export",ext).bytes;
+    run("type", "文字与表格 2026");
+    const data = run("export", ext).bytes;
     run("new");
-    const state = run("open",ext,[],data);
-    const pages = run("paginate","",[0,state.generation]);
+    const state = run("open", ext, [], data);
+    const pages = run("paginate", "", [0, state.generation]);
     assert(pages.complete && pages.count > 0);
-    assert(run("command","全选").selected.includes("文字与表格 2026"),ext);
+    assert(run("command", "全选").selected.includes("文字与表格 2026"), ext);
     if (ext === "wps") {
       run("new");
-      run("open","wpt",[],data);
-      assert(run("command","全选").selected.includes("文字与表格 2026"));
+      run("open", "wpt", [], data);
+      assert(run("command", "全选").selected.includes("文字与表格 2026"));
     }
   }
   run("new");
-  run("type","Scoop Office, Aa 2026");
-  run("command","全选");
+  run("type", "Scoop Office, Aa 2026");
+  run("command", "全选");
   const face = "DejaVu Serif";
   const before = run("state").family;
-  assert.equal(run("family",face).family,face);
-  assert.equal(run("command","撤销").family,before);
-  assert.equal(run("command","重做").family,face);
-  const buffer = run("export","docx").bytes;
+  assert.equal(run("family", face).family, face);
+  assert.equal(run("command", "撤销").family, before);
+  assert.equal(run("command", "重做").family, face);
+  const buffer = run("export", "docx").bytes;
   run("new");
-  run("open","docx",[],buffer);
-  assert.equal(run("command","全选").family,face);
+  run("open", "docx", [], buffer);
+  assert.equal(run("command", "全选").family, face);
   const version = run("state").generation;
-  for(const ext of ["xlsx","xls","ods","et"]) {
-    const model = open(save(sheetExample(),ext),ext);
-    assert.equal(model.sheets.length,2,ext);
-    if (ext === "et") assert.equal(open(save(model,ext),"ett").sheets.length,2);
-    const match = (m,row,col) => m.sheets[0].cells.find(c=>c.row===row&&c.col===col);
-    const quantity=match(model,2,2);
-    assert.equal(Number(quantity.value),12,ext);
-    quantity.value="20";
-    if(ext==="xlsx"){
-      const original=model.styles[quantity.style ?? 0];
-      quantity.style=model.styles.push({...original,font:face,size:23,underline:true,strike:true})-1;
+  for (const ext of ["xlsx", "xls", "ods", "et"]) {
+    const model = open(save(sheetExample(), ext), ext);
+    assert.equal(model.sheets.length, 2, ext);
+    if (ext === "et") assert.equal(open(save(model, ext), "ett").sheets.length, 2);
+    const match = (m, row, col) => m.sheets[0].cells.find((c) => c.row === row && c.col === col);
+    const quantity = match(model, 2, 2);
+    assert.equal(Number(quantity.value), 12, ext);
+    quantity.value = "20";
+    if (ext === "xlsx") {
+      const original = model.styles[quantity.style ?? 0];
+      quantity.style =
+        model.styles.push({ ...original, font: face, size: 23, underline: true, strike: true }) - 1;
     }
     recalculate(model);
-    assert.equal(Number(match(model,2,4).value),33600,ext);
-    const back=open(save(model,ext),ext);
-    assert.equal(Number(match(back,2,2).value),20,ext);
-    if(ext==="xlsx"){
-      const saved=back.styles[match(back,2,2).style ?? 0];
-      assert.deepEqual([saved.font,saved.size,saved.underline,saved.strike],[face,23,true,true]);
+    assert.equal(Number(match(model, 2, 4).value), 33600, ext);
+    const back = open(save(model, ext), ext);
+    assert.equal(Number(match(back, 2, 2).value), 20, ext);
+    if (ext === "xlsx") {
+      const saved = back.styles[match(back, 2, 2).style ?? 0];
+      assert.deepEqual([saved.font, saved.size, saved.underline, saved.strike], [face, 23, true, true]);
     }
-    assert.equal(Number(match(back,2,4).value),33600,ext);
-    assert(back.sheets[0].merges.length,ext);
+    assert.equal(Number(match(back, 2, 4).value), 33600, ext);
+    assert(back.sheets[0].merges.length, ext);
   }
+  const calcCases = [
+    ['IF(B2>=5,"高","低")', "高"],
+    ["IF(TRUE,B2,D2)", "5"],
+    ['IFERROR(1/0,"-")', "-"],
+    ['SUMIF(A2:A4,"甲",B2:B4)', "13"],
+    ['COUNTIF(B2:B4,">=5")', "2"],
+    ['AVERAGEIF(A2:A4,"甲",B2:B4)', "6.5"],
+    ['SUMIFS(B2:B4,A2:A4,"甲",B2:B4,"<7")', "5"],
+    ['COUNTIFS(A2:A4,"甲",B2:B4,">3")', "2"],
+    ["COUNTBLANK(A1:A5)", "2"],
+    ["COUNTA(A1:A5)", "3"],
+    ['VLOOKUP("乙",A2:B4,2,FALSE)', "2"],
+    ['MATCH("乙",A2:A4,0)', "2"],
+    ["INDEX(B2:B4,3)", "8"],
+    ["XLOOKUP(8,B2:B4,A2:A4)", "甲"],
+    ["ROUND(-2.675,2)", "-2.68"],
+    ["MOD(-3,2)", "1"],
+    ["AND(B2=5,NOT(FALSE))", "1"],
+    ['"季度"&MID("一二三",2,2)', "季度二三"],
+    ['TEXT(DATE(2024,2,29),"yyyy-mm-dd")', "2024-02-29"],
+    ["MONTH(DATE(2024,13,2))", "1"],
+    ["TIME(12,0,0)", "0.5"],
+    ["PRODUCT(B2:B4)", "80"],
+    ["IFERROR(D23,1)", "#CIRC!"],
+    ["UNKNOWN(A1)", "117"],
+    ["2^3^2", "64"],
+    ["-2^2", "4"],
+    ['AVERAGEIFS(B2:B4,A2:A4,"甲")', "6.5"],
+    ['IFNA(MATCH(3,B2:B4,0),"无")', "无"],
+    ["SUM(B:B)", "15"],
+    ["SUM($B:$B)", "15"],
+    ["SUM(101:102)", "0"],
+    ['SUMIF(A:A,"甲",B:B)', "13"],
+    ['COUNTIF(A:A,"")', "1048573"],
+    ['COUNTIFS(A:A,"<>",B:B,">4")', "2"],
+    ['AVERAGEIFS(B:B,A:A,"甲")', "6.5"],
+    ["MEDIAN(B:B)", "5"],
+    ["LARGE(B2:B4,2)", "5"],
+    ["SMALL(B2:B4,1)", "2"],
+    ["SUMPRODUCT(B2:B4,B2:B4)", "93"],
+  ];
+  assert.equal(shiftFormula("SUM(A:$C,$1:4,A$5,\"A1\",'A1'!B2)", 2, 1), "SUM(B:$C,$1:6,B$5,\"A1\",'A1'!C4)");
+  const calc = sheetExample(true);
+  calc.sheets[0].cells = calcCases.map(([formula], row) => ({
+    row,
+    col: 3,
+    kind: "number",
+    formula,
+    value: "117",
+  }));
+  ["甲", "乙", "甲"].forEach((value, i) => {
+    calc.sheets[0].cells.push(
+      { row: i + 1, col: 0, kind: "text", value },
+      { row: i + 1, col: 1, kind: "number", value: ["5", "2", "8"][i] }
+    );
+  });
+  const result = JSON.parse(run("sheetCalc", "", [], JSON.stringify(calc)).source)[0];
+  for (const [i, [expression, expected]] of calcCases.entries())
+    assert.equal(result.find(([r, c]) => r === i && c === 3)[3], expected, expression);
+  const formatBook = sheetExample();
+  const page = formatBook.sheets[0];
+  page.rows = [[3, 35, false]];
+  page.columns = [[0, 3, 18, false]];
+  page.drawings = [
+    {
+      row: 0,
+      col: 7,
+      width: 320,
+      height: 180,
+      offsetX: 5,
+      chart: {
+        kind: "line",
+        title: "工程预算",
+        legend: true,
+        series: [{ name: "金额", labelRef: "'建设预算'!$A$3:$A$8", valueRef: "'建设预算'!$E$3:$E$8" }],
+      },
+    },
+  ];
+  Object.assign(formatBook.styles[3], {
+    format: "¥#,##0.00",
+    wrap: true,
+    vertical: "top",
+    indent: 2,
+    bottom: "medium",
+    bottomColor: "146737",
+  });
+  page.cells.find((c) => c.row === 2 && c.col === 2).value = "30";
+  const reopened = open(save(formatBook, "xlsx"), "xlsx");
+  const drawing = reopened.sheets[0].drawings[0];
+  assert.equal(drawing.chart.series[0].values[0], "50400");
+  assert.equal(drawing.chart.series[0].labels[1], "信息标牌");
+  assert.equal(drawing.offsetX, 5);
+  assert.equal(reopened.sheets[0].rows[0][1], 35);
+  assert.equal(reopened.sheets[0].columns[0][2], 18);
+  const style = reopened.styles[reopened.sheets[0].cells.find((c) => c.row === 2 && c.col === 4).style];
+  assert.deepEqual(
+    [style.bottom, style.bottomColor, style.indent, style.vertical, style.wrap],
+    ["medium", "146737", 2, "top", true]
+  );
+  assert.equal(
+    JSON.parse(run("sheetCalc", "", [], JSON.stringify(reopened)).source)[0].find(
+      ([r, c]) => r === 2 && c === 4
+    )[4],
+    "¥50,400.00"
+  );
   // Opening or creating a workbook after another one must not leak its date system.
   const dateBook = { ...sheetExample(), date1904: true };
-  assert.equal(open(save(dateBook,"xlsx"),"xlsx").date1904,true);
-  assert.equal(open(save(sheetExample(true),"xlsx"),"xlsx").date1904,false);
-  for(const ext of ["pptx","ppt","odp","dps"]) {
-    const deck = open(save(slideExample(),ext),ext);
-    assert.equal(deck.slides.length,3,ext);
-    const title=deck.slides[0].shapes.find(s=>s.text.includes("沿河而行"));
-    assert(title,ext);
-    title.text="沿河而行 · 复核";
-    if(ext==="pptx")Object.assign(title,{font:face,underline:true,formatted:true});
-    const again=open(save(deck,ext),ext);
-    if(ext==="pptx"){
-      const saved=again.slides[0].shapes.find(s=>s.text.includes("复核"));
-      assert.deepEqual([saved.font,saved.underline],[face,true]);
+  assert.equal(open(save(dateBook, "xlsx"), "xlsx").date1904, true);
+  assert.equal(open(save(sheetExample(true), "xlsx"), "xlsx").date1904, false);
+  for (const ext of ["pptx", "ppt", "odp", "dps"]) {
+    const deck = open(save(slideExample(), ext), ext);
+    assert.equal(deck.slides.length, 3, ext);
+    const title = deck.slides[0].shapes.find((s) => s.text.includes("沿河而行"));
+    assert(title, ext);
+    title.text = "沿河而行 · 复核";
+    if (ext === "pptx") Object.assign(title, { font: face, underline: true, formatted: true });
+    const again = open(save(deck, ext), ext);
+    if (ext === "pptx") {
+      const saved = again.slides[0].shapes.find((s) => s.text.includes("复核"));
+      assert.deepEqual([saved.font, saved.underline], [face, true]);
     }
-    assert(again.slides[0].shapes.some(s=>s.text.includes("复核")),ext);
+    assert(
+      again.slides[0].shapes.some((s) => s.text.includes("复核")),
+      ext
+    );
   }
   // Separate from the legacy payload above, exercise the full authored deck.
   const { prepareDeck, styles } = await import(new URL("presentation.mjs", base));
@@ -118,10 +227,17 @@ export async function checkFormats(run, base) {
     );
   }
   // Media must survive an edit and a save without riding in the JSON snapshot.
-  const picture = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  const picture =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
   const sample = slideExample(true);
-  sample.slides[0].shapes.push({ kind:"picture", x:10, y:10, width:40, height:40,
-    insertedImage:"data:image/png;base64," + picture });
+  sample.slides[0].shapes.push({
+    kind: "picture",
+    x: 10,
+    y: 10,
+    width: 40,
+    height: 40,
+    insertedImage: "data:image/png;base64," + picture,
+  });
   let content = save(sample, "dps");
   for (const ext of ["dpt", "dps"]) {
     const result = run("panelOpen", ext, [], content);
@@ -136,7 +252,9 @@ export async function checkFormats(run, base) {
     shape.x += 10;
     content = save(deck, "dps");
   }
-  assert.equal(run("state").generation,version,"sheets or slides replaced the text session");
-  assert.throws(()=>open(new Uint8Array([1,2]),"pptx"));
-  console.log("Verified 12 Office formats, 3 template inputs, slide media, text, formula updates, slide edits and workspace isolation");
+  assert.equal(run("state").generation, version, "sheets or slides replaced the text session");
+  assert.throws(() => open(new Uint8Array([1, 2]), "pptx"));
+  console.log(
+    "Verified 12 Office formats, 3 template inputs, slide media, text, formula updates, slide edits and workspace isolation"
+  );
 }

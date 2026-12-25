@@ -372,6 +372,12 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
             case "copy" -> doc.copy()
             case "paste" -> doc.paste()
             case "duplicateShape" -> doc.duplicate()
+            case "raise" -> doc.layer(true, true)
+            case "lower" -> doc.layer(false, true)
+            case "edgeLeft" -> doc.arrange(id)
+            case "edgeRight" -> doc.arrange(id)
+            case "edgeTop" -> doc.arrange(id)
+            case "edgeBottom" -> doc.arrange(id)
             case "front" -> doc.layer(true)
             case "back" -> doc.layer(false)
             case "earlier" -> doc.shiftPage(-1L)
@@ -644,6 +650,9 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
                     case "y" -> history(true)
                     case "b" -> action("bold")
                     case "i" -> action("italic")
+                    case "u" -> action("underline")
+                    case "]" -> doc.layer(true, !shift)
+                    case "[" -> doc.layer(false, !shift)
                     else -> return false
                 }
             }

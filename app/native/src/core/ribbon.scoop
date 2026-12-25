@@ -753,14 +753,29 @@ internal class OfficeRibbon(private val scope: ComponentScope) {
                 if (opened == None && hot != "") {
                     for (item in data.controls) {
                         if (item.id != hot || item.tab >= 0L || !compact(item.title)) continue
-                        val width = cells(item.title) * 12.0 + 24.0
+                        val key = when (item.title) {
+                            case "加粗" -> "B"
+                            case "斜体" -> "I"
+                            case "下划线" -> "U"
+                            case "复制" -> "C"
+                            case "粘贴" -> "V"
+                            case "剪切" -> "X"
+                            case "撤销" -> "Z"
+                            case "重做" -> "Y"
+                            else -> ""
+                        }
+                        val caption = if (key == "")
+                            item.title
+                        else
+                            item.title + "   Ctrl / ⌘ " + key
+                        val width = cells(caption) * 12.0 + 24.0
                         val center = item.rect.x + item.rect.width * 0.5
                         val left = if (center + width * 0.5 > data.width - 6.0)
                             data.width - width - 6.0
                         else if (center < width * 0.5 + 6.0) 6.0 else center - width * 0.5
                         val tip = Rect(left, 79.0, width, 26.0)
                         frame.canvas.drawRoundRect(tip, 5.0, 5.0, Paint(ink))
-                        boxLabel(frame.canvas, studio, tip, item.title, 12.0, Color.White)
+                        boxLabel(frame.canvas, studio, tip, caption, 12.0, Color.White)
                     }
                 }
                 menu(frame.canvas, studio, data)

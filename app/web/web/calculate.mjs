@@ -3,7 +3,7 @@
 const aggregate = new Set(["SUM", "COUNT", "AVERAGE", "MIN", "MAX"]);
 const unsupported = Symbol("unsupported");
 const empty = Object.freeze({ kind: "blank", value: "" });
-const numeric = n => {
+const numeric = (n) => {
   if (!Number.isFinite(n)) throw "#NUM!";
   return { kind: "number", value: String(n) };
 };
@@ -25,19 +25,22 @@ function address(s) {
   return { row: row - 1, col: col - 1 };
 }
 
-const key = p => p.row * 16384 + p.col;
+const key = (p) => p.row * 16384 + p.col;
 
 class SheetIndex {
   constructor(sheet) {
-    this.lookup = new Map(sheet.cells.map(cell => [key(cell), cell]));
+    this.lookup = new Map(sheet.cells.map((cell) => [key(cell), cell]));
   }
   // Do not materialize empty rectangles. A single-cell range at the last row
   // should cost the same as one at the top of an otherwise empty worksheet.
   *range(a, b) {
-    const start = Math.min(a.row, b.row), end = Math.max(a.row, b.row);
-    const left = Math.min(a.col, b.col), right = Math.max(a.col, b.col);
+    const start = Math.min(a.row, b.row),
+      end = Math.max(a.row, b.row);
+    const left = Math.min(a.col, b.col),
+      right = Math.max(a.col, b.col);
     this.sorted ??= [...this.lookup.values()].sort((x, y) => key(x) - key(y));
-    let lo = 0, hi = this.sorted.length;
+    let lo = 0,
+      hi = this.sorted.length;
     while (lo < hi) {
       const m = Math.floor((lo + hi) / 2);
       if (this.sorted[m].row < start) lo = m + 1;
@@ -50,13 +53,24 @@ class SheetIndex {
   }
 }
 
-const precedence = new Map([["+", 1], ["-", 1], ["*", 2], ["/", 2], ["^", 3]]);
+const precedence = new Map([
+  ["+", 1],
+  ["-", 1],
+  ["*", 2],
+  ["/", 2],
+  ["^", 3],
+]);
 function parse(formula, here, sheets, resolve) {
   if (formula.length > 8192) throw unsupported;
-  const pattern = /\s*(?:'(?:(?:'')|[^'])*'!|[\p{L}_][\p{L}\d_.]*!|\$?[A-Za-z_][A-Za-z_0-9.$]*|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|[+\-*/^%:(),;])/uy;
-  let token, visits = 0;
+  const pattern =
+    /\s*(?:'(?:(?:'')|[^'])*'!|[\p{L}_][\p{L}\d_.]*!|\$?[A-Za-z_][A-Za-z_0-9.$]*|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|[+\-*/^%:(),;])/uy;
+  let token,
+    visits = 0;
   function advance() {
-    if (pattern.lastIndex === formula.length) { token = ""; return; }
+    if (pattern.lastIndex === formula.length) {
+      token = "";
+      return;
+    }
     const match = pattern.exec(formula);
     if (!match) throw unsupported;
     token = match[0].trim();
@@ -84,7 +98,10 @@ function parse(formula, here, sheets, resolve) {
     if (aggregate.has(name)) {
       advance();
       if (!take("(")) throw unsupported;
-      let count = 0, sum = 0, min = Infinity, max = -Infinity;
+      let count = 0,
+        sum = 0,
+        min = Infinity,
+        max = -Infinity;
       function include(cell) {
         if (cell.kind === "error" && (name !== "COUNT" || cell.value === "#CIRC!")) throw cell.value;
         if (cell.kind !== "number") return;
@@ -138,9 +155,12 @@ function parse(formula, here, sheets, resolve) {
     while ((precedence.get(token) ?? 0) >= level) {
       const op = token;
       advance();
-      const a = number(value), b = number(expression(precedence.get(op) + 1, depth + 1));
+      const a = number(value),
+        b = number(expression(precedence.get(op) + 1, depth + 1));
       if (op === "/" && !b) throw "#DIV/0!";
-      value = numeric(op === "+" ? a + b : op === "-" ? a - b : op === "*" ? a * b : op === "/" ? a / b : a ** b);
+      value = numeric(
+        op === "+" ? a + b : op === "-" ? a - b : op === "*" ? a * b : op === "/" ? a / b : a ** b
+      );
     }
     return value;
   }
@@ -151,8 +171,9 @@ function parse(formula, here, sheets, resolve) {
 }
 
 export function recalculate(book) {
-  const sheets = new Map(book.sheets.map(sheet => [sheet.name.toLowerCase(), new SheetIndex(sheet)]));
-  const active = new Set(), done = new Set();
+  const sheets = new Map(book.sheets.map((sheet) => [sheet.name.toLowerCase(), new SheetIndex(sheet)]));
+  const active = new Set(),
+    done = new Set();
   function resolve(cell, sheet) {
     if (!cell.formula || done.has(cell)) return cell;
     if (active.has(cell)) throw "#CIRC!";
@@ -178,4 +199,45 @@ export function recalculate(book) {
     for (const cell of sheet.lookup.values()) resolve(cell, sheet);
   }
   return book;
+}
+
+export function columnName(index) {
+  let name = "";
+  for (let n = index + 1; n; n = Math.floor((n - 1) / 26))
+    name = String.fromCharCode(65 + ((n - 1) % 26)) + name;
+  return name;
+}
+
+export function parseCell(text) {
+  const hit = /^\$?([A-Z]{1,3})\$?([1-9]\d{0,6})$/i.exec(text.trim());
+  if (!hit) return;
+  let c = 0;
+  for (const x of hit[1].toUpperCase()) c = c * 26 + x.charCodeAt(0) - 64;
+  if (c <= 16384 && +hit[2] <= 1048576) return [+hit[2] - 1, c - 1];
+}
+
+export function shiftFormula(formula, rows, columns) {
+  return formula.replace(
+    /"(?:[^"]|"")*"|'(?:[^']|'')*'|\[[^\]]*\]|(?<![\p{L}\p{N}_.])(\$?)([A-Z]{1,3})(\$?)([1-9]\d{0,6})(?![\p{L}\p{N}_.!(])|(?<![\p{L}\p{N}_.])([\$]?[A-Z]{1,3}|[\$]?[1-9]\d{0,6}):([\$]?[A-Z]{1,3}|[\$]?[1-9]\d{0,6})(?![\p{L}\p{N}_.!])/giu,
+    (all, x, c, y, r, a, b) => {
+      if (a && b) {
+        function move(s) {
+          if (s.startsWith("$")) return s;
+          if (/^\d/.test(s)) {
+            const n = Number(s) + rows;
+            return n > 0 && n <= 1048576 ? String(n) : "#REF!";
+          }
+          const n = parseCell(s + "1")?.[1] + columns;
+          return n >= 0 && n < 16384 ? columnName(n) : "#REF!";
+        }
+        return move(a) + ":" + move(b);
+      }
+      if (!c) return all;
+      const p = parseCell(all);
+      if (!p) return all;
+      const to = [p[0] + (y ? 0 : rows), p[1] + (x ? 0 : columns)];
+      if (to[0] < 0 || to[1] < 0 || to[0] >= 1048576 || to[1] >= 16384) return "#REF!";
+      return x + columnName(to[1]) + y + (to[0] + 1);
+    }
+  );
 }

@@ -49,7 +49,7 @@ def main():
         if sys.platform == "darwin":
             app = base / "app" / "Scoop Office.app"
             run("codesign", "--verify", "--deep", "--strict", app)
-            run("lipo", "-verify_arch", "arm64", app / "Contents/MacOS/scoop-office")
+            run("lipo", app / "Contents/MacOS/scoop-office", "-verify_arch", "arm64")
             assert not any(f.suffix in (".wasm", ".asar") or "Electron" in f.name for f in app.rglob("*"))
             log = work / "output.txt"
             run("open", "-n", "-W", "--stdout", log, "--stderr", work / "err.txt",

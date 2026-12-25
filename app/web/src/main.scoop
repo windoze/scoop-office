@@ -75,6 +75,7 @@ internal class WebEditor {
     }
 
     private fun describe() {
+        reply(4, editor.saveHistory.currentPoint.id.toString())
         val paper = editor.doc.paper
         val style = editor.current
         val a = editor.selection.anchor
@@ -117,6 +118,7 @@ internal class WebEditor {
                 )
 
             case 2 -> {
+                reply(4, e.saveHistory.currentPoint.id.toString())
                 output(exportText(e.doc, if (text == "") "docx" else text))
                 return
             }
@@ -182,6 +184,7 @@ internal class WebEditor {
             case 15 -> open(readStory(String.fromUtf8(incoming(0)), Some(studio.layout)))
 
             case 16 -> {
+                reply(4, e.saveHistory.currentPoint.id.toString())
                 reply(3, saveStory(e.doc))
                 return
             }

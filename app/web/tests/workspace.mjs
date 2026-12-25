@@ -11,6 +11,8 @@ export default async page => {
     const generation = document.getElementById("paper").dataset.generation;
     return document.querySelector('.sheet[data-raster="' + generation + '-final"] canvas')?.width;
   });
+  const dirty = async expected => check((await page.title()).startsWith("• ") === expected,
+    "Wrong dirty indicator for " + await page.title());
   const selected = () => locator("#formats").inputValue();
   const roundTrips = async (extensions, assertOpen) => {
     for (const ext of extensions) {
@@ -19,6 +21,8 @@ export default async page => {
       await click("#download");
       const file = await download;
       check(file.suggestedFilename().endsWith("." + ext), "Wrong extension: " + ext);
+      await wait(() => !document.querySelector("#download").disabled);
+      await dirty(false);
       await file.saveAs("office-check-" + ext + "." + ext);
     }
     for (const ext of extensions) {
@@ -54,6 +58,7 @@ export default async page => {
     await wait(g => document.querySelector("#paper").dataset.generation !== g, previous);
     await ready();
     check(await count() === n, "Wrong text history");
+    await dirty(n !== originalLength);
   };
   await locator("#tabs button").nth(1).click();
   check(await locator("#panel-redo").isDisabled(), "Unexpected redo before undo");
@@ -79,7 +84,9 @@ export default async page => {
   await amount(33600);
   await click("#panel-undo");
   await amount(20160);
+  await dirty(false);
   await click("#panel-redo");
+  await dirty(true);
   await amount(33600);
   await roundTrips(["xlsx","xls","ods","et"], async ext => {
     await amount(33600);
@@ -104,7 +111,9 @@ export default async page => {
   check(await fits(), "Edited slide text overflows its shape");
   await click("#panel-undo");
   await label(before).waitFor();
+  await dirty(false);
   await click("#panel-redo");
+  await dirty(true);
   await label(after).waitFor();
   await roundTrips(["pptx","ppt","odp","dps"], async ext => {
     await label(after).waitFor();

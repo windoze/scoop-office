@@ -1,0 +1,118 @@
+package scoop.examples.wordlite
+
+import scoop.graphics.*
+import scoop.office.xlsx.*
+import scoop.test.*
+import scoop.text.*
+import scoop.text.layout.*
+import scoop.window.TextInputOperation
+import scoop.window.TextInputBatch
+import scoop.window.TextReplacement
+
+@Test
+private class SheetViewTest {
+    @Test
+    fun compositionCancelAndExplicitClear() {
+        val source = plainParagraph(SourceStamp(0L, 0L), "", body)
+        val direct = FormulaPad(source, ByteRange(0L, 0L), "").input
+        val at = TextReplacement.CurrentSelection
+        direct.native(TextInputBatch(None, [TextInputOperation.Preedit("zh", None, at)]), 1L)
+        assertTrue(acceptedSheetDraft(direct) == None)
+        direct.native(TextInputBatch(None, [TextInputOperation.Preedit("zh", None, at)]), 2L)
+        direct.native(TextInputBatch(None, [TextInputOperation.Commit("中", at)]), 3L)
+        assertEquals(Some("中"), acceptedSheetDraft(direct))
+        direct.undo()
+        assertTrue(acceptedSheetDraft(direct) == None)
+        val existing = FormulaPad(source, ByteRange(0L, 0L), "12").input
+        existing.type("")
+        assertEquals(Some(""), acceptedSheetDraft(existing))
+    }
+
+    @Test
+    fun customColorsAreValidRgbValues() {
+        assertEquals(Some("1188AA"), sheetFill("#18a"))
+        assertEquals(Some("31AABB"), sheetFill("31aabb"))
+        assertTrue(sheetFill("red") == None)
+        assertTrue(sheetFill("ZZFF11") == None)
+        assertTrue(sheetFill("+12345") == None)
+    }
+
+    @Test
+    fun viewportTabsAndHitTesting() {
+        val model = XlsxWorkbook(
+            [
+                XlsxSheet("cover", hidden = true),
+                XlsxSheet("visible"),
+                XlsxSheet("hidden", hidden = true)
+            ]
+        )
+        val book = SheetBook(model)
+        assertEquals(1L, book.active)
+        val f = SheetFrame(Size(960.0, 540.0), book, 0L)
+        assertEquals(3L, f.visibleEnd)
+        for (tool in f.tools) {
+            if (tool.id == "sheet") assertEquals(1L, tool.tabIndex)
+            if (tool.id == "next" || tool.id == "prev") assertTrue(tool.disabled)
+        }
+        assertTrue(book.page.go("XFD1048576"))
+        f.reveal()
+        val box = f.box(book.page.currentBox())
+        assertTrue(box.x >= f.grid.x && box.x + box.width <= f.grid.x + f.grid.width)
+        assertTrue(box.y >= f.grid.y && box.y + box.height <= f.grid.y + f.grid.height)
+        assertEquals(sheetCols - 1L, f.column(box.x + 1.0))
+        assertEquals(sheetRows - 1L, f.row(box.y + 1.0))
+        assertTrue(book.page.go("A1"))
+        f.reveal()
+        assertEquals(0.0, book.page.top)
+        assertEquals(0.0, book.page.left)
+        val a = f.box(book.page.currentBox())
+        assertEquals(Some(0L), f.measureResize(Point(a.x + a.width, f.grid.y - 5.0))?.index)
+        book.reading = true
+        assertEquals(None, f.measureResize(Point(a.x + a.width, f.grid.y - 5.0))?.index)
+    }
+
+    @Test
+    fun nativeCanvasBeforeAndAfterEdit() {
+        val book = SheetBook(sheetExample())
+        assertTrue(book.page.go("E3"))
+        val painter = SheetPainter()
+        Studio()
+            .use { studio ->
+                RasterSurface(1180, 720)
+                    .use { surface ->
+                        val f = SheetFrame(Size(1180.0, 720.0), book, 0L)
+                        surface.draw { c -> painter.paint(c, studio, f, None, None, "") }
+                        val before = surface.snapshot().use { img -> img.encodePng() }
+                        assertTrue(before.size > 1000L)
+                        book.edit("=2+3")
+                        val input = FormulaPad(
+                            plainParagraph(SourceStamp(0L, 0L), "", body),
+                            ByteRange(0L, 0L),
+                            book.page.text()
+                        )
+                        val field = SheetField(input, studio, f.formula)
+                        assertTrue(
+                            field.caret.x >=
+                                f.formula.x &&
+                                field.caret.x <=
+                                f.formula.x +
+                                f.formula.width
+                        )
+                        surface.draw { c -> painter.paint(c, studio, f, Some(field), None, "") }
+                        val after = surface.snapshot().use { img -> img.encodePng() }
+                        assertTrue(after.size > 1000L)
+                        var different = before.size != after.size
+                        if (!different) {
+                            for (i in 0L..<before.size) {
+                                if (before[i] != after[i]) {
+                                    different = true
+                                    break
+                                }
+                            }
+                        }
+                        assertTrue(different)
+                    }
+                painter.clear()
+            }
+    }
+}

@@ -1,0 +1,50 @@
+package scoop.examples.wordlite
+
+import scoop.document.editing.SaveHistory
+import scoop.office.OfficeFile
+import scoop.ui.View
+
+/** One pane keeps its document alive when another workspace owns the window. */
+internal interface OfficePane {
+    public val history: SaveHistory
+    public fun view(): View
+    public fun snapshot(): OfficeFile
+    public fun modeChanged()
+    public fun close()
+}
+
+internal class OfficeBridge(
+    val desktop: Desktop,
+    private val modified: () -> Unit,
+    private val redraw: () -> Unit,
+    private val message: (String) -> Unit,
+    private val choose: () -> Unit,
+    private val write: (Boolean) -> Unit,
+    private val start: () -> Unit,
+    private val image: ((Array<Byte>) -> Unit) -> Unit
+) {
+    val studio: Studio get() = desktop.studio
+    var reading = false
+    var commitDraft: () -> Unit = {}
+    fun changed() {
+        modified()
+    }
+    fun refresh() {
+        redraw()
+    }
+    fun notify(message: String) {
+        this.message(message)
+    }
+    fun open() {
+        choose()
+    }
+    fun save(asCopy: Boolean) {
+        write(asCopy)
+    }
+    fun home() {
+        start()
+    }
+    fun pickImage(done: (Array<Byte>) -> Unit) {
+        image(done)
+    }
+}

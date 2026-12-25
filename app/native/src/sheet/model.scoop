@@ -1,0 +1,371 @@
+package scoop.examples.wordlite
+
+import scoop.collections.*
+import scoop.document.editing.*
+import scoop.office.xlsx.*
+import scoop.text.*
+
+/** Preserve display-only leading zeroes and literal formulas prefixed by an
+ * apostrophe. An edit invalidates any legacy binary expression tokens. */
+internal fun sheetEntry(cell: XlsxCell, text: String): XlsxCell {
+    val item = cell.{kind: "text", value: text, formula: "", tokens: []}
+    if (text == "") return item.{kind: "blank"}
+    if (text.startsWith('=') && text.charLength > 1L)
+        return item.{kind: "number", formula: text.substring(1L), value: ""}
+    if (text.startsWith('\'')) return item.{value: text.substring(1L)}
+    val raw = if (text.startsWith('+') || text.startsWith('-')) text.substring(1L) else text
+    if (raw.startsWith('0') && raw.charLength > 1L) {
+        val next = raw.substring(1L, 2L)
+        if (next != "." && next != "e" && next != "E") return item
+    }
+    if (text.toDoubleOrNone()?.isFinite() == Some(true)) return item.{kind: "number"}
+    return item
+}
+
+internal fun sheetDisplay(c: XlsxCell, style: XlsxStyle): String {
+    if (c.kind == "boolean") return if (c.value == "1") "TRUE" else "FALSE"
+    if (c.value == "" && c.formula != "") return "=" + c.formula
+    if (c.kind != "number") return c.value
+    val pct = style.numberFormat.contains('%')
+    val grouped = style.numberFormat.contains("#,##0")
+    if (!pct && !grouped) return c.value
+    val n = c.value.toDoubleOrNone() ?: return c.value
+    val number = sheetDecimal(if (pct) n * 100.0 else n)
+    if (pct) return number + "%"
+    if (number.lowercaseAscii().contains('e')) return number
+    val parts = number.split('.')
+    val digits = parts[0L]
+    val first = if (digits.startsWith('-')) 1L else 0L
+    val out = StringBuilder()
+    for (i in 0L..<digits.charLength) {
+        if (i > first && (digits.charLength - i) % 3L == 0L) out.append(',')
+        out.append(digits.substring(i, i + 1L))
+    }
+    if (parts.size > 1L) {
+        out.append('.')
+        out.append(parts[1L])
+    }
+    return out.toString()
+}
+
+internal struct SheetPatch(val key: Long, val old: XlsxCell?, val next: XlsxCell?)
+
+/** Dirty tracking and undo share one immutable batch per user action. Scalar edits
+ * never retain an entire worksheet. Calculated caches are derived on replay. */
+internal struct SheetChange(
+    val index: Long,
+    val anchor: XlsxAddress,
+    val cursor: XlsxAddress,
+    val patch: Array<SheetPatch> = [],
+    val oldStyles: Array<XlsxStyle>? = None,
+    val newStyles: Array<XlsxStyle>? = None,
+    val before: XlsxSheet? = None,
+    val after: XlsxSheet? = None,
+    val add: String = "",
+    val geometry: Boolean = false
+)
+
+internal class SheetBook(initial: XlsxWorkbook) {
+    private val original = initial.{sheets: [], styles: []}
+    val pages = ArrayList<SheetPage>()
+    private var styles = initial.styles
+    var active = initial.active
+    var reading = false
+    val page: SheetPage get() = pages[active]
+    val history = EditHistory<SheetChange?>(None, 80L)
+
+    init {
+        validateXlsx(initial)
+        for (sheet in initial.sheets)
+            pages.add(SheetPage(sheet))
+        if (pages[active].info.hidden) {
+            for (i in 0L..<pages.size) {
+                if (!pages[i].info.hidden) {
+                    active = i
+                    break
+                }
+            }
+        }
+        recalculate()
+    }
+
+    private fun recalculate() {
+        SheetCalculation(pages).run()
+    }
+    fun snapshot(): XlsxWorkbook = original.{
+        sheets: Array<XlsxSheet>(pages.size) { i -> pages[i].snapshot() },
+        styles: styles,
+        active: active
+    }
+    fun style(id: Long): XlsxStyle = styles[id]
+
+    private fun change(): SheetChange = SheetChange(active, page.anchor, page.cursor)
+
+    private fun apply(step: SheetChange, forward: Boolean) {
+        active = step.index
+        if (step.add != "") {
+            if (forward) {
+                pages.add(SheetPage(XlsxSheet(step.add)))
+                active = pages.size - 1L
+            } else
+                pages.removeAt(pages.size - 1L)
+            recalculate()
+            return
+        }
+        val p = page
+        p.cursor = step.cursor
+        p.anchor = step.anchor
+        styles = (if (forward) step.newStyles else step.oldStyles) ?: styles
+        p.info = (if (forward) step.after else step.before) ?: p.info
+        if (step.geometry) p.dimensions()
+        if (step.after?.merges?.size != None && !step.geometry && forward) {
+            val span = p.selection
+            p.select(span.row, span.column)
+        }
+        for (item in step.patch)
+            p.put(item.key, if (forward) item.next else item.old)
+        if (step.patch.size > 0L && step.newStyles?.size == None) recalculate()
+    }
+
+    private fun commit(step: SheetChange, label: String) {
+        if (reading) return
+        history.commit(Some(step), label)
+        apply(step, true)
+    }
+    fun undo() {
+        if (reading || !history.canUndo) return
+        val step = history.current!!
+        if (history.undo()) apply(step, false)
+    }
+    fun redo() {
+        if (!reading && history.redo()) apply(history.current!!, true)
+    }
+
+    fun addSheet() {
+        if (reading) return
+        if (pages.size >= 1024L) throw IllegalArgumentException(Some("工作表数量已达上限"))
+        var n = pages.size + 1L
+        while (true) {
+            val name = "工作表 " + n.toString()
+            var duplicate = false
+            for (p in pages)
+                if (p.info.name == name) duplicate = true
+            if (!duplicate) {
+                commit(change().{add: name}, "添加工作表")
+                return
+            }
+            n += 1L
+        }
+    }
+
+    private fun checkSize(r: XlsxMerge) {
+        if (r.countCells > sheetBlockLimit)
+            throw IllegalArgumentException(Some("请将选区缩小到 50,000 个单元格内"))
+    }
+
+    private fun put(batch: ArrayList<SheetPatch>, r: Long, c: Long, text: String) {
+        val previous = page.cell(r, c)
+        if (previous?.value == None && text == "") return
+        val next = sheetEntry(previous ?: XlsxCell(r, c), text)
+        if (previous?.value ==
+            Some(next.value) &&
+            previous?.formula ==
+            Some(next.formula) &&
+            previous?.kind ==
+            Some(next.kind) &&
+            previous?.tokens?.size ==
+            Some(0L)
+        )
+            return
+        val remove = next.kind == "blank" && next.style == 0L && next.hyperlink == ""
+        batch.add(SheetPatch(sheetKey(r, c), previous, if (remove) None else Some(next)))
+    }
+
+    fun edit(text: String) {
+        if (reading || text == page.text()) return
+        val batch = ArrayList<SheetPatch>()
+        put(batch, page.cursor.row, page.cursor.column, text)
+        if (batch.size > 0L) commit(change().{patch: batch.toArray()}, "编辑单元格")
+    }
+
+    fun clear() {
+        if (reading) return
+        val r = page.selection
+        checkSize(r)
+        val batch = ArrayList<SheetPatch>()
+        for (i in r.row..r.lastRow)
+            for (j in r.column..r.lastColumn)
+                put(batch, i, j, "")
+        if (batch.size > 0L) commit(change().{patch: batch.toArray()}, "清除内容")
+    }
+
+    fun copyText(): String {
+        val r = page.selection
+        checkSize(r)
+        val text = StringBuilder()
+        for (i in r.row..r.lastRow) {
+            if (i > r.row) text.append('\n')
+            for (j in r.column..r.lastColumn) {
+                if (j > r.column) text.append('\t')
+                text.append(page.cell(i, j)?.value ?: "")
+            }
+        }
+        return text.toString()
+    }
+    fun paste(text: String) {
+        if (reading) return
+        val source = text.replace("\r\n", "\n").replace("\r", "\n")
+        val lines = source.split('\n')
+        val rows = if (lines.size > 1L && source.endsWith('\n')) lines.size - 1L else lines.size
+        val batch = ArrayList<SheetPatch>()
+        var count = 0L
+        for (i in 0L..<rows) {
+            val r = page.cursor.row + i
+            var c = page.cursor.column
+            for (s in lines[i].split('\t')) {
+                count += 1L
+                if (r >= sheetRows || c >= sheetCols || count > sheetBlockLimit)
+                    throw IllegalArgumentException(Some("粘贴区域超出工作表或超过 50,000 个单元格"))
+                val m = page.merge(r, c)
+                if (m != None && (m!!.row != r || m!!.column != c))
+                    throw IllegalArgumentException(Some("请先取消目标区域的合并单元格"))
+                put(batch, r, c, s)
+                c += 1L
+            }
+        }
+        if (batch.size > 0L) commit(change().{patch: batch.toArray()}, "粘贴")
+    }
+
+    fun format(property: String, value: String = "") {
+        if (reading) return
+        val r = page.selection
+        checkSize(r)
+        val current = style(page.selected?.style ?: 0L)
+        val remap = HashMap<Long, Long>()
+        val updated = ArrayList<XlsxStyle>()
+        for (s in styles)
+            updated.add(s)
+        val batch = ArrayList<SheetPatch>()
+        for (i in r.row..r.lastRow)
+            for (j in r.column..r.lastColumn) {
+                val previous = page.cell(i, j)
+                val old = previous ?: XlsxCell(i, j, kind = "blank")
+                if (!remap.containsKey(old.style)) {
+                    val s = style(old.style)
+                    val next = when (property) {
+                        case "bold" -> s.{bold: !current.bold}
+                        case "italic" -> s.{italic: !current.italic}
+                        case "underline" -> s.{underline: !current.underline}
+                        case "fill" -> s.{background: value}
+                        case "align" -> s.{alignment: value}
+                        case "percent" ->
+                            s.{numberFormat: if (current.numberFormat == "0%") "General" else "0%"}
+                        case "group" ->
+                            s.{
+                                numberFormat: if (current.numberFormat == "#,##0")
+                                    "General"
+                                else
+                                    "#,##0"
+                            }
+                        case _ -> s
+                    }
+                    var id = 0L
+                    while (id < updated.size && updated[id] != next)
+                        id += 1L
+                    if (id == updated.size) updated.add(next)
+                    remap[old.style] = id
+                }
+                val id = remap[old.style]!!
+                if (old.style != id)
+                    batch.add(SheetPatch(sheetKey(i, j), previous, Some(old.{style: id})))
+            }
+        if (batch.size > 0L)
+            commit(
+                change().{
+                    patch: batch.toArray(),
+                    oldStyles: Some(styles),
+                    newStyles: Some(updated.toArray())
+                },
+                "设置单元格格式"
+            )
+    }
+
+    fun toggleMerge() {
+        if (reading) return
+        val anchor = page.cursor
+        val region = page.merge(anchor.row, anchor.column)
+        val before = page.info
+        val merges = ArrayList<XlsxMerge>()
+        val r = page.selection
+        if (region == None && r.countCells == 1L) throw IllegalArgumentException(Some("请拖选多个单元格"))
+        for (m in before.merges) {
+            if (region == Some(m)) continue
+            if (region == None && m.overlaps(r)) throw IllegalArgumentException(Some("选区与已有合并区域重叠"))
+            merges.add(m)
+        }
+        if (region == None) {
+            for (key in page.keys()) {
+                val row = key / sheetCols
+                val column = key % sheetCols
+                if (!r.includes(row, column) || (row == r.row && column == r.column)) continue
+                val v = page.get(key)!!
+                if (v.value != "" || v.formula != "" || v.tokens.size > 0L)
+                    throw IllegalArgumentException(Some("请先移走左上角之外的数据"))
+            }
+            merges.add(r)
+        }
+        commit(
+            change().{before: Some(before), after: Some(before.{merges: merges.toArray()})},
+            if (region == None) "合并单元格" else "取消合并"
+        )
+    }
+
+    fun sumSuggestion(): String {
+        val r = page.selection
+        if (r.countCells == 1L) {
+            if (r.row == 0L) throw IllegalArgumentException(Some("请先选择数字区域"))
+            return "=SUM(" +
+                xlsxAddress(0L, r.column) +
+                ":" +
+                xlsxAddress(r.row - 1L, r.column) +
+                ")"
+        }
+        if (r.lastRow + 1L >= sheetRows) throw IllegalArgumentException(Some("选区下方没有可用单元格"))
+        page.select(r.lastRow + 1L, r.column)
+        return "=SUM(" + r.address() + ")"
+    }
+
+    fun resize(column: Boolean, index: Long, length: Double) {
+        if (reading) return
+        val before = page.info
+        val next = if (column) {
+            val width = sheetClamp(length, 24.0, 1024.0)
+            if (width == page.x.length(index)) return
+            val cols = ArrayList<XlsxColumn>()
+            for (c in before.columns) {
+                if (index < c.first || index > c.last) {
+                    cols.add(c)
+                    continue
+                }
+                if (index > c.first) cols.add(c.{last: index - 1L})
+                if (index < c.last) cols.add(c.{first: index + 1L})
+            }
+            cols.add(XlsxColumn(index, index, (width - 14.0) / 8.0))
+            val sorted = cols.toArray().sortedBy { item -> item.first }
+            before.{columns: Array<XlsxColumn>(sorted.size) { i -> sorted[i] }}
+        } else {
+            val height = sheetClamp(length, 15.0, 560.0)
+            if (height == page.y.length(index)) return
+            val rows = ArrayList<XlsxRow>()
+            for (r in before.rows)
+                if (r.index != index) rows.add(r)
+            rows.add(XlsxRow(index, height * 0.75))
+            val sorted = rows.toArray().sortedBy { item -> item.index }
+            before.{rows: Array<XlsxRow>(sorted.size) { i -> sorted[i] }}
+        }
+        commit(
+            change().{before: Some(before), after: Some(next), geometry: true},
+            if (column) "调整列宽" else "调整行高"
+        )
+    }
+}

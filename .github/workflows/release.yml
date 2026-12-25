@@ -39,7 +39,6 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: '26'
-      - run: npm ci --ignore-scripts
       - name: Sign, notarize, staple and verify
         env: *apple
         run: bash scripts/notarize.sh

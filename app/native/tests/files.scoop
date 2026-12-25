@@ -1,0 +1,60 @@
+package scoop.examples.wordlite
+
+import scoop.office.*
+import scoop.office.xlsx.*
+import scoop.platform.fs.*
+import scoop.test.*
+
+@Test
+private class NativeFiles {
+    @Test
+    fun nativeExtensionsAndLimits() {
+        assertEquals(0L, officeKind(officeSuffix(Path.fromString("a.b.DoCx"))))
+        assertEquals(1L, officeKind("et"))
+        assertEquals(2L, officeKind("odp"))
+        assertEquals(-1L, officeKind("exe"))
+        val p = createTempFile(prefix = "scoop-office-size-")
+        try {
+            p.writeText("abcd")
+            assertEquals(4L, officeRead(p, 4L).size)
+            assertFailsWith<IllegalArgumentException> { officeRead(p, 3L) }
+        } finally {
+            p.delete()
+        }
+    }
+
+    @Test
+    fun failedConversionPreservesOriginalFile() {
+        val dir = createTempDirectory(prefix = "scoop-office-roundtrip-")
+        val sheet = dir.resolve(Path.fromString("test.xlsx"))
+        val word = dir.resolve(Path.fromString("test.docx"))
+        try {
+            word.writeText("original")
+            val file = OfficeFile
+                .Workbook(XlsxWorkbook([XlsxSheet("Book", [XlsxCell(1L, 2L, "ready")])]))
+            assertFailsWith<IllegalArgumentException> { saveOfficeFile(file, word, true) }
+            assertEquals("original", word.readText())
+            saveOfficeFile(file, sheet, false)
+            val result = readOffice(officeRead(sheet, 67108864L), "xlsx")
+            when (result) {
+                case Workbook(val model) -> assertEquals("ready", model.sheets[0L].cells[0L].value)
+                case _ -> assertTrue(false)
+            }
+            sheet.writeText("keep")
+            var failed = false
+            try {
+                saveOfficeFile(file, sheet, false)
+            } catch (_: Throwable) {
+                failed = true
+            }
+            assertTrue(failed)
+            assertEquals("keep", sheet.readText())
+            saveOfficeFile(file, sheet, true)
+            assertTrue(sheet.metadata().size > 4L)
+        } finally {
+            if (sheet.exists()) sheet.delete()
+            if (word.exists()) word.delete()
+            dir.delete()
+        }
+    }
+}

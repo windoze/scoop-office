@@ -1,6 +1,6 @@
 # 发布 Scoop Office
 
-从 main 分支的 [Release](https://github.com/windoze/scoop-office/actions/workflows/release.yml) 手动运行。版本取自 package.json。首次构建会先执行完整 CI，macOS 发布任务读取已验证的双架构包。只有签名和公证均成功才会创建版本标签并发布五个文件和 SHA256SUMS。
+从 main 分支的 [Release](https://github.com/windoze/scoop-office/actions/workflows/release.yml) 手动运行。版本取自 package.json，必须与 app/native/Cone.toml 和 packaging/Bundle.toml 一致。首次构建会先执行完整 CI，macOS 发布任务读取已验证的 Apple Silicon 原生包。只有签名和公证均成功才会创建版本标签并发布五个文件和 SHA256SUMS。
 
 ## 一次性配置
 

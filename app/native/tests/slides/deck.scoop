@@ -1,0 +1,298 @@
+package scoop.examples.wordlite
+
+import scoop.test.*
+import scoop.office.pptx.*
+import scoop.office.objects.*
+import scoop.graphics.*
+import scoop.graphics.text.FontCollection
+
+@Test
+private class NativePresentation {
+    @Test fun undoRestoresSavedDocumentAndSelection() {
+        val state = DeckSession(slidesExample(false))
+        state.go(1L)
+        state.select(0L)
+        assertFalse(state.history.isDirty)
+        val place = state.shape!!.x
+        val preview = state.offset(17.0, 18.0)!!
+        assertEquals(place, state.shape!!.x)
+        state.updateShape(preview)
+        assertEquals(1L, state.history.undoCount)
+        assertTrue(state.history.isDirty)
+        state.undo()
+        assertEquals(1L, state.page)
+        assertEquals(0L, state.selected)
+        assertEquals(place, state.shape!!.x)
+        assertFalse(state.history.isDirty)
+        state.redo()
+        assertEquals(place + 17.0, state.shape!!.x)
+        state.history.markSaved()
+        state.notes("保存后编辑")
+        state.undo()
+        assertFalse(state.history.isDirty)
+        state.move(10.0, 0.0)
+        assertFalse(state.history.canRedo)
+        assertTrue(state.history.isDirty)
+    }
+    @Test fun nativeSlideEditsSurviveRoundtrip() {
+        val state = DeckSession(slidesExample(true))
+        state.insert("text")
+        state.updateShape(editedLabel(state.shape!!, "一段文字\n开场"))
+        state.font { f -> f.{size: 33.0, bold: true, color: "178361"} }
+        state.align("center")
+        state.notes("发言提纲")
+        state.background("F9F9F9")
+        state.insert("table")
+        state.insertPage(true)
+        state.select(0L)
+        state.fill("ABCDEF")
+        state.copy()
+        state.paste()
+        state.move(1.0, 2.0)
+        val restored = readPptx(writePptx(state.deck))
+        assertEquals(2L, restored.slides.size)
+        val previous = restored.slides[0L]
+        val page = restored.slides[1L]
+        assertEquals("F9F9F9", previous.background)
+        assertEquals("发言提纲", page.notes)
+        assertEquals(2L, previous.shapes.size)
+        assertEquals(3L, page.shapes.size)
+        assertEquals("table", page.shapes[1L].kind)
+        assertEquals("", previous.shapes[0L].fill)
+        val item = page.shapes[2L]
+        assertEquals("ABCDEF", item.fill)
+        assertEquals("一段文字\n开场", item.text)
+        assertEquals("center", item.align)
+        assertEquals(33.0, item.font.size)
+        assertEquals("178361", item.font.color)
+        assertTrue(item.font.bold)
+        assertEquals(previous.shapes[0L].x + 13.0, item.x)
+        assertEquals(previous.shapes[0L].y + 14.0, item.y)
+    }
+    @Test fun preservesRunDataAndPassiveObjects() {
+        val src = PptxShape(
+            "开场和链接",
+            paragraphs = [
+                PptxParagraph(
+                    [
+                        PptxRun("开场", PptxFont(bold = true)),
+                        PptxRun("和"),
+                        PptxRun("链接", hyperlink = "https://example.org")
+                    ]
+                )
+            ]
+        )
+        val next = editedLabel(src, "开场😀链接")
+        assertEquals(next.text, pptxText(next.paragraphs))
+        assertTrue(next.paragraphs[0L].runs[0L].font.bold)
+        assertEquals("https://example.org", next.paragraphs[0L].runs[2L].hyperlink)
+        val item = PptxShape(
+            "组件",
+            kind = "object",
+            embedded = Some(OfficeObject("passive", data = "raw".toByteArray()))
+        )
+        val doc = DeckSession(PptxPresentation([PptxSlide([item])]))
+        doc.select(0L)
+        doc.duplicate()
+        doc.font { f -> f.{bold: true} }
+        assertEquals(1L, doc.history.undoCount)
+        assertEquals("raw", String.fromUtf8(doc.shape!!.embedded!!.data))
+        doc.remove()
+        assertEquals(1L, doc.current.shapes.size)
+        doc.undo()
+        assertEquals(2L, doc.current.shapes.size)
+    }
+    @Test fun readOnlyAndPlaybackRejectAllWrites() {
+        val state = DeckSession(slidesExample(false))
+        state.go(1L)
+        state.hidePage()
+        state.history.markSaved()
+        state.go(0L)
+        state.select(0L)
+        state.copy()
+        state.present(true)
+        state.step(true)
+        assertEquals(2L, state.page)
+        state.insertPage()
+        state.removePage()
+        state.paste()
+        state.undo()
+        assertFalse(state.history.isDirty)
+        state.step(true)
+        assertFalse(state.playing)
+        state.reading = true
+        state.go(0L)
+        state.notes("不可变")
+        state.select(1L)
+        state.move(10.0, 5.0)
+        state.background("232334")
+        state.insert("ellipse")
+        state.removePage()
+        state.duplicate()
+        assertEquals(-1L, state.selected)
+        assertEquals(3L, state.count)
+        assertFalse(state.history.isDirty)
+    }
+    @Test fun hitTestingUsesTheSlideTransform() {
+        val shape = PptxShape(x = 180.0, y = 130.0, width = 240.0, height = 68.0, rotation = 90.0)
+        val state = DeckSession(PptxPresentation([PptxSlide([shape])]))
+        val view = DeckViewport(Size(1100.0, 780.0), state, true, 0.0, false, "", "")
+        val visiblePoint = view.matrix(shape).map(Point(8.0, 20.0))
+        assertEquals(0L, view.shapeAt(visiblePoint))
+        val outside = view.matrix(shape).map(Point(0.0, -10.0))
+        assertEquals(-1L, view.shapeAt(outside))
+    }
+
+    @Test fun canvasAndThumbnailsReflectEditUndoAndPresentation() {
+        val doc = DeckSession(slidesExample(false))
+        val size = Size(1320.0, 782.0)
+        val view = DeckViewport(size, doc, true, 0.0, true, "", "")
+        assertEquals(29.0, view.control("next").height)
+        assertTrue(view.buttons.size >= 23L)
+        assertTrue(view.page.width > 800.0)
+        Studio()
+            .use { studio ->
+                FontCollection()
+                    .use { fonts ->
+                        SlideArtwork(fonts)
+                            .use { art ->
+                                RasterSurface(1320, 782)
+                                    .use { surface ->
+                                        val render: (DeckViewport) -> Unit = { v ->
+                                            surface
+                                                .draw { canvas ->
+                                                    drawSlides(
+                                                        canvas,
+                                                        studio,
+                                                        art,
+                                                        v,
+                                                        doc,
+                                                        "",
+                                                        None,
+                                                        "",
+                                                        ""
+                                                    )
+                                                }
+                                        }
+                                        val sample: (Rect) -> Int = { box ->
+                                            val x = (box.x + box.width * 0.47).toLong()
+                                            val y = (box.y + box.height * 0.64).toLong()
+                                            val data = surface.readPixels()
+                                            data[4L * (1320L * y + x) + 1L].toInt()
+                                        }
+                                        render(view)
+                                        val initial = sample(view.page)
+                                        assertEquals(initial, sample(view.thumb(0L)))
+                                        doc.background("FF0000")
+                                        render(view)
+                                        assertEquals(0, sample(view.page))
+                                        assertEquals(0, sample(view.thumb(0L)))
+                                        doc.undo()
+                                        doc.reading = true
+                                        val review = DeckViewport(
+                                            size,
+                                            doc,
+                                            false,
+                                            0.0,
+                                            true,
+                                            "",
+                                            ""
+                                        )
+                                        render(review)
+                                        assertEquals(initial, sample(review.page))
+                                        assertEquals(4L, review.buttons.size)
+                                        assertEquals(0.0, review.notes.height)
+                                        doc.present(true)
+                                        val show = DeckViewport(size, doc, false, 0.0, true, "", "")
+                                        render(show)
+                                        assertEquals(0L, show.buttons.size)
+                                        assertEquals(0.0, show.rail)
+                                        assertEquals(size.width, show.page.width)
+                                        assertEquals(initial, sample(show.page))
+                                    }
+                            }
+                    }
+            }
+    }
+    @Test fun slideEditingHandlesLateSaveAndNoOpChanges() {
+        val changes = ArrayList<Long>()
+        val state = DeckSession(slidesExample(true)) { changes.add(1L) }
+        state.insert("text")
+        val first = state.history.beginSave()
+        state.font { f -> f }
+        state.background(state.current.background)
+        state.move(0.0, 0.0)
+        state.notes("写入新备注")
+        assertEquals(2L, changes.size)
+        assertTrue(state.history.finishSave(first, true))
+        assertTrue(state.history.isDirty)
+        state.undo()
+        assertEquals(3L, changes.size)
+        assertFalse(state.history.isDirty)
+        state.redo()
+        assertTrue(state.history.isDirty)
+        assertEquals(4L, changes.size)
+    }
+
+    @Test fun colorEntryAndGroupsAdaptToNarrowWindows() {
+        assertEquals("CC532F", slideHex("  #cC532f ")!!)
+        assertTrue(slideHex("+00123") == None)
+        assertTrue(slideHex("AABBCC00") == None)
+        val doc = DeckSession(slidesExample(false))
+        doc.select(1L)
+        doc.color("color", "9E5E8B")
+        doc.color("fill", "DDAAC1")
+        assertEquals("9E5E8B", doc.color("color"))
+        doc.undo()
+        assertEquals("", doc.color("fill"))
+        for (width in [490.0, 720.0, 920.0, 1200.0, 1440.0]) {
+            val v = DeckViewport(Size(width, 700.0), doc, true, 0.0, true, "color", "hex")
+            val box = v.paletteBox!!
+            assertTrue(box.contains(Point(v.inputBox.x, v.inputBox.y)))
+            assertTrue(box.x + box.width <= width)
+            assertTrue(box.y + box.height < v.footer)
+            assertEquals(v.control("smaller").y, v.control("larger").y)
+            assertTrue(v.stage.height > 250.0)
+        }
+    }
+
+    @Test fun nativePictureCodecAndFontFitting() {
+        val doc = DeckSession(slidesExample(true))
+        RasterSurface(32, 16)
+            .use { surface ->
+                surface.draw { canvas -> canvas.clear(deckAccent) }
+                surface
+                    .snapshot()
+                    .use { image ->
+                        doc.add(slidePicture(doc.deck, image.encodePng()))
+                        doc.add(slidePicture(doc.deck, image.encodeJpeg()))
+                    }
+            }
+        val restored = readPptx(writePptx(doc.deck)).slides[0L].shapes
+        assertEquals("image/png", restored[0L].mime)
+        assertEquals("image/jpeg", restored[1L].mime)
+        for (item in restored) {
+            assertEquals("picture", item.kind)
+            assertEquals(32.0, item.width)
+            assertEquals((doc.deck.width - 32.0) / 2.0, item.x)
+            assertEquals((doc.deck.height - 16.0) / 2.0, item.y)
+            Image.decode(item.image).use { image -> assertEquals(32, image.width) }
+        }
+        assertFailsWith<IllegalArgumentException> {
+            slidePicture(doc.deck, "invalid".toByteArray())
+        }
+        FontCollection()
+            .use { fonts ->
+                val item = PptxShape(
+                    "An overflowing label with several words",
+                    width = 130.0,
+                    height = 35.0,
+                    font = PptxFont(50.0)
+                )
+                val fitted = fitLabel(fonts, item, item.font.size)
+                assertTrue(fitted.font.size < item.font.size)
+                val shorter = fitLabel(fonts, editedLabel(fitted, ""), item.font.size)
+                assertEquals(item.font.size, shorter.font.size)
+            }
+    }
+}

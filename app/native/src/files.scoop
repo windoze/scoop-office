@@ -1,0 +1,85 @@
+package scoop.examples.wordlite
+
+import scoop.office.*
+import scoop.platform.concurrent.Thread
+import scoop.platform.fs.*
+import scoop.text.*
+
+internal val officeExtensions = [
+    "docx",
+    "doc",
+    "odt",
+    "wps",
+    "xlsx",
+    "xls",
+    "ods",
+    "et",
+    "pptx",
+    "ppt",
+    "odp",
+    "dps"
+]
+
+internal val officeNames = ["文档", "工作簿", "演示文稿"]
+
+internal fun officeSuffix(path: Path): String {
+    val name = path.fileName?.decodeUtf8Lossy() ?: ""
+    val dot = name.lastIndexOf('.')
+    return if (dot < 0L) "" else name.substring(dot + 1L).lowercaseAscii()
+}
+
+internal fun officeKind(ext: String): Long {
+    for (i in 0L..<officeExtensions.size)
+        if (officeExtensions[i] == ext) return i / 4L
+    return -1L
+}
+
+internal fun officeRead(path: Path, limit: Long): Array<Byte> {
+    if (path.metadata().size > limit) throw IllegalArgumentException(Some("file too large"))
+    val data = path.readAllBytes()
+    if (data.size > limit) throw IllegalArgumentException(Some("file too large"))
+    return data
+}
+
+/** Serialization and the write must both succeed before the user's file changes. */
+internal fun saveOfficeFile(file: OfficeFile, path: Path, replace: Boolean) {
+    val bytes = writeOffice(file, officeSuffix(path))
+    if (bytes.size == 0L) throw IllegalStateException(Some("empty output"))
+    val temporary = createTempFile(Some(path.parent ?: Path.fromString(".")), ".scoop-office-")
+    try {
+        temporary.writeAllBytes(bytes)
+        temporary.moveTo(path, replace)
+    } finally {
+        if (temporary.exists()) temporary.delete()
+    }
+}
+
+internal enum OfficeResult {
+    Opened(OfficeFile), Written, Picture(Array<Byte>), Failed
+}
+
+/** Only immutable file data crosses the worker boundary. Apply results on the UI owner. */
+internal class OfficeIO(
+    val finish: (OfficeResult) -> Unit,
+    run: () -> OfficeResult,
+    wake: () -> Unit
+) {
+    private var value: OfficeResult = OfficeResult.Failed
+    private val finished = AtomicBoolean(false)
+    val ready: Boolean get() = finished.load()
+    private val worker = Thread
+        .start {
+            try {
+                value = run()
+            } catch (_: Throwable) {
+                value = OfficeResult.Failed
+            } finally {
+                finished.store(true)
+                wake()
+            }
+        }
+    fun join(): OfficeResult {
+        worker.join()
+        return value
+    }
+}

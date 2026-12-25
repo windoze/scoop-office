@@ -1,0 +1,24 @@
+package scoop.examples.wordlite
+
+import scoop.test.*
+import scoop.office.xlsx.*
+
+@Test
+private class SheetRoundTrip {
+    @Test
+    fun verifySavedValuesStylesAndGeometry() {
+        val book = SheetBook(sheetExample())
+        val p = book.page
+        assertTrue(p.go("C3"))
+        book.edit("20")
+        book.format("fill", "B2E7D8")
+        book.resize(false, 2L, 60.0)
+        val restored = SheetBook(readXlsx(writeXlsx(book.snapshot())))
+        assertEquals(2L, restored.pages.size)
+        assertEquals("33600", restored.page.cell(2L, 4L)!!.value)
+        assertEquals("C3*D3", restored.page.cell(2L, 4L)!!.formula)
+        assertEquals("B2E7D8", restored.style(restored.page.cell(2L, 2L)!!.style).background)
+        assertEquals(60.0, restored.page.y.length(2L))
+        assertEquals(1L, restored.page.info.merges.size)
+    }
+}

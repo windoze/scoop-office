@@ -13,7 +13,7 @@ supported-targets = ["wasm32-unknown-wasmgc"]
 "scoop:scoop.office.objects" = { path = "../../vendor/scoop-text/src/scoop.office.objects", version = "0.1.0" }
 "scoop:scoop.office.xlsx" = { path = "../../vendor/scoop-text/src/scoop.office.xlsx", version = "0.1.0" }
 "scoop:scoop.office.pptx" = { path = "../../vendor/scoop-text/src/scoop.office.pptx", version = "0.1.0" }
-"scoop:scoop.document.editing" = "0.1.0"
+"scoop:scoop.document.editing" = { path = "../../vendor/scoop-text/src/scoop.document.editing", version = "0.1.1" }
 "scoop:scoop.document.layout" = "0.1.0"
 "scoop:scoop.json" = "0.1.4"
 "scoop:scoop.core" = "0.1.0"

@@ -6,7 +6,7 @@ const types = [
   ["slide", "演示文稿", "PPTX", "slide"]
 ];
 
-export function createHome({ workspace, focus, reset, status, onOpen, notify, history }) {
+export function createHome({ workspace, focus, reset, status, onOpen, notify }) {
   const home = $("home");
   const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl";
   const params = new URLSearchParams(location.search);
@@ -131,32 +131,16 @@ export function createHome({ workspace, focus, reset, status, onOpen, notify, hi
       ready = true;
       show(!home.hidden);
       if (pending) perform(pending);
-      window.officeHost?.ready((action, file) => {
-        if (action === "file") open(new File([file.bytes], file.name));
-        if (action === "home") show(true);
-        if ((action === "undo" || action === "redo") && home.hidden) history(action === "redo");
-        if (action === "open") $("source").click();
-        if (action === "save" && home.hidden) {
-          document.activeElement.blur();
-          $("download").click();
-        }
-      });
     }
   };
 }
 
 export async function exportFile(name, blob, notify) {
-  if (window.officeHost) {
-    const saved = await window.officeHost.save(name, new Uint8Array(await blob.arrayBuffer()));
-    if (!saved) return false;
-    notify("已保存 " + saved);
-  } else {
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = name;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-    notify("已请求下载 " + name);
-  }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  notify("已请求下载 " + name);
   return true;
 }

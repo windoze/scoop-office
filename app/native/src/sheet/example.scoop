@@ -1,0 +1,64 @@
+package scoop.examples.wordlite
+
+import scoop.office.xlsx.*
+
+internal fun sheetExample(blank: Boolean = false): XlsxWorkbook {
+    val base = XlsxStyle(color = "243F49")
+    if (blank) return XlsxWorkbook([XlsxSheet("工作表 1")], [base])
+    val styles = [
+        base,
+        base.{size: 13.0, bold: true, background: "115C51", color: "FFFFFF"},
+        base.{bold: true, background: "DCF0E9", color: "165747"},
+        base.{numberFormat: "#,##0", color: "126A5A"},
+        base.{bold: true, background: "EFF6F4", numberFormat: "#,##0"},
+        base.{color: "A14E16", background: "FFF2DD", alignment: "center"},
+        base.{color: "237257", background: "E4F5EB", alignment: "center"}
+    ]
+    val data = [
+        ["河岸街区   /   首期公共空间改造预算"],
+        ["项目", "区域", "数量", "单价（元）", "预算（元）", "状态"],
+        ["树池座椅", "北岸步道", "12", "1680", "=C3*D3", "已确认"],
+        ["信息标牌", "滨河广场", "6", "950", "=C4*D4", "待复核"],
+        ["无障碍坡道", "长桥入口", "3", "5200", "=C5*D5", "已确认"],
+        ["低位照明", "旧码头", "24", "690", "=C6*D6", "已确认"],
+        ["雨水花园", "西岸林地", "2", "9500", "=C7*D7", "待复核"],
+        ["自行车架", "地铁出口", "16", "420", "=C8*D8", "已确认"],
+        ["合计", "", "", "", "=SUM(E3:E8)", ""]
+    ]
+    val cells = ArrayList<XlsxCell>()
+    for (r in 0L..<data.size) {
+        for (c in 0L..<data[r].size) {
+            val raw = data[r][c]
+            val id = if (r == 0L)
+                1L
+            else if (r == 1L)
+                2L
+            else if (r == data.size - 1L)
+                4L
+            else if (c == 5L) (if (raw == "已确认") 6L else 5L) else if (c >= 3L) 3L else 0L
+            cells.add(sheetEntry(XlsxCell(r, c, style = id), raw))
+        }
+    }
+    val budget = XlsxSheet(
+        "建设预算", cells.toArray(), merges = [XlsxMerge(0L, 0L, 0L, 5L)],
+        rows = [XlsxRow(0L, 34.0), XlsxRow(1L, 26.0)],
+        columns = [
+            XlsxColumn(0L, 0L, 24.0),
+            XlsxColumn(1L, 1L, 22.0),
+            XlsxColumn(2L, 3L, 14.0),
+            XlsxColumn(4L, 4L, 19.0),
+            XlsxColumn(5L, 5L, 16.0)
+        ]
+    )
+    val entries = XlsxSheet(
+        "工作记录",
+        [
+            XlsxCell(0L, 0L, "日期", style = 2L),
+            XlsxCell(0L, 1L, "工作记录", style = 2L),
+            XlsxCell(1L, 0L, "06 / 12"),
+            XlsxCell(1L, 1L, "完成现场调研，初步确认安装位置。")
+        ],
+        columns = [XlsxColumn(1L, 1L, 45.0)]
+    )
+    return SheetBook(XlsxWorkbook([budget, entries], styles)).snapshot()
+}

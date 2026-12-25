@@ -1,0 +1,376 @@
+package scoop.examples.wordlite
+
+import scoop.collections.LinkedHashMap
+import scoop.graphics.*
+import scoop.graphics.text.*
+import scoop.office.pptx.*
+import scoop.text.*
+
+internal val deckAccent = Color(0.773, 0.322, 0.204)
+
+internal val deckSoft = Color(0.992, 0.932, 0.909)
+
+internal val deckInk = Color(0.117, 0.182, 0.239)
+
+internal val deckMuted = Color(0.39, 0.45, 0.51)
+
+internal val deckEdge = Color(0.858, 0.877, 0.894)
+
+internal fun deckColor(hex: String, otherwise: Color = deckInk): Color {
+    if (hex.byteLength != 6L) return otherwise
+    val number = hex.toIntOrNone(16) ?: return otherwise
+    if (number < 0) return otherwise
+    return Color(
+        ((number / 65536) and 255).toDouble() / 255.0,
+        ((number / 256) and 255).toDouble() / 255.0,
+        (number and 255).toDouble() / 255.0
+    )
+}
+
+internal fun shapeMatrix(shape: PptxShape): Transform {
+    val x = shape.width * 0.5
+    val y = shape.height * 0.5
+    return Transform
+        .translation(-x, -y)
+        .then(Transform.rotation(shape.rotation * 0.017453292519943295))
+        .then(Transform.translation(shape.x + x, shape.y + y))
+}
+
+internal fun deckAlign(name: String): TextAlignment = when (name) {
+    case "center" -> TextAlignment.Center
+    case "right" -> TextAlignment.Right
+    case "justify" -> TextAlignment.Justify
+    else -> TextAlignment.Left
+}
+
+internal fun deckTextStyle(f: PptxFont, scale: Double = 1.0): TextStyle = textStyle {
+    fontSize = deckClamp(f.size * scale, 1.0, 1000.0)
+    color = deckColor(f.color)
+    weight = if (f.bold) 700 else 400
+    slant = if (f.italic) FontSlant.Italic else FontSlant.Upright
+    if (f.family != "") families = [f.family, "sans-serif"]
+}
+
+/** Measure the new text in document coordinates. Preserve the original font
+ * when shortening again within the same editing session. */
+internal fun fitLabel(fonts: FontCollection, shape: PptxShape, original: Double): PptxShape {
+    if (shape.kind == "table" || shape.width < 12.0 || shape.height < 8.0) return shape
+    val w = shape.width - 10.0
+    val h = shape.height - 6.0
+    val start = deckClamp(original, 1.0, 1000.0)
+    val fits: (Double) -> Boolean = { size ->
+        Paragraph(fonts, shape.text, deckTextStyle(shape.font.{size: size}))
+            .use { paragraph ->
+                paragraph
+                    .layout(w)
+                    .use { layout ->
+                        layout.size.height <= h && layout.paintBounds.width <= w + 0.5
+                    }
+            }
+    }
+    var target = start
+    if (shape.text != "" && !fits(start)) {
+        var lo = 1.0
+        var hi = start
+        for (_ in 0L..<10L) {
+            if (hi - lo < 0.1) break
+            val mid = (hi + lo) / 2.0
+            if (fits(mid)) lo = mid else hi = mid
+        }
+        target = deckClamp((lo * 9.7).toLong().toDouble() / 10.0, 1.0, start)
+    }
+    if (shape.font.size == target) return shape
+    val ratio = target / deckClamp(shape.font.size, 1.0, 1000.0)
+    return restyledLabel(shape) { f -> f.{size: deckClamp(f.size * ratio, 1.0, 1000.0)} }
+}
+
+private fun artBox(c: Canvas, kind: String, r: Rect, p: Paint) {
+    when (kind) {
+        case "ellipse" -> c.drawOval(r, p)
+        case "roundRect" -> c.drawRoundRect(r, 12.0, 12.0, p)
+        else -> c.drawRect(r, p)
+    }
+}
+
+private fun artText(c: Canvas, fonts: FontCollection, item: PptxShape, w: Double, h: Double) {
+    if (w <= 0.0 || h <= 0.0 || item.text == "") return
+    var y = 0.0
+    for (p in pptxParagraphs(item)) {
+        if (y >= h) break
+        val value = styledText {
+            style = deckTextStyle(item.font)
+            if (p.bullet != "") text(p.bullet + " ")
+            for (run in p.runs) {
+                val f = run.font
+                span {
+                    style {
+                        if (f.family != "") families = Some([f.family, "sans-serif"])
+                        fontSize = Some(deckClamp(f.size, 1.0, 1000.0))
+                        color = Some(deckColor(f.color))
+                        weight = Some(if (f.bold) 700 else 400)
+                        slant = Some(if (f.italic) FontSlant.Italic else FontSlant.Upright)
+                    }
+                    text(run.text)
+                }
+            }
+        }
+        val settings = paragraphStyle { alignment = deckAlign(p.align) }
+        val originY = y
+        y += Paragraph(fonts, value, settings)
+            .use { paragraph ->
+                val offset = deckClamp(p.level.toDouble() * item.font.size, 0.0, w * 0.5)
+                paragraph
+                    .layout(w - offset)
+                    .use { layout ->
+                        c.drawText(layout, Point(offset, originY))
+                        layout.size.height
+                    }
+            }
+    }
+}
+
+private fun artGrid(c: Canvas, fonts: FontCollection, shape: PptxShape, w: Double, h: Double) {
+    val rows = shape.text.split('\n')
+    if (rows.size == 0L) return
+    var count = 1L
+    for (value in rows)
+        count = maxSize(count, value.split('\t').size)
+    val cw = w / count.toDouble()
+    val ch = h / rows.size.toDouble()
+    if (cw < 0.25 || ch < 0.25) {
+        c.drawRect(Rect(0.0, 0.0, w, h), Paint(deckEdge))
+        return
+    }
+    for (i in 0L..<rows.size) {
+        val values = rows[i].split('\t')
+        val top = i.toDouble() * ch
+        val fill = if (i == 0L) deckSoft else Color.White
+        c.drawRect(Rect(0.0, top, w, ch), Paint(fill))
+        c.drawLine(Point(0.0, top), Point(w, top), Paint(deckEdge))
+        for (j in 0L..<values.size) {
+            if (values[j] == "" || cw < 5.0 || ch < 4.0) continue
+            c
+                .withState { cell ->
+                    cell.translate(j.toDouble() * cw + 2.0, top + 1.0)
+                    cell.clipRect(Rect(0.0, 0.0, cw - 4.0, ch - 2.0))
+                    artText(
+                        cell,
+                        fonts,
+                        PptxShape(text = values[j], font = shape.font, align = shape.align),
+                        cw - 4.0,
+                        ch - 2.0
+                    )
+                }
+        }
+    }
+    for (n in 0L..<count) {
+        val left = n.toDouble() * cw
+        c.drawLine(Point(left, 0.0), Point(left, h), Paint(deckEdge))
+    }
+    c.drawRect(Rect(0.0, 0.0, w, h), Paint(deckEdge, PaintingStyle.Stroke))
+}
+
+internal fun slidePicture(deck: PptxPresentation, bytes: Array<Byte>): PptxShape {
+    val type = if (bytes.size >=
+        4L &&
+        (bytes[0L].toInt() and 255) ==
+        0x89 &&
+        bytes[1L].toInt() ==
+        80 &&
+        bytes[2L].toInt() ==
+        78 &&
+        bytes[3L].toInt() ==
+        71
+    )
+        "image/png"
+    else if (bytes.size >=
+        3L &&
+        (bytes[0L].toInt() and 255) ==
+        255 &&
+        (bytes[1L].toInt() and 255) ==
+        216 &&
+        (bytes[2L].toInt() and 255) ==
+        255
+    )
+        "image/jpeg"
+    else
+        throw IllegalArgumentException(Some("请选择 PNG 或 JPEG 图片"))
+    return Image
+        .decode(bytes)
+        .use { bitmap ->
+            val sx = deck.width * 0.7 / bitmap.width.toDouble()
+            val sy = deck.height * 0.7 / bitmap.height.toDouble()
+            val factor = deckClamp(if (sx < sy) sx else sy, 0.0, 1.0)
+            val w = bitmap.width.toDouble() * factor
+            val h = bitmap.height.toDouble() * factor
+            PptxShape(
+                x = (deck.width - w) / 2.0,
+                y = (deck.height - h) / 2.0,
+                width = w,
+                height = h,
+                kind = "picture",
+                image = bytes,
+                mime = type
+            )
+        }
+}
+
+private fun artImage(c: Canvas, shape: PptxShape, rect: Rect): Boolean {
+    val source = if (shape.image.size > 0L) shape.image else shape.embedded?.preview ?: return false
+    if (source.size == 0L) return false
+    val pixels = try {
+        if (source.size >
+            6L &&
+            source[0L].toInt() ==
+            71 &&
+            source[1L].toInt() ==
+            73 &&
+            source[2L].toInt() ==
+            70
+        )
+            GifDecoder.open(source).use { decoder -> decoder.decodeFrame(0L) }
+        else
+            Image.decode(source)
+    } catch (_: Exception) {
+        return false
+    }
+    pixels
+        .use { bitmap ->
+            c
+                .withState { image ->
+                    image
+                        .translate(
+                            if (shape.flipX) rect.width else 0.0,
+                            if (shape.flipY) rect.height else 0.0
+                        )
+                    image.scale(if (shape.flipX) -1.0 else 1.0, if (shape.flipY) -1.0 else 1.0)
+                    image.drawImage(bitmap, rect)
+                }
+        }
+    return true
+}
+
+private fun artShape(c: Canvas, fonts: FontCollection, shape: PptxShape) {
+    val w = deckClamp(shape.width, 1.0, 1000000.0)
+    val h = deckClamp(shape.height, 1.0, 1000000.0)
+    val bounds = Rect(0.0, 0.0, w, h)
+    c.concat(shapeMatrix(shape))
+    if (shape.kind == "line") {
+        c
+            .drawLine(
+                Point(if (shape.flipX) w else 0.0, if (shape.flipY) h else 0.0),
+                Point(if (shape.flipX) 0.0 else w, if (shape.flipY) 0.0 else h), Paint(
+                    deckColor(shape.stroke),
+                    strokeWidth = 1.5
+                )
+            )
+        return
+    }
+    if (shape.fill != "") artBox(c, shape.kind, bounds, Paint(deckColor(shape.fill, Color.White)))
+    if (shape.stroke != "")
+        artBox(c, shape.kind, bounds, Paint(deckColor(shape.stroke), PaintingStyle.Stroke))
+    c.clipRect(bounds)
+    if (shape.kind == "table") {
+        artGrid(c, fonts, shape, w, h)
+        return
+    }
+    if (shape.kind == "picture" || shape.kind == "object" || shape.embedded?.kind != None) {
+        if (artImage(c, shape, bounds)) return
+        c.drawRect(bounds, Paint(deckSoft))
+        val label = if (shape.description != "")
+            shape.description
+        else if (shape.text != "") shape.text else if (shape.kind == "picture") "图片" else "嵌入对象"
+        c.translate(5.0, 3.0)
+        artText(
+            c,
+            fonts,
+            PptxShape(text = label, font = PptxFont(14.0, color = "9C4327")),
+            w - 10.0,
+            h - 6.0
+        )
+        return
+    }
+    c.translate(5.0, 3.0)
+    artText(c, fonts, shape, w - 10.0, h - 6.0)
+}
+
+private struct SlideRecording(val slide: PptxSlide, val bounds: Rect, val drawing: Drawing)
+
+/** Reuse one recording for the large page and its visible thumbnail. Cache only
+ * visited pages. Gesture previews never mutate a retained page or the model. */
+internal class SlideArtwork(private val fonts: FontCollection) : Closeable {
+    private val drawings = LinkedHashMap<Long, SlideRecording>()
+    fun clear() {
+        while (drawings.size > 0L)
+            drawings.remove(drawings.keys.iterator().next()!!)?.drawing?.close()
+    }
+    public override fun close() {
+        clear()
+    }
+    private fun render(
+        c: Canvas,
+        page: PptxSlide,
+        bounds: Rect,
+        active: Long,
+        preview: PptxShape?
+    ) {
+        c.clipRect(bounds)
+        c.drawRect(bounds, Paint(deckColor(page.background, Color.White)))
+        for (i in 0L..<page.shapes.size) {
+            val item = if (i == active) preview ?: page.shapes[i] else page.shapes[i]
+            c.withState { child -> artShape(child, fonts, item) }
+        }
+    }
+    fun paint(
+        c: Canvas,
+        deck: PptxPresentation,
+        page: Long,
+        rect: Rect,
+        active: Long = -1L,
+        preview: PptxShape? = None
+    ) {
+        if (page < 0L || page >= deck.slides.size || rect.width <= 0.0 || rect.height <= 0.0) return
+        if (deck.width <= 0.0 || deck.height <= 0.0) return
+        val bounds = Rect(0.0, 0.0, deck.width, deck.height)
+        val slide = deck.slides[page]
+        c
+            .withState { canvas ->
+                canvas.translate(rect.x, rect.y)
+                canvas.scale(rect.width / deck.width, rect.height / deck.height)
+                when (preview) {
+                    case Some(_) -> render(canvas, slide, bounds, active, preview)
+
+                    case None -> {
+                        val old = drawings.remove(page)
+                        val drawing = when (old) {
+                            case Some(val item) -> {
+                                if (item.bounds ==
+                                    bounds &&
+                                    item.slide.shapes ===
+                                    slide.shapes &&
+                                    item.slide.background ==
+                                    slide.background
+                                )
+                                    item.drawing
+                                else {
+                                    item.drawing.close()
+                                    recordDrawing(bounds) { recorder ->
+                                        render(recorder, slide, bounds, -1L, None)
+                                    }
+                                }
+                            }
+
+                            case None ->
+                                recordDrawing(bounds) { recorder ->
+                                    render(recorder, slide, bounds, -1L, None)
+                                }
+                        }
+                        if (drawings.size >= 12L)
+                            drawings.remove(drawings.keys.iterator().next()!!)?.drawing?.close()
+                        drawings.put(page, SlideRecording(slide, bounds, drawing))
+                        canvas.drawDrawing(drawing)
+                    }
+                }
+            }
+    }
+}

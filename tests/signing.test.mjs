@@ -32,8 +32,8 @@ test("the signing keychain is searchable and restored on failure", {
       }
       ditto() { :; }
       base64() { cat >/dev/null; }
-      node() {
-        [[ $1 == scripts/sign.mjs && $3 == "$chain" && $registered == yes ]] || return 1
+      codesign() {
+        [[ "$*" == "--force --sign Developer ID Application: Fixture --keychain $chain --timestamp --options runtime $app" && $registered == yes ]] || return 1
         echo signing
         return 42
       }

@@ -1,0 +1,248 @@
+package scoop.examples.wordlite
+
+import scoop.collections.*
+import scoop.office.xlsx.*
+import scoop.text.*
+
+internal const val sheetRows = 1048576L
+
+internal const val sheetCols = 16384L
+
+internal const val sheetBlockLimit = 50000L
+
+internal fun sheetKey(r: Long, c: Long): Long = r * sheetCols + c
+
+internal fun sheetKey(cell: XlsxCell): Long = sheetKey(cell.row, cell.column)
+
+internal fun sheetLimit(v: Long, first: Long, last: Long): Long = if (v < first)
+    first
+else if (v > last) last else v
+
+internal fun sheetClamp(v: Double, first: Double, last: Double): Double = if (v <
+    first ||
+    !v.isFinite()
+)
+    first
+else if (v > last) last else v
+
+internal fun sheetBox(r: Long, c: Long, endRow: Long, endColumn: Long): XlsxMerge = XlsxMerge(
+    if (r < endRow) r else endRow, if (c < endColumn) c else endColumn,
+    if (r > endRow) r else endRow, if (c > endColumn) c else endColumn
+)
+
+internal fun XlsxMerge.includes(r: Long, c: Long): Boolean = r >=
+    row &&
+    r <=
+    lastRow &&
+    c >=
+    column &&
+    c <=
+    lastColumn
+
+internal fun XlsxMerge.overlaps(other: XlsxMerge): Boolean = row <=
+    other.lastRow &&
+    lastRow >=
+    other.row &&
+    column <=
+    other.lastColumn &&
+    lastColumn >=
+    other.column
+
+internal val XlsxMerge.countCells: Long
+    get() = (lastRow - row + 1L) * (lastColumn - column + 1L)
+
+internal fun XlsxMerge.address(): String {
+    val first = xlsxAddress(row, column)
+    return if (countCells == 1L) first else first + ":" + xlsxAddress(lastRow, lastColumn)
+}
+
+/** Piecewise linear axis with sparse custom spans. In particular, XFD1048576
+ * and hidden rows require no allocation proportional to the visible address. */
+internal class SheetAxis(private val count: Long, private val normal: Double) {
+    private val starts = ArrayList<Long>()
+    private val positions = ArrayList<Double>()
+    private val widths = ArrayList<Double>()
+
+    private fun segment(first: Long, size: Double) {
+        if (first < 0L || first >= count) return
+        val n = starts.size
+        if (n != 0L && first == starts[n - 1L]) {
+            widths[n - 1L] = size
+            return
+        }
+        if (n != 0L && (starts[n - 1L] > first || widths[n - 1L] == size)) return
+        positions.add(offset(first))
+        starts.add(first)
+        widths.add(size)
+    }
+
+    fun rows(records: Array<XlsxRow>) {
+        for (r in records.sortedBy { item -> item.index }) {
+            if (r.index < 0L || r.index >= count) continue
+            val h = if (r.hidden)
+                0.0
+            else if (r.height > 0.0) sheetClamp(r.height * 4.0 / 3.0, 15.0, 560.0) else normal
+            segment(r.index, h)
+            segment(r.index + 1L, normal)
+        }
+    }
+
+    fun columns(records: Array<XlsxColumn>) {
+        if (records.size == 0L) return
+        // Excel has at most 16,384 columns, and later column intervals override earlier ones.
+        val widths = MutableArray<Double>(count) { _ -> normal }
+        for (r in records) {
+            val x = sheetLimit(r.first, 0L, count)
+            val end = sheetLimit(r.last, -1L, count - 1L)
+            val width = if (r.hidden)
+                0.0
+            else if (r.width > 0.0) sheetClamp(r.width * 8.0 + 14.0, 24.0, 1024.0) else normal
+            for (i in x..end)
+                widths[i] = width
+        }
+        for (i in 0L..<count)
+            if (i == 0L || widths[i] != widths[i - 1L]) segment(i, widths[i])
+    }
+
+    fun offset(index: Long): Double {
+        var low = 0L
+        var high = starts.size
+        while (low < high) {
+            val mid = (low + high) / 2L
+            if (starts[mid] <= index) low = mid + 1L else high = mid
+        }
+        val slot = low - 1L
+        if (slot < 0L) return normal * index.toDouble()
+        return positions[slot] + (index - starts[slot]).toDouble() * widths[slot]
+    }
+
+    fun length(index: Long): Double = offset(index + 1L) - offset(index)
+
+    fun index(position: Double): Long {
+        var low = 0L
+        var high = count
+        while (low < high) {
+            val mid = (low + high) / 2L
+            if (offset(mid + 1L) <= position) low = mid + 1L else high = mid
+        }
+        return if (low < count) low else count - 1L
+    }
+
+    fun visible(at: Long, reverse: Boolean = false): Long {
+        val n = sheetLimit(at, 0L, count - 1L)
+        if (length(n) > 0.0) return n
+        val before = index(offset(n) - 0.01)
+        val after = index(offset(n))
+        if (reverse && length(before) > 0.0) return before
+        return if (length(after) > 0.0) after else before
+    }
+}
+
+/** A sparse working index. Keep untouched cells, embedded objects and metadata in
+ * their native representation. Only persistence and ordered range scans need sorting. */
+internal class SheetPage(initial: XlsxSheet) {
+    var info = initial.{cells: []}
+    private val store = HashMap<Long, XlsxCell>()
+    private val formulas = HashMap<Long, Boolean>()
+    private var order: Array<Long>? = None
+    val count: Long get() = store.size
+    val formulaKeys: Set<Long> get() = formulas.keys
+    var x = SheetAxis(sheetCols, 112.0)
+    var y = SheetAxis(sheetRows, 30.0)
+    var cursor = XlsxAddress(0L, 0L)
+    var anchor = cursor
+    var left = 0.0
+    var top = 0.0
+    val selection: XlsxMerge get() = sheetBox(anchor.row, anchor.column, cursor.row, cursor.column)
+    val selected: XlsxCell? get() = cell(cursor.row, cursor.column)
+
+    init {
+        for (c in initial.cells)
+            put(sheetKey(c), Some(c))
+        dimensions()
+        select(0L, 0L)
+    }
+
+    fun dimensions() {
+        x = SheetAxis(sheetCols, 112.0)
+        x.columns(info.columns)
+        y = SheetAxis(sheetRows, 30.0)
+        y.rows(info.rows)
+    }
+
+    fun keys(): Array<Long> {
+        when (order) {
+            case Some(val sorted) -> return sorted
+            case None -> Unit
+        }
+        val keys = ArrayList<Long>()
+        for (k in store.keys)
+            keys.add(k)
+        val items = keys.toArray().sortedBy { k -> k }
+        val result = Array<Long>(items.size) { i -> items[i] }
+        order = Some(result)
+        return result
+    }
+
+    fun snapshot(): XlsxSheet {
+        val ordered = keys()
+        return info.{cells: Array<XlsxCell>(ordered.size) { i -> store[ordered[i]]!! }}
+    }
+    fun get(key: Long): XlsxCell? = store[key]
+    fun cell(r: Long, c: Long): XlsxCell? = store[sheetKey(r, c)]
+    fun put(key: Long, value: XlsxCell?) {
+        when (value) {
+            case None -> {
+                store.remove(key)
+                formulas.remove(key)
+                order = None
+            }
+
+            case Some(val c) -> {
+                if (!store.containsKey(key)) order = None
+                store[key] = c
+                if (c.formula == "") formulas.remove(key) else formulas[key] = true
+            }
+        }
+    }
+    fun calculated(key: Long, value: XlsxCell) {
+        store[key] = value
+    }
+
+    fun merge(r: Long, c: Long): XlsxMerge? {
+        for (m in info.merges)
+            if (m.includes(r, c)) return Some(m)
+        return None
+    }
+    fun currentBox(): XlsxMerge = merge(cursor.row, cursor.column) ?:
+        XlsxMerge(cursor.row, cursor.column, cursor.row, cursor.column)
+    fun select(r: Long, c: Long, expand: Boolean = false) {
+        val yy = y.visible(r, r < cursor.row)
+        val xx = x.visible(c, c < cursor.column)
+        val area = merge(yy, xx)
+        cursor = XlsxAddress(area?.row ?: yy, area?.column ?: xx)
+        if (!expand) anchor = cursor
+    }
+    fun step(rows: Long, columns: Long, expand: Boolean = false) {
+        val bounds = currentBox()
+        select(
+            (if (rows > 0L) bounds.lastRow else bounds.row) + rows,
+            (if (columns > 0L) bounds.lastColumn else bounds.column) + columns, expand
+        )
+    }
+
+    fun go(name: String): Boolean {
+        val parts = name.trim().split(':')
+        if (parts.size < 1L || parts.size > 2L) return false
+        val first = parseXlsxAddress(parts[0L].trim()) ?: return false
+        val last = parseXlsxAddress(parts[parts.size - 1L].trim()) ?: return false
+        select(first.row, first.column)
+        if (first != last) select(last.row, last.column, true)
+        return true
+    }
+
+    fun text(): String {
+        val c = selected ?: return ""
+        return if (c.formula != "") "=" + c.formula else c.value
+    }
+}

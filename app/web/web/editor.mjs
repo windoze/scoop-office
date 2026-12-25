@@ -10,6 +10,7 @@ const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 for (const element of document.querySelectorAll("[data-icon]")) decorate(element);
 
+let savedHistoryId = "0";
 let state, changed = false, reading = false, current = 0, scale = 1;
 let fit = small.matches, timer, fileBusy = false, composing = false;
 let stopped = false;
@@ -38,24 +39,8 @@ const workspace = createWorkspace({
   }
 });
 const home = createHome({ workspace, focus:focusEditor, status, notify, onOpen:openFile,
-  history: redo => {
-    if (composing) return;
-    const field = document.activeElement;
-    // Only the hidden IME bridge edits the actual document. Filenames,
-    // search boxes and inline form fields own their native text history.
-    if (field !== ime && (field.matches("input, textarea") || field.isContentEditable)) {
-      document.execCommand(redo ? "redo" : "undo");
-    } else if (!$("prompt").open) workspace.history(redo);
-  },
   reset: key => key === "text" ? replaceDocument("new") : workspace.reset(true, key)
 });
-if (window.officeHost) {
-  for (const el of document.querySelectorAll("#download, [data-file=save], [data-file=png]")) {
-    el.lastChild.textContent = el.lastChild.textContent.replace("下载", "另存为");
-    el.setAttribute("aria-label", el.textContent);
-  }
-  $("formats").setAttribute("aria-label", "保存格式");
-}
 call("state").then(async result => {
   apply(result, true);
   $("loading").hidden = true;
@@ -87,7 +72,9 @@ function status() {
 function apply(next, reset = false, reveal = false) {
   const redraw = next.generation !== state?.generation;
   const wasDirty = changed;
-  changed = !reset && (changed || redraw);
+  // Raster generations are monotonic even when undo returns to the saved node.
+  if (reset || !state) savedHistoryId = next.historyId;
+  changed = next.historyId !== savedHistoryId;
   if (changed) workspace.setSample(false);
   next.count = reset ? 1 : state.count;
   // A new file has no trusted extent. An edit does: retain the last
@@ -854,7 +841,10 @@ async function save(kind) {
     const extension = source ? ".wordlite" : png ? "-" + (current + 1) + ".png" : "." + format;
     const name = ($("name").value.trim() || "未命名文档") + extension;
     const saved = await exportFile(name, new Blob([content], { type }), notify);
-    if (saved && !png && generation === state.generation) changed = false;
+    if (saved && !png) {
+      savedHistoryId = result.historyId;
+      changed = state.historyId !== savedHistoryId;
+    }
   } catch (error) { notify("保存失败，" + error.message); }
   finally { fileBusy = false; status(); focusEditor(); }
 }

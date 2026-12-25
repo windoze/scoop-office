@@ -61,7 +61,7 @@ void word_bytes(const uint8_t *p, int length, int bodyPage) { send_bytes(p, leng
 
 EM_JS(void, send_string, (int field, const uint8_t *bytes, int length), {
     const port = globalThis["wordLitePort"];
-    const keys = ["message", "selected", "error", "source"];
+    const keys = ["message", "selected", "error", "source", "historyId"];
     port.output[keys[field]] = port.decoder.decode(HEAPU8.subarray(bytes, bytes + length));
 });
 void word_string(int field, const uint8_t *p, int length) { send_string(field, p, length); }

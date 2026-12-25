@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   web:
-    name: Build Scoop WasmGC and test the converter
+    name: Build browser distribution
     runs-on: ubuntu-26.04
     timeout-minutes: 35
     steps:
@@ -31,18 +31,14 @@ jobs:
           version: 0.1.12
           target: wasm32-unknown-wasmgc
       - uses: scoop-lang/scoop-base-cones/.github/actions/install-emscripten@151c2248196a7ef5790cd40433bb9788330a51d84f6126f37c95fb919e4df7b3
-      - name: Validate application and desktop adapter
+      - name: Validate browser code and signing orchestration
         run: |
           npm ci --ignore-scripts
           scoop fmt --check app/web/src/*.scoop
-          for file in app/web/web/*.mjs desktop/*.cjs scripts/*.mjs tests/*.mjs; do node --check "$file"; done
+          for file in app/web/web/*.mjs scripts/*.mjs tests/*.mjs; do node --check "$file"; done
           npm test
       - name: Compile the editor, Skia and format libraries
         run: python app/web/build.py build/web
-      - name: Exercise the converter against a DOCX fixture
-        run: |
-          npm run convert -- vendor/scoop-text/examples/word-lite/regression/fixtures/Apache-POI/sample.docx build/sample.odt
-          unzip -tq build/sample.odt
       - name: Make standalone web distribution
         run: |
           mkdir -p artifacts
@@ -83,8 +79,7 @@ jobs:
           npm run browser
 
   desktop:
-    name: Package and launch ${{ matrix.platform }}
-    needs: web
+    name: Test and package native ${{ matrix.platform }}
     strategy:
       fail-fast: false
       matrix:
@@ -92,35 +87,65 @@ jobs:
           - platform: macos
             os: macos-26
           - platform: linux
-            os: ubuntu-24.04
+            os: ubuntu-26.04
           - platform: windows
             os: windows-2025
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v7
         with:
+          submodules: true
           persist-credentials: false
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@v7
         with:
-          node-version: '26'
-          cache: npm
-      - uses: actions/download-artifact@v8
-        with:
-          name: office-wasm
-          path: input
+          repository: scoop-lang/scoop-ui
+          ref: 20fc32d0308aa1712f0c02f1ba4d0209e999c3f1f49632b0663537511a7a9ddc
+          sparse-checkout: .github/scripts
+          path: build/ui
+          persist-credentials: false
       - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
-      - name: Use the exact tested WebAssembly release
+      - uses: scoop-lang/scoop-base-cones/.github/actions/install-scoop@151c2248196a7ef5790cd40433bb9788330a51d84f6126f37c95fb919e4df7b3
+        with:
+          version: 0.1.12
+      - name: Set up Linux packaging tools
+        if: runner.os == 'Linux'
         shell: bash
         run: |
-          mkdir -p build/web
-          python -m zipfile -e input/*.zip build/web
-          npm ci --ignore-scripts
-          npm test
-      - name: Build installers and run the packaged application
-        run: node scripts/package.mjs
+          sudo apt-get update
+          sudo apt-get install -y patchelf imagemagick file desktop-file-utils xvfb xauth fonts-noto-cjk fonts-dejavu-core zstd libharfbuzz-dev pkg-config libgtk-4-dev libadwaita-1-dev libdbusmenu-glib-dev libegl-dev libgles-dev libfontconfig-dev libfreetype-dev libx11-dev libxkbcommon-dev
+          cd "$RUNNER_TEMP"
+          arch=$(uname -m)
+          curl -fsSL --retry 3 "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-$arch.AppImage" -o tool
+          curl -fsSL --retry 3 "https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-$arch" -o "runtime-$arch"
+          chmod +x tool "runtime-$arch"
+          ./tool --appimage-extract >/dev/null
+          ln -s "$PWD/squashfs-root/AppRun" appimagetool
+          echo "$PWD" >> "$GITHUB_PATH"
+      - if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64
+      - name: Set up Windows packaging tools
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install -y nsis imagemagick --no-progress
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "${env:ProgramFiles(x86)}\NSIS" >> $env:GITHUB_PATH
+          Get-ChildItem "$env:ProgramFiles\ImageMagick-*" -Directory | ForEach-Object { $_.FullName >> $env:GITHUB_PATH }
+      - name: Install Scoop Bundle
+        shell: bash
+        run: |
+          driver=scoop
+          if [[ "$RUNNER_OS" == Windows ]]; then driver=sco; fi
+          "$driver" install scoop:scoop-bundle:0.1.1
+      - name: Test the Scoop editors and saved document history
+        run: python scripts/native.py --test --ui build/ui
+      - name: Build native packages and test startup and conversion
+        run: python scripts/package.py --ui build/ui
       - uses: actions/upload-artifact@v7
         with:
           name: office-${{ matrix.platform }}

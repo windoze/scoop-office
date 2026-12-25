@@ -1,6 +1,7 @@
 package scoop.examples.wordlite
 
 import scoop.document.editing.*
+import scoop.collections.HashMap
 import scoop.office.editing.*
 import scoop.office.pptx.*
 import scoop.text.*
@@ -163,6 +164,7 @@ internal class DeckSession(initial: PptxPresentation, private val changed: () ->
     var selectedEffect = -1L
     private val ports = ArrayList<DeckPort>()
     fun connect(source: EditSource, access: EditAccess, notify: () -> Unit = {}): DeckPort {
+        if (reading) throw IllegalArgumentException(Some("Disconnected"))
         val port = DeckPort(edits.connect(source, access)) { result ->
             receive(result)
             notify()
@@ -170,10 +172,29 @@ internal class DeckSession(initial: PptxPresentation, private val changed: () ->
         ports.add(port)
         return port
     }
-    fun disconnect() {
+    fun revoke() {
         for (port in ports)
             port.close()
         ports.clear()
+    }
+    fun decide(proposal: EditProposal<PresentationPatch>, accept: Boolean): EditReceipt<
+        PresentationPatch
+    > {
+        if (!editable) throw IllegalArgumentException(Some("NoPermission"))
+        val result = if (accept)
+            local.accept(local.nextSequence, proposal)
+        else
+            local.reject(proposal)
+        receipt = Some(result)
+        if (result.applied && !result.replayed) {
+            reserve(edits.current)
+            history.commit(reposition(state))
+            changed()
+        }
+        return result
+    }
+    fun disconnect() {
+        revoke()
         local.close()
     }
     private var nextSlide = 256L
@@ -261,6 +282,125 @@ internal class DeckSession(initial: PptxPresentation, private val changed: () ->
     val playing: Boolean get() = presenting
     val editable: Boolean get() = !reading && !playing
     private var clipboard: PptxShape? = None
+    private var groupClip: Array<PptxShape> = []
+    private val additional = HashMap<Long, Boolean>()
+    private var selectionPage = -1L
+    fun marked(id: Long): Boolean = shape?.id ==
+        Some(id) ||
+        (selectionPage == current.id && additional[id] == Some(true))
+    fun selectedIds(): Array<Long> {
+        if (selected < 0L) return []
+        val ids = ArrayList<Long>()
+        for (s in current.shapes)
+            if (marked(s.id)) ids.add(s.id)
+        return ids.toArray()
+    }
+    fun selectAll() {
+        if (!editable || current.shapes.size == 0L) return
+        select(0L)
+        selectionPage = current.id
+        for (i in 1L..<current.shapes.size)
+            additional[current.shapes[i].id] = true
+    }
+    fun extend(index: Long) {
+        if (!editable || index < 0L || index >= current.shapes.size) return
+        if (selected < 0L) {
+            select(index);
+            return
+        }
+        if (selectionPage != current.id) additional.clear()
+        selectionPage = current.id
+        val id = current.shapes[index].id
+        if (index == selected) {
+            for (i in 0L..<current.shapes.size)
+                if (i != index && marked(current.shapes[i].id)) {
+                    val _ = additional.remove(id)
+                    val _ = additional.remove(current.shapes[i].id)
+                    history.amend(state.{shape: i})
+                    return
+                }
+            select(-1L);
+            return
+        }
+        if (additional[id] == Some(true)) {
+            val _ = additional.remove(id)
+        } else
+            additional[id] = true
+    }
+    fun moveGroup(dx: Double, dy: Double) {
+        if (!editable || selected < 0L || (dx == 0.0 && dy == 0.0)) return
+        replace(
+            current.{
+                shapes: Array<PptxShape>(current.shapes.size) { i ->
+                    val item = current.shapes[i]
+                    if (marked(item.id)) item.{x: item.x + dx, y: item.y + dy} else item
+                }
+            }
+        )
+    }
+    fun tableChange(dr: Long, dc: Long) {
+        val s = shape ?: return
+        if (!editable || s.kind != "table") return
+        val lines = s.text.split('\n');
+        var columns = 1L
+        for (line in lines) {
+            val count = line.split('\t').size;
+            if (count > columns) columns = count
+        }
+        if (lines.size +
+            dr <
+            1L ||
+            columns +
+            dc <
+            1L ||
+            (lines.size + dr) *
+            (columns + dc) >
+            10000L ||
+            columns +
+            dc >
+            1000L
+        )
+            return
+        updateShape(pptxResizeTable(s, lines.size + dr, columns + dc))
+    }
+    fun toggleList() {
+        val s = shape ?: return
+        if (!editable || !canEditLabel(s) || s.kind == "table") return
+        val paras = pptxParagraphs(s)
+        val bullet = if (paras.size > 0L && paras[0L].bullet != "") "" else "•"
+        updateShape(
+            s.{paragraphs: Array<PptxParagraph>(paras.size) { i -> paras[i].{bullet: bullet} }}
+        )
+    }
+    private fun copyGroup(): Array<PptxShape> {
+        val saved = ArrayList<PptxShape>()
+        for (s in current.shapes)
+            if (marked(s.id)) saved.add(s)
+        return saved.toArray()
+    }
+    private fun pasteGroup(items: Array<PptxShape>) {
+        if (!editable || items.size == 0L) return
+        val all = ArrayList<PptxShape>();
+        val start = current.shapes.size
+        for (s in current.shapes)
+            all.add(s)
+        for (s in items)
+            all
+                .add(
+                    s.{
+                        x: s.x + 12.0,
+                        y: s.y + 12.0,
+                        id: allocateShape(),
+                        placeholder: "",
+                        placeholderIndex: 0L
+                    }
+                )
+        replace(current.{shapes: all.toArray()}, start)
+        additional.clear();
+        selectionPage = current.id
+        for (i in start + 1L..<current.shapes.size)
+            additional[current.shapes[i].id] = true
+    }
 
     private fun commit(slides: Array<PptxSlide>, index: Long, shape: Long) {
         if (!editable) return
@@ -280,6 +420,7 @@ internal class DeckSession(initial: PptxPresentation, private val changed: () ->
     }
     val show = SlideShow()
     fun go(index: Long) {
+        additional.clear()
         if (index < 0L || index >= count) return
         val old = page
         history.amend(state.{page: index, shape: -1L})
@@ -317,6 +458,7 @@ internal class DeckSession(initial: PptxPresentation, private val changed: () ->
         select(-1L)
     }
     fun select(index: Long) {
+        additional.clear()
         selectedEffect = -1L
         history
             .amend(
@@ -329,6 +471,7 @@ internal class DeckSession(initial: PptxPresentation, private val changed: () ->
             )
     }
     fun undo() {
+        additional.clear()
         if (!editable || !history.canUndo) return
         val result = local.undo(local.nextSequence)
         receipt = Some(result)
@@ -338,6 +481,7 @@ internal class DeckSession(initial: PptxPresentation, private val changed: () ->
         }
     }
     fun redo() {
+        additional.clear()
         if (!editable || !history.canRedo) return
         val result = local.redo(local.nextSequence)
         receipt = Some(result)
@@ -347,6 +491,7 @@ internal class DeckSession(initial: PptxPresentation, private val changed: () ->
         }
     }
     fun insertPage(copy: Boolean = false) {
+        additional.clear()
         if (!editable) return
         val pages = deck.slides
         val at = if (count == 0L) 0L else page + 1L
@@ -387,6 +532,7 @@ internal class DeckSession(initial: PptxPresentation, private val changed: () ->
         if (editable && current.notes != value) replace(current.{notes: value})
     }
     fun add(item: PptxShape) {
+        additional.clear()
         if (!editable) return
         val shapes = current.shapes
         val at = shapes.size
@@ -417,6 +563,17 @@ internal class DeckSession(initial: PptxPresentation, private val changed: () ->
     }
     fun remove() {
         if (!editable || selected < 0L) return
+        if (selectedIds().size > 1L) {
+            val keep = ArrayList<PptxShape>();
+            val effects = ArrayList<PptxAnimation>()
+            for (s in current.shapes)
+                if (!marked(s.id)) keep.add(s)
+            for (e in current.animations)
+                if (!marked(e.target)) effects.add(e)
+            replace(current.{shapes: keep.toArray(), animations: effects.toArray()}, -1L)
+            additional.clear()
+            return
+        }
         val shapes = current.shapes
         val at = selected
         val keep = ArrayList<PptxAnimation>()
@@ -437,6 +594,10 @@ internal class DeckSession(initial: PptxPresentation, private val changed: () ->
     }
     fun duplicate() {
         if (editable) {
+            if (selectedIds().size > 1L) {
+                pasteGroup(copyGroup());
+                return
+            }
             when (shape) {
                 case Some(val value) -> duplicate(value)
                 case None -> insertPage(true)
@@ -462,6 +623,18 @@ internal class DeckSession(initial: PptxPresentation, private val changed: () ->
     fun arrange(id: String) {
         val item = shape ?: return
         if (!editable) return
+        val ids = selectedIds()
+        if (ids.size > 1L || id == "flipX" || id == "flipY") {
+            val name = when (id) {
+                case "edgeLeft" -> "left";
+                case "edgeRight" -> "right";
+                case "edgeTop" -> "top";
+                case "edgeBottom" -> "bottom";
+                else -> id
+            }
+            replace(pptxArrange(current, ids, name))
+            return
+        }
         val next = when (id) {
             case "rotateLeft" -> item.{rotation: item.rotation - 90.0}
             case "rotateRight" -> item.{rotation: item.rotation + 90.0}
@@ -491,10 +664,15 @@ internal class DeckSession(initial: PptxPresentation, private val changed: () ->
         replace(current.{shapes: next}, to)
     }
     fun copy() {
-        if (selected >= 0L) clipboard = shape
+        if (selected >= 0L) {
+            clipboard = shape;
+            groupClip = copyGroup()
+        }
     }
     fun paste() {
-        if (editable) duplicate(clipboard ?: return)
+        if (editable) {
+            if (groupClip.size > 1L) pasteGroup(groupClip) else duplicate(clipboard ?: return)
+        }
     }
     fun updateShape(item: PptxShape) {
         if (!editable || selected < 0L) return
@@ -526,6 +704,10 @@ internal class DeckSession(initial: PptxPresentation, private val changed: () ->
         )
     }
     fun move(dx: Double, dy: Double) {
+        if (selectedIds().size > 1L) {
+            moveGroup(dx, dy);
+            return
+        }
         val item = offset(dx, dy) ?: return
         if (item.x != shape!!.x || item.y != shape!!.y) updateShape(item)
     }
@@ -534,6 +716,7 @@ internal class DeckSession(initial: PptxPresentation, private val changed: () ->
         if (item.fill != hex) updateShape(item.{fill: hex})
     }
     fun color(target: String): String = when (target) {
+        case "stroke" -> shape?.stroke ?: ""
         case "fill" -> shape?.fill ?: ""
         case "color" -> shape?.font?.color ?: ""
         case "background" -> current.background
@@ -541,6 +724,11 @@ internal class DeckSession(initial: PptxPresentation, private val changed: () ->
     }
     fun color(target: String, hex: String) {
         when (target) {
+            case "stroke" -> {
+                val s = shape ?: return;
+                updateShape(s.{stroke: hex})
+            }
+
             case "fill" -> fill(hex)
             case "color" -> font { f -> f.{color: hex} }
             case "background" -> background(hex)

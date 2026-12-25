@@ -39,6 +39,7 @@ internal class SlidesPane(val bridge: OfficeBridge, initial: PptxPresentation) :
     public override fun view(): View = element(this, { props, scope -> SlidesCanvas(props, scope) })
     public override fun snapshot(): OfficeFile = OfficeFile.Presentation(doc.deck)
     public override fun modeChanged() {
+        if (bridge.reading) doc.revoke()
         doc.reading = bridge.reading
         notesVisible = !bridge.reading
         doc.select(-1L)
@@ -374,6 +375,20 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
             case "duplicateShape" -> doc.duplicate()
             case "raise" -> doc.layer(true, true)
             case "lower" -> doc.layer(false, true)
+            case "selectAll" -> doc.selectAll()
+            case "flipX" -> doc.arrange(id)
+            case "flipY" -> doc.arrange(id)
+            case "sameWidth" -> doc.arrange(id)
+            case "sameHeight" -> doc.arrange(id)
+            case "distributeX" -> doc.arrange(id)
+            case "distributeY" -> doc.arrange(id)
+            case "addRow" -> doc.tableChange(1L, 0L)
+            case "delRow" -> doc.tableChange(-1L, 0L)
+            case "addColumn" -> doc.tableChange(0L, 1L)
+            case "delColumn" -> doc.tableChange(0L, -1L)
+            case "bullets" -> doc.toggleList()
+            case "stroke" -> palette = id
+            case "noStroke" -> doc.color("stroke", "")
             case "edgeLeft" -> doc.arrange(id)
             case "edgeRight" -> doc.arrange(id)
             case "edgeTop" -> doc.arrange(id)
@@ -479,7 +494,7 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
         }
         return true
     }
-    private fun press(view: DeckViewport, p: Point, times: Int) {
+    private fun press(view: DeckViewport, p: Point, times: Int, extend: Boolean) {
         area.requestFocus()
         focusStage = false
         if (doc.playing) {
@@ -515,7 +530,16 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
                 case Some(val current) -> view.handle(current).contains(p)
                 case None -> false
             }
-            if (!resize) doc.select(view.shapeAt(p))
+            val hit = view.shapeAt(p)
+            if (extend && hit >= 0L) {
+                doc.extend(hit);
+                repaint();
+                return
+            }
+            if (!resize &&
+                (hit < 0L || !doc.marked(doc.current.shapes[hit].id) || doc.selectedIds().size < 2L)
+            )
+                doc.select(hit)
             when (doc.shape) {
                 case Some(val shape) ->
                     if (times >= 2 && !resize)
@@ -573,10 +597,19 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
             value.height !=
             before.height
         )
-            doc
-                .updateShape(
-                    before.{x: value.x, y: value.y, width: value.width, height: value.height}
-                )
+            if (doc.selectedIds().size >
+                1L &&
+                value.width ==
+                before.width &&
+                value.height ==
+                before.height
+            )
+                doc.moveGroup(value.x - before.x, value.y - before.y)
+            else
+                doc
+                    .updateShape(
+                        before.{x: value.x, y: value.y, width: value.width, height: value.height}
+                    )
         repaint()
     }
     private fun history(redo: Boolean) {
@@ -636,6 +669,7 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
                 }
                 if (!mod || !doc.editable) return false
                 when (s.lowercaseAscii()) {
+                    case "a" -> doc.selectAll()
                     case "m" -> doc.insertPage()
                     case "d" -> doc.duplicate()
                     case "c" -> doc.copy()
@@ -695,11 +729,20 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
         val view = viewport ?: return false
         val wasPlaying = doc.playing
         when (event) {
-            case Pointer(InputPointerEvent.Button(_, MouseButton.Left, val state, val count)) -> {
+            case Pointer(
+                InputPointerEvent.Button(val ptr, MouseButton.Left, val state, val count)
+            ) -> {
                 if (state == ElementState.Released)
                     endDrag()
                 else
-                    press(view, ctx.localPosition ?: return false, count)
+                    press(
+                        view,
+                        ctx.localPosition ?: return false,
+                        count,
+                        ptr.state.modifiers.shift ||
+                            ptr.state.modifiers.control ||
+                            ptr.state.modifiers.superKey
+                    )
             }
 
             case Pointer(InputPointerEvent.Moved(_)) -> {

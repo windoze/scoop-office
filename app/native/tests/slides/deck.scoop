@@ -1,6 +1,7 @@
 package scoop.examples.wordlite
 
 import scoop.test.*
+import scoop.text.*
 import scoop.office.pptx.*
 import scoop.office.objects.*
 import scoop.graphics.*
@@ -8,6 +9,22 @@ import scoop.graphics.text.FontCollection
 
 @Test
 private class NativePresentation {
+    @Test fun multipleObjectsAndTables() {
+        val d = DeckSession(slidesExample(false))
+        d.select(0L);
+        d.extend(1L)
+        assertEquals(2L, d.selectedIds().size)
+        val y = d.current.shapes[1L].y
+        d.arrange("edgeTop")
+        assertEquals(d.current.shapes[0L].y, d.current.shapes[1L].y)
+        d.undo();
+        assertEquals(y, d.current.shapes[1L].y)
+        d.insert("table");
+        d.tableChange(1L, 1L)
+        assertEquals(3L, d.shape!!.text.split('\n').size)
+        d.undo();
+        assertEquals(2L, d.shape!!.text.split('\n').size)
+    }
     @Test fun layerAndEdgeChangesReplay() {
         val d = DeckSession(slidesExample(false))
         d.select(0L)

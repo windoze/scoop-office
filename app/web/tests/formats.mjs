@@ -104,9 +104,19 @@ export async function checkFormats(run, base) {
     ["LARGE(B2:B4,2)", "5"],
     ["SMALL(B2:B4,1)", "2"],
     ["SUMPRODUCT(B2:B4,B2:B4)", "93"],
+    ["AGGREGATE(9,1,B2:B4)", "13"],
+    ["SUBTOTAL(109,B2:B4)", "13"],
+    ["SUM(GROUPBY(A2:A4,B2:B4,SUM,0,0))", "15"],
+    ["ROUND(CHISQ.INV(0.95,2),5)", "5.99146"],
+    ['IMABS("3+4i")', "5"],
+    ["ROUND(PRICE(DATE(2008,2,15),DATE(2017,11,15),0.0575,0.065,100,2,0),2)", "94.63"],
+    ['SUM(FILTERXML("<a><v>2</v><v>3</v></a>","//v"))', "5"],
+    ["SUM(FREQUENCY(B2:B4,{2;6}))", "3"],
+    ["ROUND(SUM(TREND({3;5;7},{1;2;3},{4;5})),4)", "20"],
   ];
   assert.equal(shiftFormula("SUM(A:$C,$1:4,A$5,\"A1\",'A1'!B2)", 2, 1), "SUM(B:$C,$1:6,B$5,\"A1\",'A1'!C4)");
   const calc = sheetExample(true);
+  calc.sheets[0].rows = [[2, 21, true]];
   calc.sheets[0].cells = calcCases.map(([formula], row) => ({
     row,
     col: 3,
@@ -123,6 +133,48 @@ export async function checkFormats(run, base) {
   const result = JSON.parse(run("sheetCalc", "", [], JSON.stringify(calc)).source)[0];
   for (const [i, [expression, expected]] of calcCases.entries())
     assert.equal(result.find(([r, c]) => r === i && c === 3)[3], expected, expression);
+  const budget = {
+    derived: true,
+    styles: [{}],
+    sheets: [
+      {
+        name: "source",
+        rules: [{ range: [1, 1, 2, 1], kind: "dataBar", color: "85B4F5" }],
+        cells: [
+          { row: 0, col: 0, value: "项目" },
+          { row: 0, col: 1, value: "值" },
+          { row: 1, col: 0, value: "甲" },
+          { row: 1, col: 1, value: "2", kind: "number" },
+          { row: 2, col: 0, value: "甲" },
+          { row: 2, col: 1, value: "5", kind: "number" },
+          { row: 0, col: 3, formula: "SEQUENCE(3,2)", value: "", kind: "number" },
+        ],
+      },
+    ],
+  };
+  const evaluate = (input) => JSON.parse(run("sheetCalc", "", [], JSON.stringify(input)).source);
+  const derived = evaluate(budget)[0];
+  assert.equal(derived.find(([r, c]) => r === 2 && c === 4)[6], "D1");
+  assert.equal(derived.find(([r, c]) => r === 2 && c === 1)[9], "85B4F5");
+  const report = evaluate({
+    ...budget,
+    pivot: {
+      range: [0, 0, 2, 1],
+      rowField: 0,
+      valueField: 1,
+      source: "source",
+      operation: "sum",
+      name: "PivotTable1",
+    },
+    title: "透视表",
+  });
+  delete report.id;
+  assert.equal(report.cells.at(-1).value, "7");
+  budget.sheets.push(report);
+  const analysis = open(save(budget, "xlsx"), "xlsx");
+  assert.equal(analysis.sheets[1].pivots[0].source, "source");
+  assert.equal(analysis.sheets[0].rules[0].kind, "dataBar");
+  assert.equal(analysis.sheets[0].cells.find((c) => c.row === 2 && c.col === 4).spill, "D1");
   const formatBook = sheetExample();
   const page = formatBook.sheets[0];
   page.rows = [[3, 35, false]];

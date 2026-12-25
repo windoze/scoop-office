@@ -1,16 +1,24 @@
 package scoop.examples.wordlite
 
 import scoop.office.xlsx.*
+import scoop.collections.HashMap
 import scoop.text.*
 
 /** Formula caches are derived, so history only stores the source edits. */
-internal fun SheetPage.calculationGrid(): XlsxGrid = XlsxGrid(
-    info.name,
-    { keys() },
-    { formulaKeys },
-    { k -> get(k) },
-    { k, c -> calculated(k, c) }
-)
+internal fun SheetPage.calculationGrid(): XlsxGrid {
+    val hidden = HashMap<Long, Boolean>()
+    for (row in info.rows)
+        if (row.hidden) hidden[row.index] = true
+    return XlsxGrid(
+        info.name,
+        { keys() },
+        { formulaKeys },
+        { k -> get(k) },
+        { k, c -> calculated(k, c) }, Some({ k, c -> put(k, c) }), info.merges, { r ->
+            hidden[r] == Some(true)
+        }, info.pivots
+    )
+}
 
 internal fun sheetDecimals(format: String, add: Boolean): String {
     val before = format.substringBefore(";")

@@ -3,19 +3,19 @@ schema = 1
 [cone]
 group = "scoop"
 name = "scoop-office"
-version = "0.2.0"
+version = "0.3.0"
 kind = "executable"
 
 [dependencies]
-"scoop:scoop.office.editing" = { path = "../../vendor/scoop-text/src/scoop.office.editing", version = "0.1.0" }
-"scoop:scoop.office.xlsx" = { path = "../../vendor/scoop-text/src/scoop.office.xlsx", version = "0.1.0" }
-"scoop:scoop.office.pptx" = { path = "../../vendor/scoop-text/src/scoop.office.pptx", version = "0.1.0" }
+"scoop:scoop.office.editing" = { path = "../../vendor/scoop-text/src/scoop.office.editing", version = "0.1.1" }
+"scoop:scoop.office.xlsx" = { path = "../../vendor/scoop-text/src/scoop.office.xlsx", version = "0.1.1" }
+"scoop:scoop.office.pptx" = { path = "../../vendor/scoop-text/src/scoop.office.pptx", version = "0.1.1" }
 "scoop:scoop.math" = "0.1.5"
-"scoop:scoop.office" = { path = "../../vendor/scoop-text/src/scoop.office", version = "0.1.0" }
-"scoop:scoop.office.docx" = { path = "../../vendor/scoop-text/src/scoop.office.docx", version = "0.1.1" }
+"scoop:scoop.office" = { path = "../../vendor/scoop-text/src/scoop.office", version = "0.1.1" }
+"scoop:scoop.office.docx" = { path = "../../vendor/scoop-text/src/scoop.office.docx", version = "0.1.2" }
 "scoop:scoop.office.objects" = { path = "../../vendor/scoop-text/src/scoop.office.objects", version = "0.1.0" }
-"scoop:scoop.document.view" = { path = "../../vendor/scoop-text/src/scoop.document.view", version = "0.1.2" }
-"scoop:scoop.document.editing" = { path = "../../vendor/scoop-text/src/scoop.document.editing", version = "0.1.1" }
+"scoop:scoop.document.view" = { path = "../../vendor/scoop-text/src/scoop.document.view", version = "0.1.3" }
+"scoop:scoop.document.editing" = { path = "../../vendor/scoop-text/src/scoop.document.editing", version = "0.1.2" }
 "scoop:scoop.document.layout" = { path = "../../vendor/scoop-text/src/scoop.document.layout", version = "0.1.1" }
 "scoop:scoop.json" = "0.1.4"
 "scoop:scoop.core" = "0.1.0"

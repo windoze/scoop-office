@@ -121,10 +121,15 @@
     <form id="find" hidden>
       <label>查找<input id="query" type="search" required autocomplete="off" aria-label="查找文字"></label>
       <label class="edit">替换<input id="replacement" autocomplete="off" aria-label="替换文字"></label>
+      <div class="search-options">
+        <label><input id="match-case" type="checkbox" checked>区分大小写</label>
+        <label><input id="match-whole" type="checkbox">全词匹配</label>
+      </div>
       <div>
         <span id="found" aria-live="polite"></span><div class="space"></div>
         <button type="button" id="prev" data-icon="up" title="上一处"></button>
         <button id="next" data-icon="down" title="下一处"></button>
+        <button type="button" class="edit" id="replace-one">替换当前</button>
         <button type="button" class="edit" id="replace">全部替换</button>
         <button type="button" id="dismiss" data-icon="close" title="关闭查找"></button>
       </div>

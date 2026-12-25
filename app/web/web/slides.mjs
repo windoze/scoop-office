@@ -79,7 +79,7 @@ function renderShape(item, index, mediaUrl) {
   Object.assign(node.style, {
     left:item.x + "px", top:item.y + "px",
     width: Math.max(item.width, 1) + "px", height: Math.max(item.height, 1) + "px",
-    transform:item.rotation ? "rotate(" + item.rotation + "deg)" : "", backgroundColor:color(item.fill),
+    transform:(item.rotation?"rotate("+item.rotation+"deg)":"") + (["line","picture"].includes(item.kind)&&(item.flipX||item.flipY)?" scale("+(item.flipX?-1:1)+","+(item.flipY?-1:1)+")":""), backgroundColor:color(item.fill),
     boxShadow:item.stroke ? "inset 0 0 0 1px " + color(item.stroke) : "",
     borderRadius:item.kind === "ellipse" ? "50%" : item.kind === "roundRect" ? "12px" : "",
     color:color(item.color,"#1d343b"), fontFamily:fontCSS(item.font || "Arial"), textDecoration:item.underline?"underline":"none",
@@ -111,7 +111,7 @@ function renderShape(item, index, mediaUrl) {
     line.style.width = Math.hypot(width,height) + "px";
     line.style.transform = "rotate(" + Math.atan2(height,width) + "rad)";
     node.append(line);
-  } else if (item.text) node.append(el("div", "sl-label", item.text));
+  } else if (item.text) node.append(el("div", "sl-label", item.bullet?item.text.split("\n").map(s=>item.bullet+" "+s).join("\n"):item.text));
   return node;
 }
 
@@ -187,6 +187,41 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
   const controls = [];
   let removeSlide, copySlide, size, family, bold, italic, underline, ink, fill, background;
   let clipboard;
+  const multiple=new Set();
+  const selection=()=>selected?(slide()?.shapes||[]).filter(s=>s===selected||multiple.has(s)):[];
+  function selectAll(){
+    if(readonly())return;
+    for(const s of slide()?.shapes||[])multiple.add(s);
+    mark(slide()?.shapes[0],true);
+  }
+  function shiftShapes(item,x,y){
+    const targets=selection();
+    if(targets.length<2)return patch(item,{x,y});
+    batch(targets.map(s=>[s,{x:s.x+x-item.x,y:s.y+y-item.y}]));
+  }
+  function positionSet(axis,mode){
+    const targets=selection(),dim=axis==="x"?"width":"height";
+    if(!targets.length)return;
+    if(targets.length===1)return patch(selected,{[axis]:((axis==="x"?width:height)-selected[dim])*mode});
+    const first=Math.min(...targets.map(s=>s[axis])),last=Math.max(...targets.map(s=>s[axis]+s[dim]));
+    if(mode==="space"){
+      if(targets.length<3)return;
+      let cursor=first;
+      const gap=(last-first-targets.reduce((n,s)=>n+s[dim],0))/(targets.length-1);
+      batch(targets.sort((a,b)=>a[axis]-b[axis]).map(s=>{
+        const value=cursor;
+        cursor+=gap+s[dim];
+        return [s,{[axis]:value}];
+      }));
+    }else batch(targets.map(s=>[s,{[axis]:first+mode*(last-first-s[dim])}]));
+  }
+  function resizeTable(dr,dc){
+    if(selected?.kind!=="table")return;
+    const lines=selected.text.split("\n").map(row=>row.split("\t"));
+    const rows=lines.length+dr,cols=Math.max(...lines.map(row=>row.length))+dc;
+    if(rows<1||cols<1||rows*cols>10000)return notify("表格须保留至少一行一列，最多 10,000 格");
+    patch(selected,{formatted:true,text:Array.from({length:rows},(_,i)=>Array.from({length:cols},(_,j)=>lines[i]?.[j]||"").join("\t")).join("\n")});
+  }
   function options() {
     showTools();
     play.disabled = !slide();
@@ -211,7 +246,11 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     const next = Object.fromEntries(changes);
     change(() => Object.assign(target,next), () => Object.assign(target,prior), {page:slide(),target,keys:Object.keys(next)});
   }
-  function format(values) { if (canText(selected)) patch(selected,{...values,formatted:true}); }
+  function format(values) {
+    const targets=selection().filter(canText);
+    if(targets.length===1)patch(targets[0],{...values,formatted:true});
+    else if(targets.length>1)batch(targets.map(s=>[s,{...values,formatted:true}]));
+  }
   function editValue(target,values) {
     // Keep native composition and caret state while the host records history.
     writing = true;
@@ -241,6 +280,12 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
   }
   function removeShape() {
     if (readonly() || !selected) return;
+    const chosen=selection();
+    if(chosen.length>1){
+      const ids=new Set(chosen.map(s=>s.uid)),p=slide();
+      mark(undefined);
+      return batch([[p,{shapes:p.shapes.filter(s=>!ids.has(s.uid)),animations:p.animations.filter(f=>!ids.has(f.target))}]]);
+    }
     const list = slide().shapes, prior = selected, at = list.indexOf(prior);
     selected = undefined;
     const p=slide(),fx=p.animations;
@@ -253,19 +298,28 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     if (readonly()) return;
     if (!slide()) insertSlide(false);
     const list = slide().shapes, at = list.length;
-    item.uid=allocate(model,"shape");
+    multiple.clear();item.uid=allocate(model,"shape");
     selected = item;
     change(() => list.push(item), () => list.splice(at,1));
     if (edit) begin(true);
     else stage.focus({preventScroll:true});
   }
   function add(kind) {
+    if(kind==="table")return addShape(shape("table",width*.28,height*.35,width*.44,height*.3,{text:"项目\t数值\n示例\t100",size:18}));
+    if(kind==="line")return addShape(shape("line",width*.35,height*.4,width*.3,height*.2,{stroke:"44637e"}));
     const text = kind === "text";
     const w = width*(text ? .4 : .2), h = text ? Math.max(height*.1,46) : Math.min(w,height*.25);
     addShape(shape(kind, (width-w)/2, (height-h)/2, w, h, text ?
       {text:"输入文字",size:24} : {fill:"E8AC79"}),text);
   }
   function copyItem(item) {
+    if(Array.isArray(item)){
+     if(!item.length)return;
+     if(item.length===1)return copyItem(item[0]);
+     const next=item.map(s=>({...structuredClone(s),x:s.x+12,y:s.y+12,uid:allocate(model,"shape"),placeholder:"",placeholderIndex:0}));
+     multiple.clear();next.forEach(s=>multiple.add(s));selected=next[0];
+     return patch(slide(),{shapes:[...slide().shapes,...next]});
+    }
     const copy = structuredClone(item);
     copy.x += 12;
     copy.y += 12;
@@ -342,7 +396,7 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
   let tab = "",
     focusEffect = -1;
   const collapsed = new Set();
-  const groups = ["章节", "设计", "排列", "切换", "动画", "放映"];
+  const groups = ["章节","设计","排列","对象","表格","切换","动画","放映"];
   const playback = player(frame, canvas, slide, () => step(1));
   const speaker = el("div", "sl-speaker");
   speaker.hidden = true;
@@ -668,6 +722,25 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
         );
       } else tools.append(el("span", "sl-tip", selected ? "选择效果添加动画" : "请先选择幻灯片中的对象"));
     }
+    if(tab==="对象"){
+      const chosen=selection(),off=!chosen.length;
+      button("全选对象",selectAll);
+      button("直线",()=>add("line"));
+      for(const [name,prop] of [["水平翻转","flipX"],["垂直翻转","flipY"]])button(name,()=>batch(chosen.map(s=>[s,{[prop]:!s[prop]}])),!!selected?.[prop],off);
+      button("项目符号",()=>format({bullet:selected?.bullet?"":"•"}),!!selected?.bullet,!canText(selected));
+      button("无轮廓",()=>batch(chosen.map(s=>[s,{stroke:""}])),false,off);
+      if(!off)input("轮廓",color(selected.stroke,"#365b75"),v=>batch(chosen.map(s=>[s,{stroke:v.slice(1).toUpperCase()}])),"color");
+      for(const [name,axis] of [["横向分布","x"],["纵向分布","y"]])button(name,()=>positionSet(axis,"space"),false,chosen.length<3);
+      for(const [name,key] of [["等宽","width"],["等高","height"]])button(name,()=>batch(chosen.map(s=>[s,{[key]:chosen[0][key]}])),false,chosen.length<2);
+      tools.append(el("span","sl-tip",chosen.length>1?"已选 "+chosen.length+" 个对象":"Shift + 单击可多选"));
+    }
+    if(tab==="表格"){
+      const off=selected?.kind!=="table";
+      button("插入表格",()=>add("table"));
+      for(const [name,r,c] of [["添加行",1,0],["删除末行",-1,0],["添加列",0,1],["删除末列",0,-1]])button(name,()=>resizeTable(r,c),false,off);
+      button("编辑内容",()=>begin(true),false,off);
+      tools.append(el("span","sl-tip","双击编辑，Tab 分列，回车分行"));
+    }
     if(tab==="排列"){
       const i=p.shapes.indexOf(selected),item=selected;
       const off=i<0;
@@ -678,11 +751,11 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
       tools.append(el("span","sep"));
       for(const [name,axis,k] of [["左对齐","x",0],["水平居中","x",.5],["右对齐","x",1],["顶端对齐","y",0],["垂直居中","y",.5],["底端对齐","y",1]]){
         const value=off?0:((axis==="x"?width-item.width:height-item.height)*k);
-        button(name,()=>patch(item,{[axis]:value}),!off&&item[axis]===value,off);
+        button(name,()=>positionSet(axis,k),!off&&selection().length===1&&item[axis]===value,off);
       }
       tools.append(el("span","sep"));
-      button("左转 90°",()=>patch(item,{rotation:(item.rotation||0)-90}),false,off);
-      button("右转 90°",()=>patch(item,{rotation:(item.rotation||0)+90}),false,off);
+      button("左转 90°",()=>batch(selection().map(s=>[s,{rotation:(s.rotation||0)-90}])),false,off);
+      button("右转 90°",()=>batch(selection().map(s=>[s,{rotation:(s.rotation||0)+90}])),false,off);
       if(off)tools.append(el("span","sl-tip","选择对象后按幻灯片边缘或中心对齐"));
     }
     if (tab === "放映") {
@@ -794,11 +867,13 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     count.textContent = (slides.length ? index+1 : 0) + " / " + slides.length;
     options();
   }
-  function mark(item) {
-    selected = item;
-    const i = slide()?.shapes.indexOf(item) ?? -1;
-    canvas.querySelector(".sl-selected")?.classList.remove("sl-selected");
-    canvas.children[i]?.classList.add("sl-selected");
+  function mark(item,preserve=false){
+    if(!preserve||!item)multiple.clear();
+    selected=item;
+    if(item)multiple.add(item);
+    const shapes=slide()?.shapes||[];
+    for(const s of multiple)if(!shapes.includes(s))multiple.delete(s);
+    for(const n of canvas.querySelectorAll(".sl-object"))n.classList.toggle("sl-selected",multiple.has(shapes[+n.dataset.shape]));
     options();
   }
   function refresh() {
@@ -823,7 +898,7 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     notes.disabled = !slide();
     if (notes.value !== (slide()?.notes || "")) notes.value = slide()?.notes || "";
     resize();
-    mark(selected);
+    mark(selected,true);
     updateStatus();
   }
   function reveal() { if (!playing) thumbs[index]?.scrollIntoView({block:"nearest"}); }
@@ -918,6 +993,7 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
       mark(selected);
     };
     field.onkeydown = event => {
+      if(item.kind==="table"&&event.key==="Tab"){event.preventDefault();field.setRangeText("\t",field.selectionStart,field.selectionEnd,"end");field.dispatchEvent(new Event("input",{bubbles:true}));return;}
       if (event.key === "Escape" || (event.key === "Enter" && (event.ctrlKey || event.metaKey))) {
         event.preventDefault();
         event.stopPropagation();
@@ -934,7 +1010,11 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     const node = event.target.closest(".sl-object");
     const item = node && slide()?.shapes[+node.dataset.shape];
     stage.focus({preventScroll:true});
-    mark(item || undefined);
+    if(item&&(event.shiftKey||event.ctrlKey||event.metaKey)){
+      if(multiple.has(item))multiple.delete(item);else multiple.add(item);
+      mark(multiple.has(item)?item:[...multiple].at(-1),true);event.preventDefault();return;
+    }
+    mark(item||undefined,!!item&&multiple.has(item)&&multiple.size>1);
     if (!item) return;
     event.preventDefault();
     gesture = { id:event.pointerId, x:event.clientX,y:event.clientY, resize:event.target.dataset.resize==="1",
@@ -957,8 +1037,11 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
       node.style.width = values.width + "px";
       node.style.height = values.height + "px";
     } else {
-      node.style.left = values.x + "px";
-      node.style.top = values.y + "px";
+      for(const s of selection()){
+        const child=canvas.children[slide().shapes.indexOf(s)];
+        child.style.left=s.x+values.x-item.x+"px";
+        child.style.top=s.y+values.y-item.y+"px";
+      }
     }
   };
   stage.onlostpointercapture = stage.onpointerup = stage.onpointercancel = event => {
@@ -967,6 +1050,7 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     gesture = undefined;
     if (!values) return;
     if (event.type==="pointercancel") refresh();
+    else if("x" in values)shiftShapes(item,values.x,values.y);
     else patch(item,values);
   };
   root.addEventListener("keydown",event => {
@@ -987,14 +1071,16 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
       const name={b:"bold",i:"italic",u:"underline"}[key];
       format({[name]:!selected[name]});
     }
+    else if (!readonly() && mod && key==="a")selectAll();
     else if (!readonly() && mod && key === "m") insertSlide(false);
-    else if (!readonly() && mod && key === "d") { if(selected) copyItem(selected); else insertSlide(true); }
-    else if (selected && !readonly() && mod && key==="c") clipboard = structuredClone(selected);
+    else if (!readonly() && mod && key === "d") { if(selected) copyItem(selection()); else insertSlide(true); }
+    else if (selected && !readonly() && mod && key==="c") clipboard = structuredClone(selection());
+    else if(!readonly()&&selected&&mod&&key==="x"){clipboard=structuredClone(selection());removeShape();}
     else if (!readonly() && mod && key==="v" && clipboard) copyItem(clipboard);
     else if (!readonly() && selected && key.startsWith("arrow")) {
       const x = selected.x + (key === "arrowright" ? delta : key === "arrowleft" ? -delta : 0);
       const y = selected.y + (key === "arrowdown" ? delta : key === "arrowup" ? -delta : 0);
-      patch(selected,{x,y});
+      shiftShapes(selected,x,y);
     }
     else if (["arrowright","arrowdown","pagedown"," "].includes(key)) step(1);
     else if (["arrowleft","arrowup","pageup"].includes(key)) step(-1);

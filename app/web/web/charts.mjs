@@ -6,6 +6,9 @@ export const chartKinds = [
   ["area", "面积图"],
   ["pie", "饼图"],
   ["doughnut", "圆环图"],
+  ["scatter", "散点图"],
+  ["radar", "雷达图"],
+  ["combo", "组合图"],
 ];
 export const key = (r, c) => r * 16384 + c;
 export const number = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 6 });
@@ -13,7 +16,9 @@ export const color = (value) => (/^[0-9a-f]{6}$/i.test(value || "") ? "#" + valu
 
 export function bindChart(sheet, range, cells, kind) {
   const [a, b, d, e] = range;
-  const first = b < e && cells.get(key(d, b))?.kind !== "number" ? b + 1 : b;
+  const first = b < e && (kind === "scatter" || cells.get(key(d, b))?.kind !== "number") ? b + 1 : b;
+  if (kind === "combo" && e - first < 1) throw Error("组合图至少需要两列数值");
+  if (kind === "scatter" && e === b) throw Error("散点图需选择 X 和 Y 两列数值");
   const start = a < d && cells.get(key(a, first))?.kind !== "number" ? a + 1 : a;
   const width = e - first + 1;
   if ((d - start + 1) * width > 50000 || width > 255)
@@ -106,9 +111,15 @@ export function chartSvg(chart, lookup, width, height) {
     category = (i) => first.labels[i] || String(i + 1);
   const tone = (i) => palette[i % palette.length];
   const top = chart.title ? 44 : 16,
-    bottom = h - (chart.legend ? 56 : 32),
-    left = bar ? 84 : 62,
+    bottom = h - (chart.legend ? 56 : 32) - (chart.xTitle ? 14 : 0),
+    left = (bar ? 84 : 62) + (chart.yTitle ? 12 : 0),
     right = w - 18;
+  if (chart.xTitle) label((left + right) / 2, bottom + 30, clip(chart.xTitle, 32), { "font-weight": 600 });
+  if (chart.yTitle)
+    label(13, (top + bottom) / 2, clip(chart.yTitle, 20), {
+      transform: "rotate(-90 13 " + (top + bottom) / 2 + ")",
+      "font-weight": 600,
+    });
   const count = data.reduce((n, s) => Math.max(n, s.values.length), 0);
   if (chart.title)
     label(w / 2, 25, clip(chart.title, Math.floor(w / 14)), {
@@ -171,6 +182,67 @@ export function chartSvg(chart, lookup, width, height) {
       min = Math.min(min, v);
       max = Math.max(max, v);
     }
+  if (kind === "radar" && count) {
+    const cx = w / 2,
+      cy = (top + bottom) / 2,
+      radius = Math.max(2, Math.min(right - left, bottom - top) / 2 - 8);
+    const point = (i, t) => [
+      cx + radius * t * Math.sin((i * 2 * Math.PI) / count),
+      cy - radius * t * Math.cos((i * 2 * Math.PI) / count),
+    ];
+    const line = (attrs) => add("polygon", attrs);
+    const indices = Array.from({ length: Math.min(count, 512) }, (_, i) =>
+      Math.floor((i * count) / Math.min(count, 512))
+    );
+    for (const t of [0.25, 0.5, 0.75, 1])
+      line({ points: indices.map((i) => point(i, t).join(",")).join(" "), fill: "none", stroke: "#d6e2ea" });
+    for (const i of indices)
+      if (i % Math.ceil(count / 12) === 0) {
+        const [x, y] = point(i, 1);
+        add("line", { x1: cx, y1: cy, x2: x, y2: y, stroke: "#d6e2ea" });
+        label(...point(i, 1.2), clip(category(i), 7));
+      }
+    data.forEach((s, j) => {
+      const pts = indices.map((i) => point(i, ((s.values[i] || 0) - min) / (max - min || 1)));
+      line({
+        points: pts.map((p) => p.join(",")).join(" "),
+        fill: s.color || tone(j),
+        "fill-opacity": 0.11,
+        stroke: s.color || tone(j),
+        "stroke-width": 2,
+      });
+      if (chart.dataLabels && count < 20)
+        pts.forEach(([x, y], i) => label(x, y - 5, number.format(s.values[i])));
+    });
+    return svg;
+  }
+  const stacked = chart.grouping === "stacked" && (bar || kind === "column");
+  const posTotals = new Map(),
+    negTotals = new Map();
+  if (stacked) {
+    for (const s of data)
+      s.values.forEach((n, i) => {
+        if (n === null) return;
+        const sums = n >= 0 ? posTotals : negTotals,
+          sum = (sums.get(i) || 0) + n;
+        sums.set(i, sum);
+        min = Math.min(min, sum);
+        max = Math.max(max, sum);
+      });
+    posTotals.clear();
+    negTotals.clear();
+  }
+  const scatter = kind === "scatter";
+  const xValue = (s, i) => (Number.isFinite(Number(s.labels[i])) ? Number(s.labels[i]) : i + 1);
+  let xMin = Infinity,
+    xMax = -Infinity;
+  if (scatter)
+    for (const s of data)
+      for (let i = 0; i < s.values.length; i++) {
+        const v = xValue(s, i);
+        xMin = Math.min(v, xMin);
+        xMax = Math.max(v, xMax);
+      }
   const rough = (max - min || 1) / 4,
     unit = 10 ** Math.floor(Math.log10(rough)),
     step = Math.ceil(rough / unit) * unit;
@@ -180,7 +252,8 @@ export function chartSvg(chart, lookup, width, height) {
   const ratio = (bar ? right - left : bottom - top) / (hi - lo),
     zero = bar ? left - lo * ratio : top + hi * ratio;
   const dx = (bar ? bottom - top : right - left) / count,
-    widthPerSeries = (dx * 0.68) / data.length;
+    widthPerSeries =
+      (dx * 0.68) / (stacked ? 1 : kind === "combo" ? Math.max(1, data.length - 1) : data.length);
   for (let i = 0; i <= 6; i++) {
     const v = lo + step * i;
     if (v > hi + 0.01 * step) break;
@@ -197,7 +270,10 @@ export function chartSvg(chart, lookup, width, height) {
     );
   }
   const stride = Math.max(1, Math.ceil((bar ? 18 : 56) / dx));
-  for (let i = 0; i < count; i += stride) {
+  if (scatter)
+    for (let i = 0; i <= 4; i++)
+      label(left + ((right - left) * i) / 4, bottom + 18, number.format(xMin + ((xMax - xMin) * i) / 4));
+  for (let i = 0; !scatter && i < count; i += stride) {
     const u = (i + 0.5) * dx;
     label(
       bar ? left - 8 : left + u,
@@ -209,7 +285,7 @@ export function chartSvg(chart, lookup, width, height) {
   data.forEach((s, j) => {
     const fill = s.color || tone(j),
       area = kind === "area",
-      curve = area || kind === "line";
+      curve = area || kind === "line" || scatter || (kind === "combo" && j === data.length - 1);
     let points = [];
     function flush() {
       if (!points.length) return;
@@ -230,19 +306,32 @@ export function chartSvg(chart, lookup, width, height) {
         continue;
       }
       const amount = ratio * v,
-        offset = (i + 0.16) * dx + widthPerSeries * j;
+        offset = (i + 0.16) * dx + widthPerSeries * (stacked ? 0 : j);
+      const bucket = v >= 0 ? posTotals : negTotals;
+      const base = stacked ? bucket.get(i) || 0 : 0;
+      if (stacked) bucket.set(i, base + amount);
+      const axis = zero + (bar ? base : -base);
       let node;
       if (curve) {
-        const x = left + (i + 0.5) * dx,
+        const x = scatter
+            ? left + ((right - left) * (xValue(s, i) - xMin)) / (xMax - xMin || 1)
+            : left + (i + 0.5) * dx,
           y = zero - amount;
         points.push([x, y]);
-        if (count <= 60) node = add("circle", { cx: x, cy: y, r: 3, fill });
+        if (chart.dataLabels && count <= 45) label(x, y - 6, number.format(v));
+        if (count <= 60 || scatter) node = add("circle", { cx: x, cy: y, r: 3, fill });
       } else {
         const side = Math.max(1, widthPerSeries - 1);
+        if (chart.dataLabels && count <= 45)
+          label(
+            bar ? axis + amount + (v >= 0 ? 12 : -12) : left + offset + side / 2,
+            bar ? top + offset + side / 2 + 4 : axis - amount + (v >= 0 ? -4 : 12),
+            number.format(v)
+          );
         node = add("rect", {
           ...(bar
-            ? { x: zero + Math.min(0, amount), y: top + offset, width: Math.abs(amount), height: side }
-            : { x: left + offset, y: zero - Math.max(0, amount), width: side, height: Math.abs(amount) }),
+            ? { x: axis + Math.min(0, amount), y: top + offset, width: Math.abs(amount), height: side }
+            : { x: left + offset, y: axis - Math.max(0, amount), width: side, height: Math.abs(amount) }),
           fill,
           rx: 1,
         });

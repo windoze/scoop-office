@@ -7,6 +7,7 @@ import scoop.platform.system.OsString
 import scoop.graphics.text.InlineKey
 import scoop.office.OfficeFile
 import scoop.document.editing.SaveHistory
+import scoop.document.editing.EditAccess
 import scoop.surface.*
 import scoop.text.*
 import scoop.text.layout.*
@@ -153,6 +154,10 @@ internal class WordPane(private val bridge: OfficeBridge, initial: Story) : Offi
         if (bridge.reading) modeChanged()
     }
 
+    fun connectText(id: String, actor: String, scope: ByteRange, access: EditAccess): WordPort {
+        if (session.closed || bridge.reading) throw IllegalArgumentException(Some("Disconnected"))
+        return WordPort(session.editor, id, actor, scope, access) { session.update() }
+    }
     public override val history: SaveHistory get() = session.editor.saveHistory
 
     public override fun view(): View = when (reader) {
@@ -168,6 +173,7 @@ internal class WordPane(private val bridge: OfficeBridge, initial: Story) : Offi
     public override fun modeChanged() {
         if (session.closed) return
         if (bridge.reading) {
+            session.editor.journal.revoke()
             if (reader?.book?.count != None) return
             session.editor.cancelPreedit()
             session.actions.pad?.input?.cancelPreedit()
@@ -211,6 +217,7 @@ internal class WordPane(private val bridge: OfficeBridge, initial: Story) : Offi
 
     public override fun close() {
         if (session.closed) return
+        session.editor.journal.revoke()
         session.closed = true
         bridge.commitDraft = {}
         session.scroll.request = { _, _ -> Unit }
@@ -386,7 +393,8 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
     private val ribbon = OfficeRibbon(scope)
     private var autoFocus = true
     private var search: WordFindBar? = None
-    private val finding: Boolean get() = tabs[session.tab] == "查找"
+    private val prompting: Boolean get() = search?.prompting == Some(true)
+    private val finding: Boolean get() = tabs[session.tab] == "查找" || prompting
     private fun attachSearch(): WordFindBar {
         when (search) {
             case Some(val existing) -> return existing
@@ -394,14 +402,34 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
         }
         val bar = WordFindBar(scope, session.find) { command ->
             if (!session.closed && !session.bridge.reading) {
-                session.find.run(command)
+                if (command.startsWith("prompt."))
+                    finishPrompt(command == "prompt.accept")
+                else
+                    session.find.run(command)
                 session.update()
             }
         }
         search = Some(bar)
         return bar
     }
+    private fun finishPrompt(accept: Boolean) {
+        val bar = search ?: return
+        if (!bar.prompting) return
+        val name = bar.title
+        val payload = bar.value
+        bar.closePrompt()
+        area?.requestFocus()
+        if (accept && !session.closed && !session.bridge.reading) {
+            if (name == "设置作者")
+                session.actions.message = wordKit.execute(session.actions, "review.author", payload)
+            else
+                action(name, Some(payload))
+            publish()
+        }
+        scope.requestLayout()
+    }
     private fun openFind() {
+        if (prompting) finishPrompt(false)
         for (i in 0L..<tabs.size)
             if (tabs[i] == "查找") session.tab = i
         attachSearch().activate()
@@ -503,7 +531,7 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
         }
     }
 
-    private fun action(name: String) {
+    private fun action(name: String, answer: String? = None) {
         if (name == "打开") {
             session.bridge.open();
             return
@@ -561,30 +589,26 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
             )
             return
         }
-        val text = if (name ==
-            "脚注" ||
-            name ==
-            "尾注" ||
-            name ==
-            "锚定框" ||
-            name ==
-            "自定编号" ||
-            name ==
-            "页眉" ||
-            name ==
-            "页脚" ||
-            name ==
-            "批注" ||
-            name ==
-            "文本框" ||
-            name ==
-            "链接" ||
-            name ==
-            "回复批注"
-        )
-            scope.nativeWindow.clipboard.readText() ?: ""
-        else
-            ""
+        if (answer ==
+            None &&
+            "|脚注|尾注|锚定框|自定编号|页眉|页脚|批注|文本框|链接|回复批注|设置作者|".contains("|" + name + "|")
+        ) {
+            if ((name == "批注" || name == "链接") && editor.range.start == editor.range.end) {
+                session.actions.message = "请先选中文字";
+                return
+            }
+            val initial = when (name) {
+                case "设置作者" -> session.actions.editor.review.author
+                case "页眉" -> editor.doc.paper.header
+                case "页脚" -> editor.doc.paper.footer
+                else -> ""
+            }
+            attachSearch().openPrompt(name, initial)
+            session.actions.message = ""
+            scope.requestLayout()
+            return
+        }
+        val text = answer ?: ""
         val page = if (name == "文本框") {
             val current = frame?.book?.bodyPage(session.page) ?: None
             if (current == None) {
@@ -766,6 +790,7 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
                     Some(true)
                 )
                     return true
+                if (prompting) finishPrompt(false)
                 area!!.requestFocus()
                 if (!pointer(
                     view,
@@ -879,7 +904,10 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
                         case Character("i") -> action("斜体")
                         case Character("u") -> action("下划线")
                         case Character("l") -> action("居左")
-                        case Character("e") -> action("居中")
+                        case Character("e") -> action(if (key.modifiers.shift) "修订" else "居中")
+                        case Character("k") -> action("链接")
+                        case Character("j") -> action("两端")
+                        case Character(" ") -> action("清除格式")
                         case Character("r") -> action("居右")
                         case Character("g") ->
                             session.find.run(if (key.modifiers.shift) "find.prev" else "find.next")
@@ -1118,6 +1146,11 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
             b.quick("上一页", "上一页", 62.0)
         }
         b.tabs(tabs, session.tab)
+        if (prompting) {
+            b.tool("prompt.accept", "确认", kind = "primary")
+            b.tool("prompt.cancel", "取消")
+            return b
+        }
         if (session.tab != 0L) {
             for (i in 0L..<tools[session.tab].size) {
                 val name = tools[session.tab][i]
@@ -1143,6 +1176,8 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
             b.tool("粘贴", "粘贴")
             b.tool("复制", "复制", enabled = editor.range.start != editor.range.end)
             b.tool("剪切", "剪切", enabled = editor.range.start != editor.range.end)
+            b.tool("格式刷", "格式刷");
+            b.tool("应用格式", "应用格式")
             b.gap()
             b.tool("font", "字体", kind = "family", value = family)
             b
@@ -1173,6 +1208,11 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
     private fun choose(item: BarItem) {
         if (session.closed || session.bridge.reading) return
         val name = item.id
+        if (prompting) {
+            finishPrompt(name == "prompt.accept");
+            session.update();
+            if (name.startsWith("prompt.")) return
+        }
         if (input !== editor && (item.tab >= 0L || name == "上一页" || name == "下一页")) {
             session.actions.message = "请先确认或取消当前公式"
             scope.requestFrame()
@@ -1190,11 +1230,10 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
         if (name.startsWith("find."))
             session.find.run(name)
         else if (item.kind == "command") {
-            val payload = if (name == "review.author")
-                scope.nativeWindow.clipboard.readText() ?: ""
+            if (name == "review.author")
+                action("设置作者")
             else
-                ""
-            session.actions.message = wordKit.execute(session.actions, name, payload)
+                session.actions.message = wordKit.execute(session.actions, name, "")
         } else
             when (name) {
                 case "粘贴" -> {

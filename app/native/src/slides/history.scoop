@@ -64,6 +64,21 @@ internal class DeckPort(
     val view = port.view()
     val nextSequence: Long get() = port.nextSequence
     val revision: Long get() = port.revision
+    val reviewVersion: Long get() = port.reviewVersion
+    fun reviewsSince(after: Long): Array<ReviewEvent<PresentationPatch>>? = port.reviewsSince(after)
+    fun suggestion(n: Long): EditReceipt<PresentationPatch>? = port.suggestion(n)
+    fun submitReading(
+        n: Long,
+        base: Long,
+        patch: PresentationPatch,
+        reads: Array<PresentationPatch>
+    ): EditReceipt<PresentationPatch> = publish(port.submitReading(n, base, patch, reads))
+    fun suggestReading(
+        n: Long,
+        base: Long,
+        patch: PresentationPatch,
+        reads: Array<PresentationPatch>
+    ): EditReceipt<PresentationPatch> = port.suggestReading(base, patch, reads, n)
     fun context(patch: PresentationPatch): EditExcerpt? = port.context(patch)
     fun receipt(sequence: Long): EditReceipt<PresentationPatch>? = port.receipt(sequence)
     fun around(revision: Long): Array<EditEvent<PresentationPatch>>? = port.around(revision)

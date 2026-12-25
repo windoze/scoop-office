@@ -102,12 +102,19 @@ export default async function presentation(page, url) {
     const proposed = writer.suggest(1, revision, [
       { slide: doc.slides[0].uid, field: "notes", value: "审核后显示" },
     ]);
-    writer.close();
     const before = editor.snapshot().revision;
     const accepted = editor.accept(1, proposed.proposal.id);
     const events = editor.read(revision).events;
+    const outcome = writer.suggestion(1);
+    const abandoned = writer.suggest(2, accepted.revision, [
+      { slide: doc.slides[0].uid, field: "notes", value: "撤回的任务" },
+    ]);
+    writer.close();
+    const cancelled = editor.accept(2, abandoned.proposal.id);
     editor.close();
     return [
+      outcome.state,
+      cancelled.applied,
       proposed.code,
       before === revision,
       accepted.author.actor,
@@ -115,7 +122,10 @@ export default async function presentation(page, url) {
       accepted.revision - revision,
     ];
   });
-  assert.deepEqual(review, ["PendingReview", true, "assistant", "reviewer", 1]);
+  assert.deepEqual(review, ["Accepted", false, "PendingReview", true, "assistant", "reviewer", 1]);
+  await page.click("#panel-undo");
+  assert.notEqual((await state()).document.slides[0].notes, "审核后显示");
+  await page.click("#panel-redo");
   assert.equal((await state()).document.slides[0].notes, "审核后显示");
   await page.locator("#formats").selectOption("pptx");
   const downloaded = page.waitForEvent("download");
@@ -124,7 +134,7 @@ export default async function presentation(page, url) {
   await page.waitForFunction(() => !document.querySelector("#download").disabled);
   await page.locator("#source").setInputFiles("authoring.pptx");
   await page.waitForFunction(() => document.querySelector("#name").value === "authoring");
-  assert.equal((await submit(3, r.revision, edit)).code, "NoPermission");
+  assert.equal((await submit(3, r.revision, edit)).code, "Disconnected");
   await tab("设计");
   assert.equal(
     await page.locator(".sl-options").getByText("夜幕", { exact: true }).getAttribute("aria-pressed"),

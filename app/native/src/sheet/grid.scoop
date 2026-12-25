@@ -155,6 +155,11 @@ private fun sheetExtent(
 internal class SheetPage(initial: XlsxSheet) {
     var info = initial.{cells: []}
     private val store = HashMap<Long, XlsxCell>()
+    private var highlights = HashMap<Long, XlsxHighlight>()
+    fun highlight(r: Long, c: Long): XlsxHighlight? = highlights[sheetKey(r, c)]
+    fun rebuildHighlights() {
+        if (info.rules.size == 0L) highlights.clear() else highlights = xlsxHighlights(snapshot())
+    }
     private val formulas = HashMap<Long, Boolean>()
     private var order: Array<Long>? = None
     val count: Long get() = store.size

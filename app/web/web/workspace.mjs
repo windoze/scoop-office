@@ -1,3 +1,4 @@
+import { workbookConnections } from "./workbook-sources.mjs";
 import { SlideSources } from "./presentation.mjs";
 import { exportFile } from "./home.mjs";
 import { mountSheet, sheetExample } from "./sheet.mjs";
@@ -36,8 +37,20 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
   function sources(doc) {
     return (doc.sources ??= new SlideSources(
       doc.model,
-      (receipt) => {
+      (receipt,ticket,fromWorkspace) => {
+        const before=doc.point;
         doc.point = Symbol();
+        if(ticket&&!fromWorkspace){
+          if(receipt.intent==="accept"){
+            doc.undo.push({ticket,before,after:doc.point});
+            if(doc.undo.length>80)doc.undo.shift();
+            doc.redo.length=0;
+          }else{
+            const from=ticket.undone?doc.undo:doc.redo,to=ticket.undone?doc.redo:doc.undo;
+            const i=from.findIndex(item=>item.ticket===ticket);
+            if(i>=0)to.push(...from.splice(i,1));
+          }
+        }
         doc.sample = false;
         if (current === "slide") {
           view?.remote?.(receipt);
@@ -46,6 +59,44 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
       },
       () => doc !== documents.slide || busy || reading()
     ));
+  }
+  const calculate=input=>call("sheetCalc","",[],input).then(v=>JSON.parse(v.source));
+  function bump(doc,scope){
+    doc.revision=(doc.revision??0)+1;
+    if(scope?.structure)doc.structure=(doc.structure??0)+1;
+  }
+  function publishBatch(doc,{areas,apply,undo},accepted){
+    const before=doc.point;
+    apply();
+    doc.point=Symbol();
+    bump(doc);
+    doc.sample=false;
+    const scope={areas};
+    if(accepted){
+      doc.undo.push({apply,undo,before,after:doc.point,scope});
+      if(doc.undo.length>80)doc.undo.shift();
+      doc.redo.length=0;
+    }else{
+      // A direct commit is outside the user's undo stack. Keep only entries
+      // whose inverse cannot touch those cells. Re-key old save points too.
+      const clashes=item=>item.scope?.structure||item.scope?.styleTable||
+        item.scope?.areas?.some(a=>areas.some(b=>a.page===b.page&&[...a.ids].some(id=>b.ids.has(id))));
+      for(const branch of [doc.undo,doc.redo]){
+        const index=branch.findLastIndex(clashes);
+        if(index>=0)branch.splice(0,index+1);
+        let cursor=doc.point;
+        for(let i=branch.length-1;i>=0;i--){
+          const item=branch[i],next=Symbol();
+          item.before=branch===doc.undo?next:cursor;
+          item.after=branch===doc.undo?cursor:next;
+          cursor=next;
+        }
+      }
+    }
+    if(current==="sheet"){
+       view.refresh();
+       refresh();
+    }
   }
   function redraw() {
     view?.destroy?.();
@@ -61,7 +112,7 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
       if (collaborative) {
         event = collaborative.local(apply, "change", undefined, scope);
         if (!event) return;
-      } else apply();
+      } else {apply();bump(doc,scope);}
       const before = doc.point;
       doc.point = Symbol();
       doc.undo.push({ apply, undo, event, scope, before, after: doc.point });
@@ -76,7 +127,7 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
       toolbar,
       model: doc.model,
       media: doc.media,
-      calculate: input => call("sheetCalc", "", [], input).then(v => JSON.parse(v.source)),
+      calculate,
       reading: reading(),
       change,
       notify,
@@ -91,7 +142,13 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
       to = redo ? doc.undo : doc.redo;
     const item = from.pop();
     if (!item) return;
-    if (current === "slide") {
+    if(item.ticket){
+      if(!item.ticket.run(redo)){
+         from.push(item);
+         notify("此建议之后有冲突修改，无法安全撤销或重做。");
+         return;
+      }
+    }else if (current === "slide") {
       const event = doc.sources.local(
         redo ? item.apply : item.undo,
         redo ? "redo" : "undo",
@@ -106,6 +163,7 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
       item.event = event;
     } else if (redo) item.apply();
     else item.undo();
+    if(current==="sheet")bump(doc,item.scope);
     to.push(item);
     doc.point = redo ? item.after : item.before;
     view.refresh();
@@ -114,7 +172,11 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
   function show(k, replacement) {
     if (busy && !replacement) return;
     documents[current].name = $("name").value;
-    if (replacement) documents[k] = replacement;
+    if (replacement) {
+      documents[k]?.sources?.close();
+      documents[k]?.workbook?.close();
+      documents[k] = replacement;
+    }
     if (!documents[k]) documents[k] = example(k, false);
     current = k;
     document.body.dataset.family = k;
@@ -154,7 +216,10 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
     busy = true;
     status();
     try {
-      const { bytes } = await call("panelSave", ext, [], JSON.stringify(doc.model));
+      const data = current === "sheet"
+        ? { ...doc.model, localMillis: Date.now() - new Date().getTimezoneOffset() * 60000 }
+        : doc.model;
+      const { bytes } = await call("panelSave", ext, [], JSON.stringify(data));
       if (!bytes?.length) throw new Error("没有可下载的内容");
       const name = ($("name").value.trim() || "Scoop Office") + "." + ext;
       const saved = await exportFile(name, new Blob([bytes], { type:"application/octet-stream" }), notify);
@@ -186,6 +251,17 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
     get current() { return current; }, get busy() { return busy; },
     dirty: () => dirty(current), anyDirty: () => Object.keys(documents).some(dirty),
     open, show, download, redraw, history,
+    revoke(){
+      documents.slide?.sources?.revoke();
+      documents.sheet?.workbook?.close();
+      if(documents.sheet)delete documents.sheet.workbook;
+    },
+    connectWorkbook(source,access){
+      const doc=documents.sheet;
+      if(!doc)throw Error("请先打开工作簿");
+      doc.workbook??=workbookConnections(doc,calculate,()=>doc!==documents.sheet||busy||reading()||current!=="sheet",(change,accepted)=>publishBatch(doc,change,accepted));
+      return doc.workbook.connect(source,access);
+    },
     connectPresentation(source,access){
       if(!documents.slide)throw Error("请先打开演示文稿");
       return sources(documents.slide).connect(source,access);

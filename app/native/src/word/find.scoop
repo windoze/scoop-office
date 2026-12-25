@@ -2,10 +2,10 @@ package scoop.examples.wordlite
 
 import scoop.graphics.*
 import scoop.graphics.text.textStyle
-import scoop.surface.FrameSubmission
+import scoop.surface.*
 import scoop.ui.*
 import scoop.ui.text.*
-import scoop.window.Utf8Selection
+import scoop.window.*
 
 /** Search fields have independent composition, clipboard and undo state. Only
  * an actual replacement is committed to the document's editing history. */
@@ -95,17 +95,74 @@ internal class WordFindBar(
     }
     private val query = field(state.query, "查找文字", "find.next")
     private val replacement = field(state.replacement, "替换为", "find.replace")
+    private var draft = TextEditorState()
+    private var label = ""
+    val prompting: Boolean get() = label != ""
+    val title: String get() = label
+    val value: String get() = draft.committedText
+    private var promptFocus = false
+    private val prompt = field(draft, "输入内容", "prompt.accept")
+    private val keys = scope
+        .createArea { ctx, event ->
+            if (ctx.phase == RoutedPhase.Capture && prompting && !draft.isComposing)
+                when (event) {
+                    case Keyboard(val key) ->
+                        if (key.state ==
+                            ElementState.Pressed &&
+                            key.logicalKey ==
+                            LogicalKey.Named(NamedKey.Escape)
+                        ) {
+                            ctx.consume();
+                            submit("prompt.cancel")
+                        }
+                    case _ -> Unit
+                }
+        }
+    init {
+        prompt.area.scope.parent = Some(keys.scope)
+    }
+    fun openPrompt(name: String, initial: String) {
+        draft = TextEditorState()
+        draft.replaceAll(initial, Some(Utf8Selection(0L, initial.byteLength)))
+        label = name
+        val hint = when (name) {
+            case "链接" -> "输入完整网址，例如 https://example.org"
+            case "自定编号" -> "输入编号格式"
+            case "设置作者" -> "输入批注和修订作者姓名"
+            else -> "输入" + name + "内容，按 Enter 确认或 Esc 取消"
+        }
+        prompt
+            .update(
+                draft,
+                appearance,
+                options,
+                placeholder = hint,
+                onSubmit = { _ -> submit("prompt.accept") }
+            )
+        promptFocus = true;
+        focusQuery = false
+    }
+    fun closePrompt() {
+        label = "";
+        promptFocus = false
+    }
     private var focusQuery = false
     fun activate() {
         state.useSelection()
         focusQuery = true
     }
     private fun fieldWidth(width: Double): Double {
+        if (prompting) return if (width < 160.0) 30.0 else width - 124.0
         val available = (width - 44.0) / 2.0
         return if (available > 360.0) 360.0 else if (available < 24.0) 24.0 else available
     }
     fun focusAt(p: Point, width: Double): Boolean {
         val w = fieldWidth(width)
+        if (prompting) {
+            if (!Rect(100.0, 87.0, w, 31.0).contains(p)) return false;
+            prompt.area.requestFocus();
+            return true
+        }
         if (Rect(16.0, 87.0, w, 31.0).contains(p))
             query.area.requestFocus()
         else if (Rect(w + 28.0, 87.0, w, 31.0).contains(p))
@@ -117,7 +174,7 @@ internal class WordFindBar(
     fun measure(width: Double): WordFindLayout {
         val w = fieldWidth(width)
         val box = Constraints.tight(Size(w - 20.0, 19.0))
-        val first = query.measure(box)
+        val first = if (prompting) prompt.measure(box) else query.measure(box)
         try {
             return WordFindLayout(w, first, replacement.measure(box))
         } catch (err: Throwable) {
@@ -164,9 +221,27 @@ internal class WordFindBar(
             .draw { p ->
                 p.canvas.drawRect(Rect(0.0, 82.0, p.size.width, 44.0), Paint(Color.White))
                 p.canvas.drawRect(Rect(0.0, 125.0, p.size.width, 1.0), Paint(rule))
-                if (p.size.width >= 1024.0)
+                if (prompting)
+                    studio.label(p.canvas, label, 16.0, 94.0, 13.0, ink)
+                else if (p.size.width >= 1024.0)
                     studio.label(p.canvas, "回车查找下一处，替换留空可删除", 784.0, 94.0, 12.0, faint)
             }
+        if (prompting) {
+            drawField(context, 100.0, prompt, layout.query)
+            if (promptFocus)
+                context
+                    .onFrameComplete { frame ->
+                        if (frame.submission ==
+                            FrameSubmission.Accepted &&
+                            scope.isMounted &&
+                            prompting
+                        ) {
+                            promptFocus = false
+                            prompt.area.requestFocus()
+                        }
+                    }
+            return
+        }
         drawField(context, 16.0, query, layout.query)
         drawField(context, layout.width + 28.0, replacement, layout.replacement)
         if (focusQuery)

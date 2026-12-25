@@ -1,6 +1,7 @@
 import { fontPicker, syncFont } from "./type-controls.mjs";
 import { createHome, exportFile } from "./home.mjs";
 import { createWorkspace, documentFormat, documentName, familyOf } from "./workspace.mjs";
+import { textConnections } from "./text-sources.mjs";
 import { Session, screenCachePages } from "./session.mjs";
 import { decorate } from "./icons.mjs";
 
@@ -39,6 +40,15 @@ const workspace = createWorkspace({
     else ime.blur();
   }
 });
+const wordSources=textConnections({
+  call,apply,version:()=>state?.generation,
+  diagnose:payload=>session.view.run({kind:"diagnose",data:JSON.stringify(payload)}),
+  blocked:()=>!state||reading||fileBusy||composing||stopped||workspace.current!=="text"
+});
+export const connectText=wordSources.connect;
+export function connectWorkbook(source,access){
+  return workspace.connectWorkbook(source,access);
+}
 // Embedders supply their own transport and authenticated source identity.
 export function connectPresentation(source, access) {
   return workspace.connectPresentation(source, access);
@@ -634,11 +644,12 @@ document.addEventListener("keydown", event => {
     focusEditor();
     return;
   }
-  if (mod && ["s", "o", "f"].includes(letter)) {
+  if (mod && (["s", "o", "f"].includes(letter) || (!reading && letter === "h"))) {
     event.preventDefault();
     if (letter === "s") save("export");
     if (letter === "o") $("source").click();
-    if (letter === "f") showSearch();
+    if (letter === "f" || letter === "h") showSearch();
+    if (letter === "h" && $("query").value) $("replacement").select();
     return;
   }
   if (mod && !event.altKey && (letter === "z" || letter === "y") &&
@@ -655,7 +666,11 @@ document.addEventListener("keydown", event => {
     zoom(key==="0"?1:scale+(key==="-"?-.1:.1));return;
   }
   const shortcut = { a: "全选", b: "加粗", i: "斜体", u: "下划线",l:"居左",e:"居中",r:"居右",j:"两端" };
-  if (mod && shortcut[letter]) command(shortcut[letter]);
+  if(mod&&key===" ")command("清除格式");
+  else if(mod&&letter==="k")action("链接");
+  else if(mod&&event.altKey&&letter==="m")action("批注");
+  else if(mod&&event.shiftKey&&letter==="e")command("修订");
+  else if (mod && shortcut[letter]) command(shortcut[letter]);
   else if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(key)) {
     let name = key.replace("Arrow", "");
     if ((mod || event.altKey) && ["Left", "Right"].includes(name)) name = "Word" + name;
@@ -671,13 +686,15 @@ document.addEventListener("keydown", event => {
 });
 const ribbons = {
   开始: "字体 字号 | 加粗 斜体 下划线 删除线 高亮 字色 | 样式 | 居左 居中 居右 两端 | 项目符号 编号 行距 段距 | 缩进− 缩进+",
-  插入: "图片 表格 表头 组件 公式 编辑公式 | 文本框 锚定框 目录 | 脚注 尾注 链接 | 分页符 分栏符 | 上标 下标",
+  格式: "格式刷 应用格式 清除格式 | 单倍行距 1.5倍行距 双倍行距 段前距 段距 | 分散 升级 降级 继续编号 | 上标 下标",
+  插入: "图片 表格 表头 组件 公式 编辑公式 | 文本框 锚定框 目录 | 脚注 尾注 链接 移除链接 书签 | 分页符 分栏符 软回车 制表符 特殊符号 | 上标 下标",
   布局: "单栏 双栏 | 横向 纵向 窄边距 常规 | 页眉 页脚 | 多级编号 升级 降级 重新编号 | 段中不分 与下段同页",
-  审阅: "批注 下一批注 回复批注 解决批注 | 修订 上一修订 下一修订 接受 拒绝 | 检查文档 下个问题 应用建议 忽略",
+  审阅: "批注 下一批注 回复批注 解决批注 删除批注 | 设置作者 修订 上一修订 下一修订 接受 拒绝 全部接受 全部拒绝 | 字数统计",
+  校对: "检查文档 下个问题 应用建议 忽略",
 };
 const iconsOnly = ["加粗","斜体","下划线","删除线","高亮","字色","居左","居中","居右","两端","项目符号","编号","行距","上标","下标"];
 const questions = {
-  批注: "输入批注内容", 回复批注: "输入回复", 文本框: "输入文本框内容", 锚定框: "输入文本",
+  设置作者:"输入修订和批注的作者名",批注: "输入批注内容", 回复批注: "输入回复", 文本框: "输入文本框内容", 锚定框: "输入文本",
   页眉: "输入页眉文字", 页脚: "输入页脚文字", 脚注: "输入脚注内容", 尾注: "输入尾注内容",
   链接: "请输入完整网址", 公式: "例如 sqrt(x^2+1)/2", 编辑公式: "修改表达式后确认",
 };
@@ -694,6 +711,7 @@ function ask(title, value = "") {
   });
 }
 async function action(name) {
+  if (name === "1.5倍行距")name="1.5 倍行距";
   if (name === "图片") return $("picture").click();
   if (questions[name]) {
     try {
@@ -776,6 +794,10 @@ for (const title of Object.keys(ribbons)) {
 tab("开始");
 $("mode").onclick = () => {
   reading = !reading;
+  if(reading){
+    wordSources.revoke();
+    workspace.revoke();
+  }
   ime.readOnly = reading;
   $("mode").setAttribute("aria-pressed", reading);
   document.body.classList.toggle("reading", reading);
@@ -790,12 +812,12 @@ function showSearch() {
 }
 async function search(direction) {
   const query = $("query").value;
-  if (!query || fileBusy || !state || (direction === 2 && reading)) return;
+  if (!query || fileBusy || !state || (direction >= 2 && reading)) return;
   const started = navigation;
   try {
-    const result = await call("find", query, [current, direction], $("replacement").value);
+    const result = await call("find", query, [current, direction, Number(!$("match-case").checked), Number($("match-whole").checked)], $("replacement").value);
     $("found").textContent = result.message?.split("  ")[0] || "";
-    if (direction !== 2) result.message = "";
+    if (direction < 2) result.message = "";
     apply(result, false, started === navigation);
   } catch (error) { notify(error.message); }
 }
@@ -803,6 +825,8 @@ $("search").onclick = showSearch;
 $("find").onsubmit = event => { event.preventDefault(); search(0); };
 $("query").oninput = () => { $("found").textContent = ""; };
 $("prev").onclick = () => search(1);
+$("match-case").onchange = $("match-whole").onchange = $("query").oninput;
+$("replace-one").onclick = () => search(3);
 $("replace").onclick = () => search(2);
 $("dismiss").onclick = () => { $("find").hidden = true; focusEditor(); };
 
@@ -824,6 +848,7 @@ async function replaceDocument(kind, file, ext = "") {
   try {
     const data = file ? new Uint8Array(await file.arrayBuffer()) : "";
     const next = await call(kind, ext, [], data);
+    wordSources.revoke(true);
     if (workspace.current !== "text") workspace.show("text");
     $("formats").value = kind === "open" ? documentFormat(ext) : "docx";
     $("formats").onchange();

@@ -52,7 +52,7 @@ internal class SheetFrame(
         val b = OfficeBand(size.width, Color(0.047, 0.425, 0.300), Color(0.839, 0.953, 0.907))
         val s = book.style(p.selected?.style ?: 0L)
         b.quick("add", "新建工作表", 104.0)
-        b.tabs(["开始", "单元格", "公式", "数字", "图表", "工作表"], tab)
+        b.tabs(["开始", "单元格", "公式", "数字", "图表", "数据", "条件格式", "图表设计", "工作表"], tab)
         when (tab) {
             case 0L -> {
                 b.tool("undo", "撤销", enabled = book.history.canUndo)
@@ -170,16 +170,78 @@ internal class SheetFrame(
                 b.tool("chart-pie", "饼图", chart?.kind == Some("pie"), value = "pie")
                 b.tool("chart-doughnut", "圆环图", chart?.kind == Some("doughnut"), value = "doughnut")
                 b.gap()
+                b.tool("chart-scatter", "散点图", chart?.kind == Some("scatter"), value = "scatter")
+                b.tool("chart-radar", "雷达图", chart?.kind == Some("radar"), value = "radar")
+                b.tool("chart-combo", "组合图", chart?.kind == Some("combo"), value = "combo")
                 b.tool("chartTitle", "编辑标题", enabled = chart?.kind != None)
                 b.tool("legend", "图例", chart?.legend == Some(true), enabled = chart?.kind != None)
                 b.tool("remove", "删除图表", enabled = chart?.kind != None)
             }
 
+            case 5L -> {
+                b.tool("sortAsc", "首列升序");
+                b.tool("sortDesc", "首列降序");
+                b.gap()
+                b.tool("pivot-sum", "透视表 · 求和");
+                b.tool("pivot-count", "透视计数");
+                b.tool("pivot-average", "透视平均")
+                b.tool("pivot-min", "最小值");
+                b.tool("pivot-max", "最大值");
+                b.tool("crossPivot", "行列透视")
+                b.tool("pivot-refresh", "刷新透视表", enabled = p.info.pivots.size > 0L)
+            }
+
+            case 6L -> {
+                b.tool("greater", "大于…");
+                b.tool("less", "小于…");
+                b.tool("equal", "等于…")
+                b.tool("contains", "包含文字…");
+                b.tool("expression", "使用公式…")
+                b.tool("cf-top10", "前十项");
+                b.tool("cf-bottom10", "后十项")
+                b.tool("cf-aboveAverage", "高于平均值");
+                b.tool("cf-belowAverage", "低于平均值")
+                b.tool("cf-duplicateValues", "重复值");
+                b.tool("cf-uniqueValues", "唯一值");
+                b.gap()
+                b.tool("cf-dataBar", "数据条");
+                b.tool("cf-colorScale", "色阶");
+                b.tool("cf-clear", "清除规则")
+            }
+
+            case 7L -> {
+                val chart = p.selectedChart
+                val enabled = chart?.kind != None
+                b.tool("chartTitle", "图表标题", enabled = enabled)
+                b.tool("labels", "数据标签", chart?.dataLabels == Some(true), enabled = enabled)
+                b.tool("legend", "图例", chart?.legend == Some(true), enabled = enabled)
+                b.tool("axisX", "横轴标题", enabled = enabled);
+                b.tool("axisY", "纵轴标题", enabled = enabled)
+                b
+                    .tool(
+                        "stacked",
+                        "堆叠",
+                        chart?.grouping == Some("stacked"),
+                        enabled = chart?.kind == Some("column") || chart?.kind == Some("bar")
+                    )
+                b.tool("remove", "删除图表", enabled = enabled)
+            }
+
             else -> {
                 b.tool("add", "新建工作表", kind = "primary")
+                b.tool("renameSheet", "重命名…")
+                b.tool("copySheet", "复制工作表…")
+                b.tool("sheet-moveLeft", "左移", enabled = book.active > 0L)
+                b.tool("sheet-moveRight", "右移", enabled = book.active < book.pages.size - 1L)
+                b.tool("sheet-remove", "删除工作表", enabled = book.pages.size > 1L)
+                b.gap()
+                b.tool("sheet-insertRows", "插入行")
+                b.tool("sheet-insertColumns", "插入列")
+                b.tool("sheet-deleteRows", "删除行")
+                b.tool("sheet-deleteColumns", "删除列")
+                b.gap()
                 b.tool("address", "定位单元格")
                 b.tool("select", "选中数据区")
-                b.gap()
                 b.tool("prev", "向左滚动标签", enabled = firstTab > 0L)
                 b.tool("next", "向右滚动标签", enabled = visibleEnd < book.pages.size)
             }

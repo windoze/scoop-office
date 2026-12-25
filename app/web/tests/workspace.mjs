@@ -81,11 +81,78 @@ export default async (page) => {
   await history(() => click("#panel-redo"), 6);
   await history(() => page.keyboard.press("Control+z"), originalLength);
   await history(() => page.keyboard.press("Control+Shift+z"), 6);
+  const textPort = await page.evaluateHandle(async () => {
+    const { connectText } = await import(document.querySelector('script[src$="/editor.mjs"]').src);
+    return connectText({ actor: "proof", instance: "typos" }, { from: 6, to: 12, suggest: true, review: true });
+  });
+  const proof = await textPort.evaluate(async (p) => {
+    const read = await p.read(),
+      ref = await p.find("编辑"),
+      writes = [{ ref, text: "共同编辑" }];
+    const preview = await p.preview(writes),
+      geometry = await p.geometry(ref),
+      compare = await p.compare(writes);
+    const { isolated, png } = await p.image(ref);
+    const pending = await p.suggest(1, writes),
+      accepted = await p.accept(1),
+      repeat = await p.suggest(1, writes);
+    return {
+      read,
+      ref,
+      preview,
+      geometry,
+      compare,
+      pending,
+      accepted,
+      repeat,
+      isolated,
+      image: png?.[0],
+      reviews: p.reviews().events.length,
+      final: await p.read(),
+      events: await p.events(read.revision),
+    };
+  });
+  check(
+    proof.isolated &&
+      proof.image === 137 &&
+      proof.reviews === 1 &&
+      proof.read.text === "编辑" &&
+      proof.preview.code === "Preview" &&
+      proof.geometry.boxes?.length &&
+      proof.compare.after?.boxes?.length,
+    "Incorrect scoped layout " + JSON.stringify(proof)
+  );
+  check(
+    proof.pending.code === "PendingReview" &&
+      proof.accepted.code === "Accepted" &&
+      proof.repeat.replayed &&
+      proof.final.text === "共同编辑" &&
+      proof.events.events?.length === 0,
+    "Incorrect scoped acceptance " + JSON.stringify(proof)
+  );
+  await wait(() => document.querySelector("#chars").textContent.replace(/\D/g, "") === "8");
+  await ready();
+  await history(() => click("#panel-undo"), 6);
   await click("#mode");
   check(!(await locator("#panel-undo").isVisible()), "Read-only history controls");
+  await page.keyboard.press("Control+f");
+  await locator("#query").fill("编辑");
+  await click("#next");
+  await wait(() => document.getElementById("found").textContent === "1 / 1");
+  check(!(await locator("#replace-one").isVisible()), "Read-only replacement");
+  await click("#dismiss");
   await page.keyboard.press("Control+z");
   check((await count()) === 6, "Read-only undo");
   await click("#mode");
+  check((await textPort.evaluate((p) => p.read())).code === "Disconnected", "Text access survived mode change");
+  await page.keyboard.press("Control+h");
+  await locator("#query").fill("编辑");
+  await locator("#replacement").fill("新");
+  await click("#next");
+  await wait(() => document.getElementById("found").textContent === "1 / 1");
+  await history(() => click("#replace-one"), 5);
+  await click("#dismiss");
+  await history(() => click("#panel-undo"), 6);
   await locator("#tabs button").first().click();
   await roundTrips(["docx", "doc", "odt", "wps"], async (ext) => {
     await ready();
@@ -147,6 +214,101 @@ export default async (page) => {
   const undo = async (n) => {
     for (let i = 0; i < n; i++) await click("#panel-undo");
   };
+  const wb = await page.evaluateHandle(async () => {
+    const { connectWorkbook } = await import(document.querySelector('script[src$="/editor.mjs"]').src);
+    const port = connectWorkbook(
+      { actor: "planner" },
+      { scope: [{ sheet: 1, range: [2, 1, 13, 3] }], review: true, suggest: true }
+    );
+    const cells = [
+      { sheet: 1, row: 11, column: 1, kind: "formula", value: "C3*2", style: 2 },
+      { sheet: 1, row: 11, column: 2, kind: "text", value: "已校验" },
+    ];
+    const read = () => port.read({ sheet: 1, range: [2, 2, 2, 2] });
+    return { port, cells, read };
+  });
+  const initialJob = await wb.evaluate(async ({ port, cells, read }) => {
+    const base = read().revision;
+    const preview = await port.preview(base, cells);
+    const restricted = await port.preview(base, [{ ...cells[0], value: "A1" }]);
+    const proposal = await port.suggest(1, base, cells);
+    return { preview, restricted, proposal };
+  });
+  check(
+    initialJob.preview.after?.[0]?.value === "24" &&
+      initialJob.proposal.code === "PendingReview" &&
+      initialJob.restricted.code === "Forbidden",
+    "Workbook forecast " + JSON.stringify(initialJob)
+  );
+  await dirty(false);
+  await region("C3");
+  await locator("#cell-input").fill("13");
+  await locator("#cell-input").press("Enter");
+  await render("C3", "13");
+  const checked = await wb.evaluate(async ({ port, cells, read }) => {
+    const stale = await port.accept(1);
+    const base = read().revision;
+    const pending = await port.suggest(2, base, cells);
+    const approved = await port.accept(2);
+    const replay = await port.suggest(2, base, cells);
+    return { stale, pending, approved, replay };
+  });
+  check(
+    checked.stale.reason === "PreconditionFailed" &&
+      checked.approved.code === "Accepted" &&
+      checked.replay.replayed,
+    "Workbook review " + JSON.stringify(checked)
+  );
+  await render("B12", "26");
+  await render("C12", "已校验");
+  await undo(1);
+  await render("B12", "");
+  await render("C12", "");
+  await render("C3", "13");
+  await undo(1);
+  await render("C3", "12");
+  await dirty(false);
+  await tab("worksheet");
+  await locator("#sheet-title").fill("副本 01");
+  await click('[data-worksheet="duplicate"]');
+  await wait(() => document.querySelector(".book-tabs [aria-pressed=true]")?.textContent === "副本 01");
+  await region("C3");
+  await click('[data-worksheet="insertRows"]');
+  await render("C4", "12");
+  await undo(1);
+  await render("C3", "12");
+  await locator("#sheet-title").fill("副本改名");
+  await locator("#sheet-title").press("Enter");
+  await wait(() => document.querySelector(".book-tabs [aria-pressed=true]")?.textContent === "副本改名");
+  await undo(2);
+  await dirty(false);
+  await region("A11");
+  await locator("#cell-input").fill("=SEQUENCE(2,2,3,2)");
+  await locator("#cell-input").press("Enter");
+  await render("B12", "9");
+  await region("B12");
+  await locator("#cell-input").fill("20");
+  await locator("#cell-input").press("Enter");
+  await render("B12", "9");
+  await undo(1);
+  await render("B12", "");
+  await dirty(false);
+  await region("E3:E8");
+  await tab("rules");
+  await click("#rule-bars");
+  await wait(() => document.querySelector('[data-cell="E3"]')?.style.backgroundImage.includes("gradient"));
+  await undo(1);
+  await wait(() => !document.querySelector('[data-cell="E3"]')?.style.backgroundImage);
+  await region("A2:E8");
+  await tab("analysis");
+  await click("#make-pivot");
+  await wait(() => document.querySelector(".book-tabs [aria-pressed=true]")?.textContent === "透视表1");
+  await render("A8", "总计");
+  await click("#refresh-pivot");
+  await wait(() => !document.querySelector("#refresh-pivot").disabled);
+  await undo(1);
+  if ((await locator(".book-tabs [aria-pressed=true]").innerText()) === "透视表1") await undo(1);
+  await dirty(false);
   await region("E3:E8");
   check((await locator("#sheet-info").innerText()).includes("83,740"), "Selection total");
   await tab("num");
@@ -252,6 +414,22 @@ export default async (page) => {
   await activate("slide");
   const before = "沿河而行",
     after = "沿河而行 · 复核";
+  const slideTab = (name) => locator(".sl-tabs").getByText(name, { exact: true }).click();
+  const slideAction = (name) => locator(".sl-options").getByText(name, { exact: true }).click();
+  await slideTab("表格");
+  await slideAction("插入表格");
+  await slideAction("添加行");
+  await slideAction("添加列");
+  check((await locator(".sl-frame .sl-table td").count()) === 9, "Slide table growth");
+  await undo(3);
+  await slideTab("对象");
+  await slideAction("全选对象");
+  check((await locator(".sl-frame .sl-selected").count()) > 1, "Slide multiple selection");
+  await slideAction("等宽");
+  await undo(1);
+  await dirty(false);
+  await slideTab("对象");
+  await page.keyboard.press("Escape");
   await label(before).locator("..").click();
   await page.locator(".sl-tabs").getByText("排列", { exact: true }).click();
   const left = async () =>

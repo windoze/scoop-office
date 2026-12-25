@@ -220,7 +220,12 @@ internal fun drawSlides(
                 else
                     art.paint(stage, doc.deck, doc.page, page, doc.selected, drag)
                 if (doc.editable && doc.selected >= 0L && field != "shape")
-                    selectionFrame(stage, view, drag ?: doc.shape!!)
+                    for (i in 0L..<doc.current.shapes.size) {
+                        val target = doc.current.shapes[i]
+                        if (i == doc.selected)
+                            selectionFrame(stage, view, drag ?: target)
+                        else if (doc.marked(target.id)) selectionFrame(stage, view, target)
+                    }
                 Unit
             } else
                 studio

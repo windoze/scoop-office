@@ -181,10 +181,75 @@ test("Proposals require approval and retain source, reviewer and context", () =>
   const other = author.suggest(2, session.revision, ops).proposal;
   assert(bot.submit(2, session.revision, [{ ...ops[0], value: "Direct" }]).applied);
   assert.equal(reviewer.accept(3, other.id).code, "Overlap");
-  assert.equal(reviewer.reject(other.id).code, "Rejected");
-  assert.equal(reviewer.accept(3, other.id).code, "UnknownProposal");
+  assert.equal(author.suggestion(2).state, "Refresh");
+  assert.equal(reviewer.outcome(other.id).state, "Refresh");
+  assert.equal(reviewer.pending().length, 0);
+  assert.equal(reviewer.reject(other.id).code, "Overlap");
+  assert.equal(reviewer.accept(3, other.id).code, "Overlap");
   assert.equal(first.notes, "Direct");
   assert.equal(author.suggestion(2).revision, 3);
   author.close();
   assert.equal(author.read(0).code, "Disconnected");
+});
+
+test("A note proposal depends on source text but tolerates unrelated geometry", () => {
+  const { session, first, bot } = example();
+  const author = session.connect({ actor: "ai", instance: "draft" }, { suggest: true });
+  const desk = session.connect({ actor: "me", instance: "review" }, { review: true, write: true });
+  const body = { slide: first.uid, shape: first.shapes[0].uid, field: "text" };
+  const note = { slide: first.uid, field: "notes", value: "本页预算为 10 万元。" };
+  bot.submit(1, 0, [{ ...body, value: "预算 10 万元" }]);
+  const id = author.suggest(1, 1, [note]).proposal.id;
+  bot.submit(2, 1, [{ ...body, value: "预算 12 万元" }]);
+  assert.equal(desk.accept(1, id).code, "PreconditionFailed");
+  assert.equal(first.notes, "");
+  assert.equal(author.suggestion(1).state, "Refresh");
+  const other = author.suggest(2, 2, [{ ...note, value: "本页预算为 12 万元。" }]).proposal.id;
+  bot.submit(3, 2, [{ ...body, field: "x", value: 15 }]);
+  assert(desk.accept(1, other).applied);
+  assert.equal(author.suggestion(2).state, "Accepted");
+  assert.equal(author.outcome(other).reviewer.actor, "me");
+  assert.equal(author.reviews().events.length, 2);
+  const rejected = author.suggest(3, 4, [note]).proposal.id;
+  assert.equal(desk.reject(rejected).code, "Rejected");
+  assert.equal(author.suggestion(3).state, "Rejected");
+  assert.equal(author.reviews(2).events.length, 1);
+  assert.equal(session.revision, 4);
+});
+test("Pending at the history boundary and explicitly refreshable after eviction", () => {
+  const { session, first, bot } = example();
+  const proposer = session.connect({ actor: "service", instance: "new" }, { suggest: true });
+  const desk = session.connect({ actor: "editor", instance: "review" }, { review: true, write: true });
+  const id = proposer.suggest(1, 0, [{ slide: first.uid, field: "notes", value: "old" }]).proposal.id;
+  for (let i = 1; i <= 257; i++) {
+    if (i === 257) assert.equal(desk.pending().length, 1);
+    assert(bot.submit(i, i - 1, [{ slide: first.uid, field: "name", value: String(i) }]).applied);
+  }
+  assert.equal(desk.pending().length, 0);
+  assert.equal(proposer.outcome(id).state, "Refresh");
+  assert.equal(desk.accept(1, id).code, "HistoryExpired");
+  assert.equal(proposer.suggestion(1).code, "HistoryExpired");
+});
+test("Object creation, stable movement, dependent animation and atomic deletion", () => {
+  const { first, bot } = example();
+  const ref = { slide: first.uid, shape: 23, field: "shape" };
+  const obj = { uid: 23, kind: "text", text: "Temp", x: 5, y: 3, width: 120, height: 60 };
+  const effect = { target: 23, trigger: "click", effect: "fade", duration: 300, delay: 0, exit: false };
+  const timeline = { slide: first.uid, field: "animations", value: [effect] };
+  assert(bot.submit(1, 0, [{ ...ref, value: obj }, timeline]).applied);
+  assert.equal(bot.submit(2, 1, [{ ...ref, value: null }]).code, "InvalidRange");
+  assert.equal(first.shapes.length, 2);
+  assert(bot.submit(2, 1, [{ slide: first.uid, field: "order", value: [23, first.shapes[0].uid] }]).applied);
+  assert(
+    bot.submit(3, 2, [
+      { ...ref, value: null },
+      { ...timeline, value: [] },
+    ]).applied
+  );
+  assert.equal(first.shapes.length, 1);
+  assert(bot.undo(4).applied);
+  assert.equal(first.shapes[0].uid, 23);
+  assert.equal(first.animations[0].target, 23);
+  assert(bot.redo(5).applied);
+  assert.equal(first.shapes.length, 1);
 });

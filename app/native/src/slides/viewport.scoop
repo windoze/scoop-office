@@ -87,7 +87,7 @@ internal class DeckViewport(
         val selected = doc.selected >= 0L
         val font = value?.font ?: PptxFont()
         band.quick("play", "放映", 68.0, true)
-        band.tabs(["开始", "插入", "排列", "幻灯片", "设计", "切换", "动画", "放映"], tab)
+        band.tabs(["开始", "插入", "排列", "幻灯片", "设计", "切换", "动画", "放映", "对象", "表格"], tab)
         when (tab) {
             case 0L -> {
                 band.tool("undo", "撤销", enabled = doc.history.canUndo)
@@ -288,6 +288,30 @@ internal class DeckViewport(
                         enabled = enabled && index + 1L < doc.current.animations.size
                     )
                 band.tool("fx-clear", "删除", enabled = enabled)
+            }
+
+            case 8L -> {
+                val n = doc.selectedIds().size
+                band.tool("selectAll", "全选对象")
+                band.tool("flipX", "水平翻转", enabled = selected);
+                band.tool("flipY", "垂直翻转", enabled = selected)
+                band.tool("stroke", "轮廓颜色", enabled = selected);
+                band.tool("noStroke", "无轮廓", enabled = selected)
+                band.tool("bullets", "项目符号", enabled = text);
+                band.gap()
+                band.tool("distributeX", "横向分布", enabled = n >= 3L);
+                band.tool("distributeY", "纵向分布", enabled = n >= 3L)
+                band.tool("sameWidth", "等宽", enabled = n >= 2L);
+                band.tool("sameHeight", "等高", enabled = n >= 2L)
+            }
+
+            case 9L -> {
+                val table = doc.shape?.kind == Some("table")
+                band.tool("table", "插入表格");
+                band.tool("addRow", "添加行", enabled = table);
+                band.tool("delRow", "删除末行", enabled = table)
+                band.tool("addColumn", "添加列", enabled = table);
+                band.tool("delColumn", "删除末列", enabled = table)
             }
 
             else -> {

@@ -3,7 +3,9 @@ package scoop.examples.wordlite
 import scoop.collections.*
 import scoop.document.editing.*
 import scoop.office.xlsx.*
+import scoop.office.editing.*
 import scoop.text.*
+import scoop.platform.time.SystemClock
 
 /** Preserve display-only leading zeroes and literal formulas prefixed by an
  * apostrophe. An edit invalidates any legacy binary expression tokens. */
@@ -39,6 +41,8 @@ internal struct SheetPatch(
 
 /** Dirty tracking and undo share one immutable batch per user action. Scalar edits
  * never retain an entire worksheet. Calculated caches are derived on replay. */
+internal class SheetStructureChange(val before: XlsxWorkbook, val after: XlsxWorkbook)
+
 internal struct SheetChange(
     val index: Long,
     val anchor: XlsxAddress,
@@ -50,6 +54,10 @@ internal struct SheetChange(
     val after: XlsxSheet? = None,
     val add: String = "",
     val formatOnly: Boolean = false,
+    val replaceAll: Boolean = false,
+    val structure: SheetStructureChange? = None,
+    val batch: Array<SheetDelta> = [],
+    val reorders: Boolean = false,
     val geometry: Boolean = false
 )
 
@@ -60,6 +68,12 @@ internal class SheetBook(initial: XlsxWorkbook) {
     var active = initial.active
     var reading = false
     val page: SheetPage get() = pages[active]
+    private var structure = 0L
+    var epoch = 0L
+    fun revoke() {
+        epoch += 1L
+    }
+    fun frame(): WorkbookFrame = WorkbookFrame(snapshot(), structure)
     val history = EditHistory<SheetChange?>(None, 80L)
 
     init {
@@ -80,8 +94,10 @@ internal class SheetBook(initial: XlsxWorkbook) {
     private fun recalculate() {
         recalculateXlsx(
             Array<XlsxGrid>(pages.size) { i -> pages[i].calculationGrid() },
-            original.date1904
+            original.date1904, Some(SystemClock.now().toEpochMilliseconds())
         )
+        for (p in pages)
+            p.rebuildHighlights()
     }
     val date1904: Boolean get() = original.date1904
     fun snapshot(): XlsxWorkbook = original.{
@@ -94,13 +110,46 @@ internal class SheetBook(initial: XlsxWorkbook) {
     private fun change(): SheetChange = SheetChange(active, page.anchor, page.cursor)
 
     private fun apply(step: SheetChange, forward: Boolean) {
+        if (step.structure?.before?.active !=
+            None ||
+            step.add !=
+            "" ||
+            step.replaceAll ||
+            step.reorders
+        )
+            structure += 1L
+        if (step.batch.size > 0L) {
+            for (delta in step.batch) {
+                val p = delta.patch
+                pages[delta.index].put(p.key, if (forward) p.next else p.old)
+            }
+            recalculate()
+            return
+        }
+        if (step.structure?.before?.active != None) {
+            val saved = if (forward) step.structure!!.after else step.structure!!.before
+            pages.clear()
+            for (s in saved.sheets)
+                pages.add(SheetPage(s))
+            active = saved.active
+            page.anchor = step.anchor
+            page.cursor = step.cursor
+            recalculate()
+            return
+        }
         active = step.index
         if (step.add != "") {
             if (forward) {
-                pages.add(SheetPage(XlsxSheet(step.add)))
+                pages.add(SheetPage(step.after ?: XlsxSheet(step.add)))
                 active = pages.size - 1L
             } else
                 pages.removeAt(pages.size - 1L)
+            recalculate()
+            return
+        }
+        if (step.replaceAll) {
+            val prior = if (forward) step.after else step.before
+            pages[active] = SheetPage(prior!!)
             recalculate()
             return
         }
@@ -119,7 +168,63 @@ internal class SheetBook(initial: XlsxWorkbook) {
         }
         for (item in step.patch)
             p.put(item.key, if (forward) item.next else item.old)
-        if (step.patch.size > 0L && !step.formatOnly) recalculate()
+        if ((step.patch.size > 0L && !step.formatOnly) ||
+            step.before?.merges?.size !=
+            step.after?.merges?.size
+        )
+            recalculate()
+        else if (step.before?.rules?.size != None) p.rebuildHighlights()
+    }
+
+    fun transact(patch: WorkbookPatch, accepted: Boolean, preview: Boolean = false): String {
+        if (reading) return "NoPermission"
+        val current = frame()
+        val model = WorkbookEdits()
+        val error = model.validate(current, patch)
+        if (error != None)
+            return when (error!!) {
+                case EditCode.HistoryExpired -> "HistoryExpired"
+                case EditCode.InvalidRange -> "InvalidRange"
+                case EditCode.MissingTarget -> "MissingTarget"
+                case EditCode.PreconditionFailed -> "PreconditionFailed"
+                case EditCode.Overlap -> "Overlap"
+                case EditCode.NoChange -> "NoChange"
+                else -> "Unsupported"
+            }
+        val applied = model.apply(current, patch) ?: return "CalculationFailed"
+        if (preview) return "PendingReview"
+        val after = applied.document.book.sheets
+        val lookup = HashMap<Long, Long>()
+        val cells = Array<HashMap<Long, XlsxCell>>(after.size) { i ->
+            lookup[after[i].id] = i
+            val table = HashMap<Long, XlsxCell>()
+            for (c in after[i].cells)
+                table[sheetKey(c)] = c
+            table
+        }
+        val updates = Array<SheetDelta>(patch.writes.size) { i ->
+            val w = patch.writes[i]
+            val index = lookup[w.sheet]!!
+            val key = sheetKey(w.row, w.column)
+            SheetDelta(
+                index,
+                SheetPatch(key, pages[index].cell(w.row, w.column), cells[index][key])
+            )
+        }
+        val step = change().{batch: updates}
+        if (accepted)
+            commit(step, "接受工作簿建议")
+        else {
+            history
+                .integrate(history.current) { old, other, _ ->
+                    if (blockedByBatch(old, updates) || blockedByBatch(other, updates))
+                        None
+                    else
+                        Some(other)
+                }
+            apply(step, true)
+        }
+        return "Applied"
     }
 
     private fun commit(step: SheetChange, label: String) {
@@ -136,6 +241,28 @@ internal class SheetBook(initial: XlsxWorkbook) {
         if (!reading && history.redo()) apply(history.current!!, true)
     }
 
+    fun arrangeSheet(operation: String, title: String = "") {
+        if (reading) return
+        if ((operation == "moveLeft" && active == 0L) ||
+            (operation == "moveRight" && active == pages.size - 1L) ||
+            (operation == "rename" && title.trim() == page.info.name)
+        )
+            return
+        val old = snapshot()
+        val next = editXlsxSheet(old, operation, page.selection, title)
+        if ((operation == "moveLeft" || operation == "moveRight") && next.active == active) return
+        val label = when (operation) {
+            case "rename" -> "重命名工作表"
+            case "duplicate" -> "复制工作表"
+            case "remove" -> "删除工作表"
+            case "insertRows" -> "插入行"
+            case "insertColumns" -> "插入列"
+            case "deleteRows" -> "删除行"
+            case "deleteColumns" -> "删除列"
+            else -> "移动工作表"
+        }
+        commit(change().{structure: Some(SheetStructureChange(old, next))}, label)
+    }
     fun addSheet() {
         if (reading) return
         if (pages.size >= 1024L) throw IllegalArgumentException(Some("工作表数量已达上限"))
@@ -161,7 +288,13 @@ internal class SheetBook(initial: XlsxWorkbook) {
     private fun put(batch: ArrayList<SheetPatch>, r: Long, c: Long, text: String) {
         val previous = page.cell(r, c)
         if (previous?.value == None && text == "") return
-        val base = previous ?: XlsxCell(r, c)
+        if ((previous?.spill ?: "") != "") {
+            val owner = parseXlsxAddress(previous!!.spill)
+            if (text == "" && owner != None && page.selection.includes(owner!!.row, owner!!.column))
+                return
+            throw IllegalArgumentException(Some("请编辑动态数组左上角的 " + previous!!.spill))
+        }
+        val base = (previous ?: XlsxCell(r, c)).{arrayRef: "", spill: ""}
         val format = style(base.style).numberFormat
         val day = if (format == "@") None else xlsxDateSerial(text, date1904)
         val next = if (format == "@" && text != "")
@@ -400,6 +533,7 @@ internal class SheetBook(initial: XlsxWorkbook) {
                 if (i == y && j == x) continue
                 val old = page.cell(i, j)
                 val base = page.cell(y, x)
+                if ((old?.spill ?: "") != "") throw IllegalArgumentException(Some("不能覆盖动态数组的一部分"))
                 if (old?.value == None && base?.value == None) continue
                 val next = if (base?.value == None)
                     None
@@ -409,6 +543,8 @@ internal class SheetBook(initial: XlsxWorkbook) {
                             row: i,
                             column: j,
                             formula: shiftXlsxFormula(base!!.formula, i - y, j - x),
+                            arrayRef: "",
+                            spill: "",
                             tokens: []
                         }
                     )
@@ -418,6 +554,196 @@ internal class SheetBook(initial: XlsxWorkbook) {
             commit(change().{patch: batch.toArray()}, if (down) "向下填充" else "向右填充")
     }
 
+    fun condition(kind: String, threshold: String = "") {
+        if (reading) return
+        val m = page.selection
+        val rules = ArrayList<XlsxRule>()
+        if (kind != "clear") {
+            if ((kind == "greaterThan" || kind == "lessThan") &&
+                threshold.trim().toDoubleOrNone()?.isFinite() !=
+                Some(true)
+            )
+                throw IllegalArgumentException(Some("请输入数值"))
+            val color = when (kind) {
+                case "dataBar" -> "85B4F5";
+                case "colorScale" -> "54BA88";
+                case "aboveAverage" -> "C6EFCE";
+                else -> "FFC7CE"
+            }
+            val raw = threshold.trim()
+            val value = if (kind == "top10" || kind == "bottom10")
+                "10"
+            else if (kind == "expression" && raw.startsWith("=")) raw.substring(1L) else raw
+            if ((kind == "expression" || kind == "containsText" || kind == "equal") && value == "")
+                return
+            rules
+                .add(
+                    XlsxRule(
+                        m,
+                        kind,
+                        value,
+                        "",
+                        color,
+                        if (kind == "colorScale") "FFF0B0" else "FFF2CC",
+                        if (color == "FFC7CE") "9C0006" else ""
+                    )
+                )
+        }
+        val before = page.info
+        for (r in before.rules)
+            if (kind != "clear" || !r.range.overlaps(m)) rules.add(r)
+        if (kind == "clear" && rules.size == before.rules.size) return
+        commit(
+            change().{
+                before: Some(before),
+                after: Some(before.{rules: rules.toArray()}),
+                geometry: true
+            },
+            "条件格式"
+        )
+    }
+    fun pivot(operation: String, split: Boolean = false) {
+        if (reading) return
+        val old = page.info
+        if (operation == "refresh") {
+            if (old.pivots.size != 1L) throw IllegalArgumentException(Some("在透视表工作表上刷新"))
+            val spec = old.pivots[0L]
+            for (p in pages)
+                if (p.info.name == spec.source) {
+                    val next = xlsxPivotSheet(p.snapshot(), spec, old.name)
+                    val previous = page.snapshot()
+                    val keep = ArrayList<XlsxCell>()
+                    val h = if (spec.columnField >= 0L) 2L else 1L
+                    var lastR = spec.row + h;
+                    var lastC = spec.column + 1L
+                    while (
+                        lastR <
+                            1048575L &&
+                            page.cell(lastR, spec.column)?.value !=
+                            None &&
+                            page.cell(lastR, spec.column)?.value !=
+                            Some("总计")
+                    )
+                        lastR += 1L
+                    while (
+                        lastC < 16383L && page.cell(spec.row + h - 1L, lastC + 1L)?.value != None
+                    )
+                        lastC += 1L
+                    for (c in previous.cells)
+                        if (c.row <
+                            spec.row ||
+                            c.column <
+                            spec.column ||
+                            c.row >
+                            lastR ||
+                            c.column >
+                            lastC
+                        )
+                            keep.add(c)
+                    val occupied = HashMap<Long, Boolean>()
+                    for (c in keep)
+                        occupied[sheetKey(c.row, c.column)] = true
+                    for (c in next.cells) {
+                        if (occupied[sheetKey(c.row, c.column)] == Some(true))
+                            throw IllegalArgumentException(Some("透视表扩展会覆盖其他数据"))
+                        keep.add(c)
+                    }
+                    commit(
+                        change().{
+                            before: Some(previous),
+                            after: Some(previous.{cells: keep.toArray()}),
+                            replaceAll: true
+                        },
+                        "刷新透视表"
+                    )
+                    return
+                }
+            throw IllegalArgumentException(Some("未找到透视表数据源"))
+        }
+        val box = page.selection
+        if (box.lastRow <= box.row || box.lastColumn - box.column < (if (split) 2L else 1L))
+            throw IllegalArgumentException(Some("请选择带标题行的数据区域，首列为行字段，末列为值，中间可选列字段"))
+        if (pages.size >= 1024L) throw IllegalArgumentException(Some("工作表数量已达上限"))
+        val names = HashMap<String, Boolean>()
+        for (p in pages) {
+            names[p.info.name] = true;
+            for (q in p.info.pivots)
+                names[q.name] = true
+        }
+        var i = 1L
+        while (
+            names["透视表" + i.toString()] ==
+                Some(true) ||
+                names["PivotTable" + i.toString()] ==
+                Some(true)
+        )
+            i += 1L
+        val name = "透视表" + i.toString()
+        val spec = XlsxPivot(
+            "PivotTable" + i.toString(),
+            old.name,
+            box,
+            0L,
+            box.lastColumn - box.column,
+            if (split) 1L else -1L,
+            operation
+        )
+        val next = xlsxPivotSheet(page.snapshot(), spec, name)
+        commit(change().{add: name, after: Some(next)}, "插入透视表")
+    }
+    fun sortRows(descending: Boolean) {
+        if (reading) return
+        val box = page.selection
+        checkSize(box)
+        if (box.row == box.lastRow) return
+        for (m in page.info.merges)
+            if (box.overlaps(m)) throw IllegalArgumentException(Some("请先取消合并"))
+        val numeric = ArrayList<Long>();
+        val labels = ArrayList<Long>();
+        val blanks = ArrayList<Long>()
+        for (i in box.row..box.lastRow) {
+            val first = page.cell(i, box.column)
+            if (first?.kind == Some("number"))
+                numeric.add(i)
+            else if ((first?.value ?: "") == "") blanks.add(i) else labels.add(i)
+        }
+        val order = ArrayList<Long>()
+        val numbers = numeric
+            .toArray()
+            .sortedBy { i -> page.cell(i, box.column)!!.value.toDoubleOrNone() ?: 0.0 }
+        val words = labels
+            .toArray()
+            .sortedBy { i -> page.cell(i, box.column)!!.value.uppercaseAscii() }
+        if (descending) {
+            for (i in 0L..<words.size)
+                order.add(words[words.size - 1L - i])
+            for (i in 0L..<numbers.size)
+                order.add(numbers[numbers.size - 1L - i])
+        } else {
+            for (i in numbers)
+                order.add(i);
+            for (i in words)
+                order.add(i)
+        }
+        for (i in blanks)
+            order.add(i)
+        val changes = ArrayList<SheetPatch>()
+        for (r in box.row..box.lastRow)
+            for (c in box.column..box.lastColumn) {
+                val y = order[r - box.row]
+                val orig = page.cell(r, c)
+                if ((orig?.spill ?: "") != "" || (orig?.arrayRef ?: "") != "")
+                    throw IllegalArgumentException(Some("无法排序动态数组"))
+                if (y == r) continue
+                val src = page.cell(y, c)
+                val next = if (src?.kind == None)
+                    None
+                else
+                    Some(src!!.{row: r, formula: shiftXlsxFormula(src!!.formula, r - y, 0L)})
+                changes.add(SheetPatch(sheetKey(r, c), orig, next))
+            }
+        if (changes.size > 0L) commit(change().{patch: changes.toArray(), reorders: true}, "按首列排序")
+    }
     fun chart(kind: String, title: String = "") {
         if (reading) return
         val selected = page.selectedChart
@@ -429,6 +755,11 @@ internal class SheetBook(initial: XlsxWorkbook) {
             }
             val change = when (kind) {
                 case "legend" -> chart.{legend: !chart.legend}
+                case "labels" -> chart.{dataLabels: !chart.dataLabels}
+                case "stacked" ->
+                    chart.{grouping: if (chart.grouping == "stacked") "standard" else "stacked"}
+                case "xTitle" -> chart.{xTitle: title}
+                case "yTitle" -> chart.{yTitle: title}
                 case "title" -> chart.{title: title}
                 else -> chart.{kind: kind}
             }
@@ -438,11 +769,17 @@ internal class SheetBook(initial: XlsxWorkbook) {
         if (kind == "remove" || kind == "legend" || kind == "title") return
         val r = page.selection
         checkSize(r)
-        val categories = r.column <
+        val categories = kind ==
+            "scatter" ||
+            r.column <
             r.lastColumn &&
             page.cell(r.lastRow, r.column)?.kind !=
             Some("number")
         val col = if (categories) r.column + 1L else r.column
+        if (kind == "scatter" && r.column == r.lastColumn)
+            throw IllegalArgumentException(Some("散点图需要 X 和 Y 两列数值"))
+        if (kind == "combo" && col >= r.lastColumn)
+            throw IllegalArgumentException(Some("组合图至少需要两列数值"))
         val header = r.row < r.lastRow && page.cell(r.row, col)?.kind != Some("number")
         if (r.lastColumn - col >= 255L) throw IllegalArgumentException(Some("最多可选 255 个系列"))
         var numbers = false

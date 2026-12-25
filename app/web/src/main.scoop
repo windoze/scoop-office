@@ -49,6 +49,7 @@ internal class WebEditor {
     )
     private val pages: WebPages = WebPages(studio)
     private val panels = Panels()
+    private val jobs = WordRequests()
     private var actions: Actions = Actions(Editor(sample()), Some(studio.layout))
     private val editor: Editor get() = actions.editor
     private var generation = 1
@@ -61,6 +62,7 @@ internal class WebEditor {
         // Validate before replacing the current editor and its undo history.
         if (doc.paper.width > 3000.0 || doc.paper.height > 3000.0)
             throw IllegalArgumentException(Some("此页面超出浏览器栅格尺寸限制"))
+        jobs.reset()
         actions = Actions(Editor(doc), Some(studio.layout))
         pages.reset(true)
         generation += 1
@@ -144,7 +146,7 @@ internal class WebEditor {
                 val sheet = chosen ?: return
                 if (!sheet.contains(page)) return
                 if (argument(3) == 1.0) {
-                    studio.screen(sheet, page)
+                    studio.screen(sheet, page, marks = actions.marks())
                     if (argument(4) == 0.0) geometry(sheet)
                 } else
                     output(studio.png(sheet, page), sheet.bodyPage(page) ?: page)
@@ -172,9 +174,26 @@ internal class WebEditor {
 
             case 9 -> {
                 actions.query = text
+                actions.exactCase = argument(2) == 0.0
+                actions.whole = argument(3) != 0.0
                 if (argument(1) == 2.0) {
-                    val n = e.replaceAll(text, String.fromUtf8(incoming(0)))
+                    val n = e
+                        .replaceAll(
+                            text,
+                            String.fromUtf8(incoming(0)),
+                            actions.exactCase,
+                            actions.whole
+                        )
                     actions.message = "已替换 " + n.toString() + " 处"
+                } else if (argument(1) == 3.0) {
+                    var matched = false
+                    for (r in e.matches(text, actions.exactCase, actions.whole))
+                        if (r == e.range) {
+                            e.type(String.fromUtf8(incoming(0)))
+                            matched = true
+                            break
+                        }
+                    if (!matched) actions.run("下一处", page) else actions.message = "已替换当前匹配"
                 } else
                     actions.run(if (argument(1) == 0.0) "下一处" else "上一处", page)
             }
@@ -270,8 +289,18 @@ internal class WebEditor {
 
             case 27 -> {
                 if (argument(1).toInt() != generation) return
-                val book = pages.ink(e.doc, page) ?: return
+                val book = pages.ink(e.doc, page, actions.marks()) ?: return
                 geometry(book)
+                return
+            }
+
+            case 30 -> {
+                reply(3, jobs.run(e, text, String.fromUtf8(incoming(0))))
+                if (before == e.documentVersion) return
+            }
+
+            case 31 -> {
+                reply(3, diagnoseStory(e, studio, String.fromUtf8(incoming(0))))
                 return
             }
 
@@ -307,7 +336,8 @@ internal class WebEditor {
 
             else -> throw IllegalArgumentException()
         }
-        if (e === editor && before != e.documentVersion) {
+        val annotations = command == 8 && "|检查文档|忽略|加入词典|清除标记|".contains("|" + text + "|")
+        if (e === editor && (before != e.documentVersion || annotations)) {
             pages.reset(false, if (command == 6 || command == 7) page else -1L)
             generation += 1
         }

@@ -274,8 +274,27 @@ internal class SheetPainter {
         val area = frame.box(range)
         if (area.width <= 0.0 || area.height <= 0.0) return
         val cell = frame.p.cell(range.row, range.column)
-        val style = frame.book.style(cell?.style ?: 0L)
+        val base = frame.book.style(cell?.style ?: 0L)
+        val mark = frame.p.highlight(range.row, range.column)
+        val style = if (mark?.background == None)
+            base
+        else
+            base.{
+                background: if (mark!!.background == "") base.background else mark!!.background,
+                color: if (mark!!.font == "") base.color else mark!!.font
+            }
         if (style.background != "") c.drawRect(area, Paint(tintFrom(style.background, Color.White)))
+        if ((mark?.fraction ?: 0.0) > 0.0 && area.height > 6.0)
+            c
+                .drawRect(
+                    Rect(
+                        area.x + 1.0,
+                        area.y + 3.0,
+                        (area.width - 2.0) * mark!!.fraction,
+                        area.height - 6.0
+                    ),
+                    Paint(tintFrom(mark!!.bar, emphasis))
+                )
         c.drawRect(Rect(area.x, area.y + area.height - 1.0, area.width, 1.0), rulePaint)
         c.drawRect(Rect(area.x + area.width - 1.0, area.y, 1.0, area.height), rulePaint)
         if (cell?.value == None) return
@@ -585,17 +604,33 @@ internal class SheetPainter {
                 canvas.drawRect(Rect(0.0, 0.0, f.size.width, f.size.height), Paint(Color.White))
                 if (includeGrid) paintGrid(canvas, studio, f, field, resize)
                 toolbar(canvas, studio, f, hovered)
-                if (field?.target ==
-                    Some(SheetInput.Format) ||
-                    field?.target ==
-                    Some(SheetInput.Title)
+                if (field?.target !=
+                    None &&
+                    field!!.target !=
+                    SheetInput.Address &&
+                    field!!.target !=
+                    SheetInput.Cell &&
+                    field!!.target !=
+                    SheetInput.Fill
                 ) {
                     canvas.drawRoundRect(f.nameBox, 4.0, 4.0, Paint(header))
                     label(
                         canvas,
                         studio,
                         f.nameBox,
-                        if (field!!.target == SheetInput.Format) "数字格式" else "图表标题",
+                        when (field!!.target) {
+                            case Rename -> "表名";
+                            case Duplicate -> "副本名称";
+                            case Equal -> "等于";
+                            case Expression -> "条件公式";
+                            case Contains -> "包含";
+                            case Greater -> "大于";
+                            case Less -> "小于";
+                            case Format -> "数字格式";
+                            case AxisX -> "横轴标题";
+                            case AxisY -> "纵轴标题";
+                            else -> "图表标题"
+                        },
                         forest,
                         id = -2L
                     )

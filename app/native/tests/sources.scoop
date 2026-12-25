@@ -1,0 +1,105 @@
+package scoop.examples.wordlite
+
+import scoop.document.editing.*
+import scoop.office.editing.*
+import scoop.office.xlsx.*
+import scoop.test.*
+import scoop.text.*
+
+@Test
+private class NativeSources {
+    @Test fun wordScopedReviewAndRevoke() {
+        val editor = WordEdits(wordExample(true)).editor
+        editor.type("河岸树廊 北岸")
+        val port = WordPort(
+            editor,
+            "a",
+            "copy",
+            ByteRange(0L, 12L),
+            EditAccess(suggest = true, review = true)
+        )
+        val before = port.read()
+        assertEquals("河岸树廊", before.text)
+        val plan = StoryPlan(1L, [StoryRequest(port.find("树廊"), "林荫道")], [])
+        assertEquals(1L, port.preview(plan).size)
+        assertEquals("PendingReview", port.submit(plan).status)
+        assertEquals("Accepted", port.review(1L, true).status)
+        assertEquals("河岸林荫道 北岸", editor.doc.text())
+        assertEquals(0L, port.events(before.version)!!.size)
+        assertEquals("Accepted", port.submit(plan).status)
+        editor.undo()
+        assertEquals("河岸树廊 北岸", editor.doc.text())
+        editor.journal.revoke()
+        assertFalse(port.connected)
+    }
+    @Test fun sheetBatchAndStaleRead() {
+        val b = SheetBook(sheetExample(true))
+        b.edit("5")
+        val port = SheetPort(
+            b,
+            "worker",
+            EditAccess(write = true, suggest = true, review = true),
+            [WorkbookRegion(1L, XlsxMerge(0L, 0L, 4L, 3L))]
+        )
+        val ops = [
+            WorkbookWrite(1L, 0L, 1L, "formula", "A1*2", 0L),
+            WorkbookWrite(1L, 0L, 2L, "text", "ok")
+        ]
+        assertEquals("5", port.read(1L, 0L, 0L)!!.value)
+        assertEquals("PendingReview", port.submit(1L, ops).code)
+        assertEquals("PendingReview", port.submit(1L, ops).code)
+        b.edit("6")
+        assertEquals("PreconditionFailed", port.review(1L, true).reason)
+        port.refresh()
+        assertEquals("PendingReview", port.submit(2L, ops).code)
+        assertEquals("Accepted", port.review(2L, true).code)
+        assertEquals("12", b.page.cell(0L, 1L)!!.value)
+        assertEquals("ok", b.page.cell(0L, 2L)!!.value)
+        assertEquals(
+            "Applied",
+            port.submit(3L, [WorkbookWrite(1L, 4L, 0L, "text", "foreign")], [], false).code
+        )
+        b.undo()
+        assertTrue(b.page.cell(0L, 1L)?.value == None)
+        assertTrue(b.page.cell(0L, 2L)?.value == None)
+        assertEquals("foreign", b.page.cell(4L, 0L)!!.value)
+        b.redo()
+        assertEquals("12", b.page.cell(0L, 1L)!!.value)
+        assertEquals(
+            "NoPermission",
+            port.submit(4L, [WorkbookWrite(1L, 3L, 1L, "formula", "Z1")]).code
+        )
+        port.refresh()
+        b.arrangeSheet("insertRows")
+        assertEquals(
+            "HistoryExpired",
+            port.submit(4L, [WorkbookWrite(1L, 1L, 0L, "text", "stale")]).code
+        )
+        b.revoke()
+        assertFalse(port.connected)
+    }
+    @Test fun slideSuggestionUsesLocalUndo() {
+        val doc = DeckSession(slidesExample(false))
+        val source = doc
+            .connect(
+                EditSource("model", "slides", ActorKind.Agent, "api"),
+                EditAccess(suggest = true)
+            )
+        val first = doc.current
+        val deck = doc.deck
+        val patch = PresentationPatch(
+            deck,
+            deck.{slides: [first.{notes: "suggestion"}, deck.slides[1L], deck.slides[2L]]}
+        )
+        val draft = source.suggest(1L, source.revision, patch)
+        assertTrue(doc.decide(draft.proposal!!, true).applied)
+        assertEquals(1L, source.reviewsSince(0L)!!.size)
+        assertEquals("suggestion", doc.current.notes)
+        doc.undo()
+        assertEquals(first.notes, doc.current.notes)
+        doc.redo()
+        assertEquals("suggestion", doc.current.notes)
+        doc.revoke()
+        assertTrue(source.suggestion(1L)?.applied == None)
+    }
+}

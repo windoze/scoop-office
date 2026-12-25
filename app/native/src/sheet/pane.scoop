@@ -4,6 +4,7 @@ import scoop.document.editing.*
 import scoop.graphics.*
 import scoop.office.*
 import scoop.office.xlsx.*
+import scoop.office.editing.*
 import scoop.surface.*
 import scoop.text.*
 import scoop.text.layout.*
@@ -43,7 +44,7 @@ internal fun pickFormula(input: Editor): ByteRange? {
 }
 
 internal enum SheetInput {
-    Cell, Address, Fill, Format, Title
+    Cell, Address, Fill, Format, Title, Rename, Duplicate, Greater, Less, Equal, Expression, Contains, AxisX, AxisY
 }
 
 internal fun sheetFill(raw: String): String? {
@@ -90,13 +91,29 @@ internal class SheetPane(val bridge: OfficeBridge, initial: XlsxWorkbook) : Offi
         finish()
         return OfficeFile.Workbook(book.snapshot())
     }
+    fun connectWorkbook(
+        actor: String,
+        access: EditAccess,
+        scope: Array<WorkbookRegion>
+    ): SheetPort {
+        if (book.reading || actor == "" || actor == "local")
+            throw IllegalArgumentException(Some("NoPermission"))
+        return SheetPort(book, actor, access, Array<WorkbookRegion>(scope.size) { i -> scope[i] }) {
+            revision += 1L
+            bridge.changed()
+            redraw()
+        }
+    }
     public override fun modeChanged() {
+        book.revoke()
         finish()
         book.reading = bridge.reading
         revision += 1L
         redraw()
     }
     public override fun close() {
+        book.revoke()
+        book.reading = true
         draft = None
         bridge.commitDraft = {}
         redraw = {}
@@ -135,6 +152,15 @@ internal class SheetPane(val bridge: OfficeBridge, initial: XlsxWorkbook) : Offi
                     case None -> bridge.notify("请输入十六进制填充色，如 #D5F1E4")
                 }
             case Format -> if (value.trim() != "") change { book.format("number", value.trim()) }
+            case Rename -> change { book.arrangeSheet("rename", value) }
+            case Duplicate -> change { book.arrangeSheet("duplicate", value) }
+            case Equal -> change { book.condition("equal", value) }
+            case Expression -> change { book.condition("expression", value) }
+            case Contains -> change { book.condition("containsText", value) }
+            case Greater -> change { book.condition("greaterThan", value) }
+            case Less -> change { book.condition("lessThan", value) }
+            case AxisX -> change { book.chart("xTitle", value) }
+            case AxisY -> change { book.chart("yTitle", value) }
             case Title -> change { book.chart("title", value) }
             case Cell -> change { book.edit(value) }
         }
@@ -435,6 +461,29 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
                                 book.style(p.selected?.style ?: 0L).numberFormat,
                                 true
                             )
+                    case "labels" -> book.chart(t.id)
+                    case "stacked" -> book.chart(t.id)
+                    case "axisX" ->
+                        state.begin(SheetInput.AxisX, p.selectedChart?.xTitle ?: "", true)
+                    case "axisY" ->
+                        state.begin(SheetInput.AxisY, p.selectedChart?.yTitle ?: "", true)
+                    case "renameSheet" -> state.begin(SheetInput.Rename, p.info.name, true)
+                    case "copySheet" ->
+                        state.begin(SheetInput.Duplicate, p.info.name + " (2)", true)
+                    case "equal" -> state.begin(SheetInput.Equal, "", true)
+                    case "expression" ->
+                        state
+                            .begin(
+                                SheetInput.Expression,
+                                "=" + xlsxAddress(p.selection.row, p.selection.column) + ">0",
+                                true
+                            )
+                    case "contains" -> state.begin(SheetInput.Contains, "", true)
+                    case "greater" -> state.begin(SheetInput.Greater, "0", true)
+                    case "less" -> state.begin(SheetInput.Less, "0", true)
+                    case "sortAsc" -> book.sortRows(false)
+                    case "sortDesc" -> book.sortRows(true)
+                    case "crossPivot" -> book.pivot("sum", true)
                     case "legend" -> book.chart("legend")
                     case "remove" -> book.chart("remove")
                     case "fit" ->
@@ -474,6 +523,13 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
                     case _ ->
                         if (t.id.startsWith("fmt"))
                             book.format("number", t.fill)
+                        else if (t.id.startsWith("sheet-")) {
+                            book.arrangeSheet(t.id.substring(6L));
+                            state.firstTab = book.active
+                        } else if (t.id.startsWith("cf-"))
+                            book.condition(t.id.substring(3L))
+                        else if (t.id.startsWith("pivot-"))
+                            book.pivot(t.id.substring(6L))
                         else if (t.id.startsWith("chart-"))
                             book.chart(t.fill)
                         else
@@ -523,6 +579,8 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
         for (tool in f.tools) {
             if (tool.bounds.contains(at)) {
                 activate(tool)
+                if (tool.id == "sheet" && clicks >= 2 && !book.reading)
+                    state.begin(SheetInput.Rename, p.info.name, true)
                 return
             }
         }

@@ -132,7 +132,7 @@ def office_members():
     return [
         Path(d).name for d in workspace["members"]
         if d in ("src/scoop.office", "src/scoop.document.editing")
-        or (d.startswith("src/scoop.office.") and d != "src/scoop.office.editing")
+        or d.startswith("src/scoop.office.")
     ]
 
 
@@ -151,6 +151,9 @@ def prepare_project(project):
     version = tomllib.loads(editing.read_text())["dependencies"]["scoop:scoop.text"]["version"]
     editing.write_text(editing.read_text().replace(
         '{ path = "../scoop.text", version = "' + version + '" }', '"' + version + '"'))
+    adapter = project.parent / "scoop.office.editing" / "Cone.toml"
+    adapter.write_text(adapter.read_text().replace(
+        '{ path = "../scoop.text", version = "' + version + '" }', '"' + version + '"'))
     for subdir in ("src", "native"):
         shutil.copytree(HERE / subdir, project / subdir)
     # Reuse the desktop application's model, commands and renderer verbatim.
@@ -158,7 +161,7 @@ def prepare_project(project):
     desktop = ROOT / "examples/word-lite/src"
     shared = project / "src/shared"
     for name in (
-        "actions", "commands", "document", "drawing", "editor", "objects",
+        "actions", "commands", "document", "drawing", "editor", "coauthor", "layout-report", "objects",
         "office-export", "office", "office-files", "passive", "pages", "pictures", "sample", "search",
         "storage", "styles", "visible", "reading-anchor", "formula/controller", "formula/layout",
         "formula/source", "proofing/inspectors", "proofing/session",

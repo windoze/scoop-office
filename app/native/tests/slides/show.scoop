@@ -1,0 +1,162 @@
+package scoop.examples.wordlite
+
+import scoop.document.editing.*
+import scoop.office.editing.*
+import scoop.office.pptx.*
+import scoop.test.*
+
+@Test
+private class Presentations {
+    @Test fun collapsedSectionsStayLocalAcrossMoves() {
+        val doc = DeckSession(slidesExample(false))
+        doc.go(1L)
+        doc.section("new")
+        doc.history.markSaved()
+        val outline = SlideOutline()
+        val id = doc.current.section.id
+        val full = outline.measure(doc.deck.slides, 100.0)
+        assertEquals(5L, full.rows.size)
+        assertEquals(352.0, full.height)
+        assertEquals(2L, full.at(126.0))
+        assertTrue(full.rows[2L].header)
+        outline.toggle(id)
+        val folded = outline.measure(doc.deck.slides, 100.0)
+        assertEquals(3L, folded.rows.size)
+        assertEquals(152.0, folded.height)
+        assertTrue(folded.forPage(2L).collapsed)
+        assertEquals(3L, folded.at(folded.height))
+        assertTrue(folded === outline.measure(doc.deck.slides, 100.0))
+        assertFalse(doc.history.isDirty)
+        val peer = SlideOutline().measure(doc.deck.slides, 100.0)
+        assertEquals(5L, peer.rows.size)
+        doc.section("up")
+        val moved = outline.measure(doc.deck.slides, 100.0)
+        assertTrue(moved.forPage(0L).collapsed)
+        assertEquals(0.0, moved.forPage(1L).top)
+        assertEquals(52.0, moved.forPage(2L).top)
+        outline.toggle(id)
+        assertEquals(5L, outline.measure(doc.deck.slides, 100.0).rows.size)
+    }
+    @Test fun newSectionGroupMovementAndFormat() {
+        val doc = DeckSession(slidesExample(false))
+        doc.go(1L)
+        doc.section("new")
+        doc.section("rename", "故事")
+        val id = doc.current.id
+        assertEquals("故事", doc.deck.slides[2L].section.name)
+        doc.section("up")
+        assertEquals(id, doc.deck.slides[0L].id)
+        doc.section("down")
+        assertEquals(id, doc.deck.slides[1L].id)
+        doc.layout("twoObj")
+        doc.design("夜幕")
+        assertEquals("twoObj", doc.current.layout)
+        assertEquals("夜幕", doc.deck.theme.name)
+        doc.transition(PptxTransition("fade", "l", 500L, 3000L), true)
+        assertEquals("fade", doc.deck.slides[0L].transition.effect)
+        doc.select(0L)
+        doc.animate("zoom")
+        doc.animate("fly")
+        doc.animate("trigger")
+        doc.layer(true)
+        assertEquals(doc.shape!!.id, doc.current.animations[0L].target)
+        val saved = readPptx(writePptx(doc.deck))
+        assertEquals(2L, saved.slides[1L].animations.size)
+        doc.remove()
+        assertEquals(0L, doc.current.animations.size)
+        doc.undo()
+        assertEquals(2L, doc.current.animations.size)
+        doc.present(true)
+        assertEquals(0.0, doc.show.effect(doc.current.animations[0L].target).progress)
+        doc.step(true)
+        assertEquals(1L, doc.page)
+        doc.step(true)
+        assertEquals(2L, doc.page)
+        doc.present(false)
+    }
+    @Test fun saveWhilePeerEditsAndLateDelivery() {
+        val doc = DeckSession(slidesExample(true))
+        val bot = doc
+            .connect(
+                EditSource("assistant", "worker", ActorKind.Agent, "api"),
+                EditAccess(write = true)
+            )
+        val start = doc.deck
+        val ticket = doc.history.beginSave()
+        val op = PresentationPatch(start, start.{slides: [doc.current.{notes: "校对意见"}]})
+        val accepted = bot.submit(1L, 0L, op)
+        assertTrue(accepted.applied)
+        assertTrue(doc.history.finishSave(ticket, true))
+        assertTrue(doc.history.isDirty)
+        assertEquals("校对意见", doc.current.notes)
+        assertTrue(bot.submit(1L, 0L, op).replayed)
+        assertTrue(bot.undo(2L).applied)
+        assertFalse(doc.history.isDirty)
+        assertTrue(bot.redo(3L).applied)
+        assertTrue(doc.history.isDirty)
+        doc.history.markSaved()
+        doc.insert("rect")
+        doc.undo()
+        assertFalse(doc.history.isDirty)
+        doc.disconnect()
+        assertEquals(EditCode.Disconnected, bot.undo(4L).code)
+    }
+    @Test fun liveNoteDoesNotResetThePresenter() {
+        val doc = DeckSession(slidesExample(false))
+        doc.select(1L)
+        doc.animate("fade")
+        val bot = doc
+            .connect(
+                EditSource("speaker", "live", ActorKind.Human, "peer"),
+                EditAccess(write = true)
+            )
+        doc.present(true)
+        doc.step(true)
+        doc.show.notes = true
+        doc.show.toggleBlack()
+        val snapshot = doc.deck
+        val current = doc.current
+        val revised = snapshot.{
+            slides: [snapshot.slides[1L], current.{notes: "live"}, snapshot.slides[2L]]
+        }
+        assertTrue(bot.submit(1L, bot.revision, PresentationPatch(snapshot, revised)).applied)
+        assertEquals(1L, doc.page)
+        assertEquals("live", doc.current.notes)
+        assertTrue(doc.show.blackout)
+        assertTrue(doc.show.notes)
+        doc.show.toggleBlack()
+        doc.step(true)
+        assertEquals(2L, doc.page)
+        assertTrue(doc.playing)
+        doc.present(false)
+    }
+    @Test fun independentPortsAndHistory() {
+        val doc = DeckSession(slidesExample(false))
+        val port = doc
+            .edits
+            .connect(
+                EditSource("bot", "suggest", ActorKind.Agent, "service"),
+                EditAccess(write = true)
+            )
+        val initial = doc.deck
+        val first = doc.current
+        doc.select(1L)
+        val id = doc.shape!!.id
+        doc.move(5.0, 8.0)
+        val change = PresentationPatch(
+            initial,
+            initial.{slides: [initial.slides[1L], first.{notes: "remote"}, initial.slides[2L]]}
+        )
+        val response = port.submit(1L, 0L, change)
+        assertTrue(response.applied)
+        doc.receive(response)
+        assertEquals(1L, doc.page)
+        assertEquals(id, doc.shape!!.id)
+        doc.undo()
+        assertEquals("remote", doc.current.notes)
+        assertEquals(first.shapes[1L].x, doc.shape!!.x)
+        assertTrue(doc.history.isDirty)
+        doc.redo()
+        assertEquals(first.shapes[1L].x + 5.0, doc.shape!!.x)
+    }
+}

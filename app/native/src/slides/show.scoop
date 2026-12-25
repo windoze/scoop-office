@@ -1,0 +1,100 @@
+package scoop.examples.wordlite
+
+import scoop.office.pptx.*
+import scoop.platform.time.MonotonicTimeSource
+
+/** A presentation clock is view state. It never changes the document or history. */
+internal class SlideShow {
+    private var since = MonotonicTimeSource.now()
+    private var timeline: Array<PptxCue> = []
+    private var group = 0L
+    private var last = 0L
+    private var wait = 0L
+    private var skipped = false
+    var previous = -1L
+    var transition = PptxTransition()
+    var blackout = false
+    var notes = false
+    private var paused = MonotonicTimeSource.now()
+    fun toggleBlack() {
+        blackout = !blackout
+        if (blackout)
+            paused = MonotonicTimeSource.now()
+        else
+            since = since + (MonotonicTimeSource.now() - paused)
+    }
+    val elapsed: Long
+        get() = ((if (blackout) paused else MonotonicTimeSource.now()) - since).inWholeNanoseconds /
+            1000000L
+    val transitionTime: Long
+        get() = if (group == 0L && transition.effect != "none" && transition.effect != "cut")
+            transition.duration
+        else
+            0L
+    val progress: Double
+        get() = if (transitionTime <= 0L || skipped)
+            1.0
+        else
+            deckClamp(elapsed.toDouble() / transitionTime.toDouble(), 0.0, 1.0)
+    val automatic: Boolean get() = transition.advance >= 0L && group == last
+    val advance: Boolean get() = automatic && elapsed >= wait + transition.advance
+    val running: Boolean get() = !blackout && ((!skipped && elapsed < wait) || automatic)
+    val clickable: Boolean get() = group < last || transition.click
+    fun enter(page: PptxSlide, from: Long) {
+        blackout = false
+        timeline = pptxTimeline(page)
+        transition = page.transition
+        previous = from
+        last = if (timeline.size > 0L) timeline[timeline.size - 1L].group else 0L
+        seek(0L)
+    }
+    // A live update must not restart the current click group, reset the clock
+    // or expose the screen while the presenter has blacked it out.
+    fun update(page: PptxSlide, from: Long) {
+        previous = from
+        transition = page.transition
+        timeline = pptxTimeline(page)
+        last = if (timeline.size > 0L) timeline[timeline.size - 1L].group else 0L
+        if (group > last) group = last
+        schedule()
+    }
+    private fun seek(value: Long) {
+        group = value
+        skipped = false
+        since = MonotonicTimeSource.now()
+        schedule()
+    }
+    private fun schedule() {
+        wait = transitionTime
+        for (cue in timeline)
+            if (cue.group == group && cue.end + transitionTime > wait)
+                wait = cue.end + transitionTime
+    }
+    fun step(forward: Boolean): Boolean {
+        val next = if (forward) group + 1L else group - 1L
+        if (next < 0L || next > last) return false
+        seek(next)
+        if (!forward) skipped = true
+        return true
+    }
+    fun effect(id: Long): FrameEffect {
+        var seen = false
+        var result = FrameEffect()
+        val now = if (skipped) wait else elapsed - transitionTime
+        for (cue in timeline) {
+            val fx = cue.animation
+            if (fx.target != id) continue
+            if (!seen && !fx.exit) result = FrameEffect("appear", 0.0)
+            seen = true
+            if (cue.group > group || (cue.group == group && now < cue.start)) continue
+            val t = if (cue.group < group || now >= cue.end || fx.effect == "appear")
+                1.0
+            else
+                deckClamp((now - cue.start).toDouble() / fx.duration.toDouble(), 0.0, 1.0)
+            result = FrameEffect(fx.effect, if (fx.exit) 1.0 - t else t)
+        }
+        return result
+    }
+}
+
+internal struct FrameEffect(val name: String = "none", val progress: Double = 1.0)

@@ -1,6 +1,7 @@
 package scoop.examples.wordlite
 
-import scoop.document.editing.EditHistory
+import scoop.document.editing.*
+import scoop.office.editing.*
 import scoop.office.pptx.*
 import scoop.text.*
 
@@ -131,7 +132,123 @@ internal fun restyledLabel(shape: PptxShape, modify: (PptxFont) -> PptxFont): Pp
 internal struct DeckRevision(val deck: PptxPresentation, val page: Long = 0L, val shape: Long = -1L)
 
 internal class DeckSession(initial: PptxPresentation, private val changed: () -> Unit = {}) {
-    val history = EditHistory(DeckRevision(initial), 80L)
+    val edits = EditSession<PptxPresentation, PresentationPatch>(
+        "presentation",
+        identifyPresentation(initial),
+        PresentationEdits()
+    )
+    private val local = edits
+        .connect(
+            EditSource("local", "canvas", ActorKind.Human, "desktop"),
+            EditAccess(write = true, review = true)
+        )
+    val history = DeckHistory(DeckRevision(edits.current))
+    var receipt: EditReceipt<PresentationPatch>? = None
+    fun allocateShape(): Long {
+        nextShape += 1L;
+        return nextShape - 1L
+    }
+    private var serial = 1L
+    fun allocateSection(): String {
+        while (true) {
+            val key = pptxSectionId(serial)
+            serial += 1L
+            var free = true
+            for (p in deck.slides)
+                if (p.section.id == key) free = false
+            if (free) return key
+        }
+        return ""
+    }
+    var selectedEffect = -1L
+    private val ports = ArrayList<DeckPort>()
+    fun connect(source: EditSource, access: EditAccess, notify: () -> Unit = {}): DeckPort {
+        val port = DeckPort(edits.connect(source, access)) { result ->
+            receive(result)
+            notify()
+        }
+        ports.add(port)
+        return port
+    }
+    fun disconnect() {
+        for (port in ports)
+            port.close()
+        ports.clear()
+        local.close()
+    }
+    private var nextSlide = 256L
+    private var nextShape = 2L
+    init {
+        reserve(edits.current)
+    }
+    private fun reserve(value: PptxPresentation) {
+        for (p in value.slides) {
+            if (p.id >= nextSlide) nextSlide = p.id + 1L
+            for (s in p.shapes)
+                if (s.id >= nextShape) nextShape = s.id + 1L
+        }
+    }
+    private fun reposition(previous: DeckRevision): DeckRevision {
+        val live = edits.current
+        val original = if (previous.page < previous.deck.slides.size)
+            previous.deck.slides[previous.page]
+        else
+            PptxSlide([])
+        var index = 0L
+        var item = -1L
+        for (i in 0L..<live.slides.size) {
+            if (live.slides[i].id != original.id) continue
+            index = i
+            if (previous.shape >= 0L && previous.shape < original.shapes.size) {
+                val id = original.shapes[previous.shape].id
+                for (j in 0L..<live.slides[i].shapes.size)
+                    if (live.slides[i].shapes[j].id == id) item = j
+            }
+        }
+        return DeckRevision(live, index, item)
+    }
+    // The owner delivers accepted events on the UI thread. A remote operation
+    // neither consumes the local redo stack nor rewinds a local selection.
+    fun receive(result: EditReceipt<PresentationPatch>) {
+        if (!result.applied ||
+            result.replayed ||
+            result.revision !=
+            edits.revision ||
+            deck.slides ===
+            edits.current.slides
+        )
+            return
+        val prior = current.id
+        val previous = if (playing && show.previous >= 0L && show.previous < count)
+            deck.slides[show.previous].id
+        else
+            -1L
+        reserve(edits.current)
+        history.amend(reposition(state))
+        receipt = Some(result)
+        if (playing) {
+            if (count == 0L || current.id != prior || current.hidden)
+                present(count > 0L)
+            else {
+                var from = -1L
+                if (previous >= 0L)
+                    for (i in 0L..<count)
+                        if (deck.slides[i].id == previous) from = i
+                show.update(current, from)
+            }
+        }
+        changed()
+    }
+    fun commitDeck(value: PptxPresentation, index: Long = page, item: Long = selected) {
+        if (!editable) return
+        val response = local
+            .submit(local.nextSequence, edits.revision, PresentationPatch(deck, value))
+        receipt = Some(response)
+        if (!response.applied) return
+        history.commit(DeckRevision(edits.current, index, item))
+        changed()
+    }
+
     private val state: DeckRevision get() = history.current
     val deck: PptxPresentation get() = state.deck
     val page: Long get() = state.page
@@ -147,10 +264,9 @@ internal class DeckSession(initial: PptxPresentation, private val changed: () ->
 
     private fun commit(slides: Array<PptxSlide>, index: Long, shape: Long) {
         if (!editable) return
-        history.commit(DeckRevision(deck.{slides: slides}, index, shape))
-        changed()
+        commitDeck(deck.{slides: slides}, index, shape)
     }
-    private fun replace(slide: PptxSlide, shape: Long = selected) {
+    fun replace(slide: PptxSlide, shape: Long = selected) {
         val pages = deck.slides
         val at = page
         commit(
@@ -162,10 +278,19 @@ internal class DeckSession(initial: PptxPresentation, private val changed: () ->
             shape
         )
     }
+    val show = SlideShow()
     fun go(index: Long) {
-        if (index >= 0L && index < count) history.amend(state.{page: index, shape: -1L})
+        if (index < 0L || index >= count) return
+        val old = page
+        history.amend(state.{page: index, shape: -1L})
+        if (playing) show.enter(current, old)
     }
     fun step(forward: Boolean) {
+        if (playing && show.blackout) {
+            show.toggleBlack();
+            return
+        }
+        if (playing && show.step(forward)) return
         val delta = if (forward) 1L else -1L
         var index = page + delta
         while (playing && index >= 0L && index < count && deck.slides[index].hidden)
@@ -174,9 +299,25 @@ internal class DeckSession(initial: PptxPresentation, private val changed: () ->
     }
     fun present(enabled: Boolean) {
         presenting = enabled && count > 0L
+        show.notes = false
+        if (presenting) {
+            if (current.hidden) {
+                var first = page
+                while (first < count && deck.slides[first].hidden)
+                    first += 1L
+                if (first >= count) {
+                    first = 0L;
+                    while (first < count && deck.slides[first].hidden)
+                        first += 1L
+                }
+                if (first >= count) presenting = false else go(first)
+            }
+            if (presenting) show.enter(current, -1L)
+        }
         select(-1L)
     }
     fun select(index: Long) {
+        selectedEffect = -1L
         history
             .amend(
                 state.{
@@ -188,16 +329,37 @@ internal class DeckSession(initial: PptxPresentation, private val changed: () ->
             )
     }
     fun undo() {
-        if (editable && history.undo()) changed()
+        if (!editable || !history.canUndo) return
+        val result = local.undo(local.nextSequence)
+        receipt = Some(result)
+        if (result.applied && history.undo()) {
+            history.amend(reposition(state))
+            changed()
+        }
     }
     fun redo() {
-        if (editable && history.redo()) changed()
+        if (!editable || !history.canRedo) return
+        val result = local.redo(local.nextSequence)
+        receipt = Some(result)
+        if (result.applied && history.redo()) {
+            history.amend(reposition(state))
+            changed()
+        }
     }
     fun insertPage(copy: Boolean = false) {
         if (!editable) return
         val pages = deck.slides
         val at = if (count == 0L) 0L else page + 1L
-        val added = if (copy) current else PptxSlide([])
+        val added = if (copy)
+            current.{id: nextSlide}
+        else
+            PptxSlide(
+                [],
+                id = nextSlide,
+                section = current.section,
+                background = deck.theme.colors[1L]
+            )
+        nextSlide += 1L
         commit(
             Array<PptxSlide>(count + 1L) { i ->
                 if (i == at) added else pages[if (i < at) i else i - 1L]
@@ -228,8 +390,12 @@ internal class DeckSession(initial: PptxPresentation, private val changed: () ->
         if (!editable) return
         val shapes = current.shapes
         val at = shapes.size
+        val inserted = item.{id: nextShape}
+        nextShape += 1L
         replace(
-            current.{shapes: Array<PptxShape>(at + 1L) { i -> if (i < at) shapes[i] else item }},
+            current.{
+                shapes: Array<PptxShape>(at + 1L) { i -> if (i < at) shapes[i] else inserted }
+            },
             at
         )
     }
@@ -253,8 +419,12 @@ internal class DeckSession(initial: PptxPresentation, private val changed: () ->
         if (!editable || selected < 0L) return
         val shapes = current.shapes
         val at = selected
+        val keep = ArrayList<PptxAnimation>()
+        for (effect in current.animations)
+            if (effect.target != shapes[at].id) keep.add(effect)
         replace(
             current.{
+                animations: keep.toArray(),
                 shapes: Array<PptxShape>(shapes.size - 1L) { i ->
                     shapes[if (i < at) i else i + 1L]
                 }
@@ -281,7 +451,9 @@ internal class DeckSession(initial: PptxPresentation, private val changed: () ->
         val slides = deck.slides
         commit(
             Array<PptxSlide>(count) { i ->
-                if (i == to) slides[from] else if (i == from) slides[to] else slides[i]
+                if (i == to)
+                    slides[from].{section: slides[to].section}
+                else if (i == from) slides[to].{section: slides[from].section} else slides[i]
             },
             to,
             selected
@@ -326,7 +498,9 @@ internal class DeckSession(initial: PptxPresentation, private val changed: () ->
         val at = selected
         replace(
             current.{
-                shapes: Array<PptxShape>(shapes.size) { i -> if (i == at) item else shapes[i] }
+                shapes: Array<PptxShape>(shapes.size) { i ->
+                    if (i == at) item.{id: shapes[at].id} else shapes[i]
+                }
             }
         )
     }

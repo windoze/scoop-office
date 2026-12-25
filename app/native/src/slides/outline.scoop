@@ -1,0 +1,75 @@
+package scoop.examples.wordlite
+
+import scoop.collections.HashMap
+import scoop.office.pptx.*
+
+internal struct SlideRow(
+    val page: Long,
+    val top: Double,
+    val height: Double,
+    val header: Boolean = false,
+    val collapsed: Boolean = false
+)
+
+/** Header and preview geometry shared by painting, reveal and pointer handling. */
+internal class SlideRows(
+    val slides: Array<PptxSlide>,
+    val pitch: Double,
+    folds: HashMap<String, Boolean>
+) {
+    val rows = ArrayList<SlideRow>()
+    private val mapping = ArrayList<Long>()
+    var height = 0.0
+    init {
+        var section = ""
+        var collapsed = false
+        for (i in 0L..<slides.size) {
+            val id = slides[i].section.id
+            if (id != section) {
+                section = id
+                collapsed = id != "" && folds[id] == Some(true)
+                if (id != "") {
+                    rows.add(SlideRow(i, height, 26.0, true, collapsed))
+                    height += 26.0
+                }
+            }
+            if (!collapsed) {
+                rows.add(SlideRow(i, height, pitch))
+                height += pitch
+            }
+            mapping.add(rows.size - 1L)
+        }
+    }
+    fun forPage(page: Long): SlideRow = rows[mapping[page]]
+    fun at(y: Double): Long {
+        var low = 0L
+        var high = rows.size
+        while (low < high) {
+            val mid = low + (high - low) / 2L
+            val row = rows[mid]
+            if (y >= row.top + row.height) low = mid + 1L else high = mid
+        }
+        return low
+    }
+}
+
+/** Folds belong to one local view, not to the slide file or its edit history. */
+internal class SlideOutline {
+    private val folds = HashMap<String, Boolean>()
+    private var cached: SlideRows? = None
+    fun toggle(id: String) {
+        if (id == "") return
+        folds[id] = folds[id] != Some(true)
+        cached = None
+    }
+    fun measure(slides: Array<PptxSlide>, pitch: Double): SlideRows {
+        when (cached) {
+            case Some(val prior) ->
+                if (prior.slides === slides && prior.pitch == pitch) return prior
+            case None -> Unit
+        }
+        val result = SlideRows(slides, pitch, folds)
+        cached = Some(result)
+        return result
+    }
+}

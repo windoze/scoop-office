@@ -1,0 +1,326 @@
+package scoop.examples.wordlite
+
+import scoop.office.pptx.*
+import scoop.text.*
+
+private fun officeTheme(name: String): PptxTheme = when (name) {
+    case "海岸" ->
+        PptxTheme(
+            name,
+            "Georgia",
+            "Arial",
+            [
+                "143345",
+                "F3FAFA",
+                "245569",
+                "D7EEEE",
+                "087F89",
+                "F18751",
+                "2476AD",
+                "72AC9D",
+                "9472C0",
+                "DCAF52",
+                "006EC2",
+                "603BA3"
+            ]
+        )
+    case "夜幕" ->
+        PptxTheme(
+            name,
+            "Arial",
+            "Arial",
+            [
+                "F4F6FF",
+                "18213B",
+                "D6DCF8",
+                "283558",
+                "80B9FF",
+                "EE9C70",
+                "4FCFBB",
+                "F2CE83",
+                "CFAEFF",
+                "F69FAE",
+                "89D7FF",
+                "F1AEFF"
+            ]
+        )
+    case "暖纸" ->
+        PptxTheme(
+            name,
+            "Georgia",
+            "Georgia",
+            [
+                "472A20",
+                "FFF7ED",
+                "804024",
+                "F4EAD8",
+                "BA4728",
+                "366D60",
+                "DEA749",
+                "8B938A",
+                "906E96",
+                "DE8246",
+                "225A83",
+                "813965"
+            ]
+        )
+    else -> PptxTheme()
+}
+
+internal fun DeckSession.design(name: String) {
+    val theme = officeTheme(name)
+    val before = deck.theme
+    val slides = Array<PptxSlide>(count) { i ->
+        val p = deck.slides[i]
+        val items = Array<PptxShape>(p.shapes.size) { j ->
+            val s = p.shapes[j]
+            val heading = s.placeholder ==
+                "title" ||
+                s.placeholder ==
+                "ctrTitle" ||
+                s.font.size >=
+                30.0
+            val styled = if (!canEditLabel(s))
+                s
+            else
+                restyledLabel(s) { f ->
+                    f.{
+                        family: if (heading) theme.heading else theme.body,
+                        color: if (s.fill != "")
+                            "FFFFFF"
+                        else if (heading) theme.colors[2L] else theme.colors[0L]
+                    }
+                }
+            var accent = 4L + j % 6L
+            for (k in 0L..<before.colors.size)
+                if (s.fill == before.colors[k]) accent = k
+            styled.{
+                fill: if (s.fill == "") "" else theme.colors[accent],
+                stroke: if (s.stroke == "") "" else theme.colors[4L]
+            }
+        }
+        p.{background: theme.colors[1L], shapes: items}
+    }
+    commitDeck(deck.{theme: theme, slides: slides})
+}
+
+internal fun DeckSession.layout(kind: String) {
+    if (!editable || count == 0L) return
+    val label = when (kind) {
+        case "title" -> "标题幻灯片"
+        case "obj" -> "标题和内容"
+        case "twoObj" -> "两栏内容"
+        case "titleOnly" -> "仅标题"
+        else -> "空白"
+    }
+    val slots = when (kind) {
+        case "blank" -> 0L
+        case "twoObj" -> 3L
+        case "titleOnly" -> 1L
+        else -> 2L
+    }
+    val items = ArrayList<PptxShape>()
+    val title = kind == "title"
+    val two = kind == "twoObj"
+    var index = 0L
+    fun place(s: PptxShape, k: Long): PptxShape {
+        val heading = k == 0L
+        val role = if (heading)
+            (if (title) "ctrTitle" else "title")
+        else if (title) "subTitle" else "body"
+        val x = if (two && k == 2L) 0.52 else 0.07
+        val y = if (title) (if (heading) 0.31 else 0.54) else if (heading) 0.07 else 0.27
+        val w = if (two && !heading) 0.41 else 0.86
+        val h = if (heading) 0.17 else if (title) 0.19 else 0.63
+        return s.{
+            placeholder: role,
+            placeholderIndex: k,
+            x: x * deck.width,
+            y: y * deck.height,
+            width: w * deck.width,
+            height: h * deck.height,
+            align: if (title) "center" else "left",
+            paragraphs: Array<PptxParagraph>(s.paragraphs.size) { j ->
+                s.paragraphs[j].{align: if (title) "center" else "left"}
+            }
+        }
+    }
+    for (s in current.shapes) {
+        if (index < slots && s.kind == "text") {
+            items.add(place(s, index));
+            index += 1L
+        } else
+            items.add(s.{placeholder: "", placeholderIndex: 0L})
+    }
+    while (index < slots) {
+        val first = index == 0L
+        val font = PptxFont(
+            if (first) 36.0 else 22.0,
+            if (first) deck.theme.heading else deck.theme.body,
+            deck.theme.colors[0L],
+            first
+        )
+        items
+            .add(
+                place(
+                    PptxShape(
+                        if (first) "标题" else if (title) "副标题" else "内容",
+                        id = allocateShape(),
+                        font = font
+                    ),
+                    index
+                )
+            )
+        index += 1L
+    }
+    replace(current.{layout: kind, layoutName: label, shapes: items.toArray()})
+}
+
+internal fun DeckSession.section(action: String, label: String = "") {
+    if (!editable || count == 0L) return
+    val key = current.section.id
+    var first = page
+    while (first > 0L && deck.slides[first - 1L].section.id == key)
+        first -= 1L
+    var end = page + 1L
+    while (end < count && deck.slides[end].section.id == key)
+        end += 1L
+    if (action == "up" || action == "down") {
+        val up = action == "up"
+        if ((up && first == 0L) || (!up && end == count)) return
+        var left = first
+        var right = end
+        if (up) {
+            val prior = deck.slides[first - 1L].section.id
+            while (left > 0L && deck.slides[left - 1L].section.id == prior)
+                left -= 1L
+        } else {
+            val next = deck.slides[end].section.id
+            while (right < count && deck.slides[right].section.id == next)
+                right += 1L
+        }
+        val mid = if (up) first else end
+        val lo = left
+        val hi = right
+        val pages = Array<PptxSlide>(count) { i ->
+            deck.slides[if (i < lo || i >= hi) i else lo + (i - lo + mid - lo) % (hi - lo)]
+        }
+        commitDeck(deck.{slides: pages}, page + (if (up) left - first else right - end))
+        return
+    }
+    val defaultSection = PptxSection(pptxSectionId(deck.slides[0L].id), "默认节")
+    val replacement = when (action) {
+        case "new" -> PptxSection(allocateSection(), "新节 " + (page + 1L).toString())
+        case "rename" ->
+            if (label.trim() == "" || key == "") return else current.section.{name: label.trim()}
+        case "remove" ->
+            if (first > 0L)
+                deck.slides[first - 1L].section
+            else if (end < count) deck.slides[end].section else PptxSection()
+        else -> return
+    }
+    val begin = if (action == "new") page else first
+    val limit = end
+    val pages = Array<PptxSlide>(count) { i ->
+        val p = deck.slides[i]
+        if (i >= begin && i < limit)
+            p.{section: replacement}
+        else if (action == "new" && p.section.id == "") p.{section: defaultSection} else p
+    }
+    commitDeck(deck.{slides: pages})
+}
+
+internal fun DeckSession.transition(value: PptxTransition, all: Boolean = false) {
+    if (all)
+        commitDeck(
+            deck.{slides: Array<PptxSlide>(count) { i -> deck.slides[i].{transition: value} }}
+        )
+    else
+        replace(current.{transition: value})
+}
+
+internal fun DeckSession.animationIndex(): Long {
+    val id = shape?.id ?: return -1L
+    if (selectedEffect >=
+        0L &&
+        selectedEffect <
+        current.animations.size &&
+        current.animations[selectedEffect].target ==
+        id
+    )
+        return selectedEffect
+    var i = current.animations.size
+    while (i > 0L) {
+        i -= 1L;
+        if (current.animations[i].target == id) return i
+    }
+    return -1L
+}
+
+internal fun DeckSession.animate(action: String) {
+    if (action == "select") {
+        val list = current.animations
+        if (list.size == 0L) return
+        val next = (animationIndex() + 1L) % list.size
+        for (k in 0L..<current.shapes.size)
+            if (current.shapes[k].id == list[next].target) {
+                select(k)
+                selectedEffect = next
+                return
+            }
+        return
+    }
+    val item = shape ?: return
+    val animations = ArrayList<PptxAnimation>()
+    for (a in current.animations)
+        animations.add(a)
+    val i = animationIndex()
+    if (action ==
+        "appear" ||
+        action ==
+        "fade" ||
+        action ==
+        "fly" ||
+        action ==
+        "wipe" ||
+        action ==
+        "zoom"
+    )
+        animations.add(PptxAnimation(item.id, action))
+    else {
+        if (i < 0L) return
+        val fx = animations[i]
+        when (action) {
+            case "clear" -> {
+                val _ = animations.removeAt(i)
+            }
+
+            case "trigger" ->
+                animations[i] = fx.{
+                    trigger: if (fx.trigger == "click")
+                        "with"
+                    else if (fx.trigger == "with") "after" else "click"
+                }
+            case "speed" ->
+                animations[i] = fx.{
+                    duration: if (fx.duration >= 1500L) 250L else fx.duration + 250L
+                }
+            case "delay" ->
+                animations[i] = fx.{delay: if (fx.delay >= 2000L) 0L else fx.delay + 250L}
+            case "exit" -> animations[i] = fx.{exit: !fx.exit}
+
+            else -> {
+                val j = if (action == "earlier") i - 1L else i + 1L
+                if (j < 0L || j >= animations.size) return
+                animations[i] = animations[j]
+                animations[j] = fx
+            }
+        }
+    }
+    selectedEffect = if (animations.size > current.animations.size)
+        animations.size - 1L
+    else if (action == "earlier")
+        i - 1L
+    else if (action == "later") i + 1L else if (action == "clear") -1L else i
+    replace(current.{animations: animations.toArray()})
+}

@@ -7,6 +7,7 @@ version = "0.2.0"
 kind = "executable"
 
 [dependencies]
+"scoop:scoop.office.editing" = { path = "../../vendor/scoop-text/src/scoop.office.editing", version = "0.1.0" }
 "scoop:scoop.office.xlsx" = { path = "../../vendor/scoop-text/src/scoop.office.xlsx", version = "0.1.0" }
 "scoop:scoop.office.pptx" = { path = "../../vendor/scoop-text/src/scoop.office.pptx", version = "0.1.0" }
 "scoop:scoop.math" = "0.1.5"

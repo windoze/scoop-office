@@ -1,3 +1,4 @@
+import { player, prepareDeck, allocate, styles, defaultTransition } from "./presentation.mjs";
 import { fontPicker, syncFont, fontCSS } from "./type-controls.mjs";
 import { icon } from "./icons.mjs";
 
@@ -19,7 +20,7 @@ export function slideExample(blank = false) {
   const box = (x, y, w, h, fill) => shape("rect", x, y, w, h, { fill });
   const dot = (x, y, d, fill) => shape("ellipse", x, y, d, d, { fill });
   const label = (text, x, y, w, size, color = ink, bold = false) =>
-    shape("text", x, y, w, size * 1.55 + 8, { text, size, color, bold });
+    shape("text", x, y, w, size * 1.31 + 8, { text, size, color, bold });
   const footer = n => [
     box(54, 470, 852, 1, "BDC2B9"), label("河岸街区研究小组", 48, 482, 280, 13),
     label("0" + n + "   /   03", 838, 482, 100, 13, ink, true)
@@ -123,7 +124,7 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     }
     return renderShape(item, index, links.get(id));
   }
-  const { width, height, slides } = model;
+  const { width, height, slides } = prepareDeck(model);
   const abort = new AbortController();
   const { signal } = abort;
   let index = positions.get(model) || 0, selected, editing, gesture, scale = 1, playing = false;
@@ -187,6 +188,7 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
   let removeSlide, copySlide, size, family, bold, italic, underline, ink, fill, background;
   let clipboard;
   function options() {
+    showTools();
     play.disabled = !slide();
     if (reading) return;
     for (const [node, textOnly] of controls) node.disabled = !selected || (textOnly && !canText(selected));
@@ -204,8 +206,10 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
   }
   function patch(target, values) {
     if (readonly() || !target || Object.keys(values).every(k => values[k] === target[k])) return;
-    const prior = Object.fromEntries(Object.keys(values).map(key => [key, target[key]]));
-    change(() => Object.assign(target,values), () => Object.assign(target,prior));
+    const changes = Object.entries(values).filter(([key,value])=>value!==target[key]);
+    const prior = Object.fromEntries(changes.map(([key]) => [key, target[key]]));
+    const next = Object.fromEntries(changes);
+    change(() => Object.assign(target,next), () => Object.assign(target,prior), {page:slide(),target,keys:Object.keys(next)});
   }
   function format(values) { if (canText(selected)) patch(selected,{...values,formatted:true}); }
   function editValue(target,values) {
@@ -218,7 +222,11 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     if (readonly()) return;
     const at = slide() ? index + 1 : 0;
     // Source IDs address the immutable imported data, including passive objects.
-    const added = copy && slide() ? structuredClone(slide()) : page();
+    const added = copy && slide() ? structuredClone(slide()) : {
+      ...page("",model.theme.colors[1]), transition:defaultTransition(), animations:[],
+      section:slide()?.section||"",sectionName:slide()?.sectionName||"",layout:"blank",layoutName:"空白"
+    };
+    added.uid=allocate(model,"slide");
     selected = undefined;
     index = at;
     change(() => slides.splice(at,0,added), () => slides.splice(at,1));
@@ -235,12 +243,17 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     if (readonly() || !selected) return;
     const list = slide().shapes, prior = selected, at = list.indexOf(prior);
     selected = undefined;
-    if (at >= 0) change(() => list.splice(at,1), () => list.splice(at,0,prior));
+    const p=slide(),fx=p.animations;
+    const keep=fx.filter(f=>f.target!==prior.uid);
+    const animated=keep.length!==fx.length;
+    if (at >= 0) change(() => {list.splice(at,1);if(animated)p.animations=keep;},
+      () => {list.splice(at,0,prior);if(animated)p.animations=fx;});
   }
   function addShape(item, edit = false) {
     if (readonly()) return;
     if (!slide()) insertSlide(false);
     const list = slide().shapes, at = list.length;
+    item.uid=allocate(model,"shape");
     selected = item;
     change(() => list.push(item), () => list.splice(at,1));
     if (edit) begin(true);
@@ -323,6 +336,345 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     controls.push([tool("","删除所选对象",removeShape,"删除对象"),false]);
   }
 
+  const nav = el("div", "sl-design");
+  const tools = el("div", "sl-options");
+  const railTabs = el("div", "sl-tabs");
+  let tab = "",
+    focusEffect = -1;
+  const collapsed = new Set();
+  const groups = ["章节", "设计", "切换", "动画", "放映"];
+  const playback = player(frame, canvas, slide, () => step(1));
+  const speaker = el("div", "sl-speaker");
+  speaker.hidden = true;
+  stage.append(speaker);
+  function blank(enabled) {
+    playback.pause(enabled);
+    root.classList.toggle("sl-black", enabled);
+  }
+  let anchor = slide()?.uid;
+  function batch(updates) {
+    if (readonly()) return;
+    updates = updates.map(([item, props]) => [
+      item,
+      Object.fromEntries(Object.entries(props).filter(([key, value]) => item[key] !== value)),
+    ]);
+    const before = updates.map(([item, props]) => [
+      item,
+      Object.fromEntries(Object.keys(props).map((k) => [k, item[k]])),
+    ]);
+    const set = (values) => {
+      for (const [item, props] of values) Object.assign(item, props);
+    };
+    change(
+      () => set(updates),
+      () => set(before)
+    );
+  }
+  function range(at = index) {
+    let a = at,
+      b = at + 1;
+    const key = slides[at].section;
+    while (a > 0 && slides[a - 1].section === key) a--;
+    while (b < slides.length && slides[b].section === key) b++;
+    return [a, b];
+  }
+  function section(action, name) {
+    if (!slide() || readonly()) return;
+    const [a, b] = range(),
+      rows = slides.slice(a, b);
+    const guid = () => "{" + crypto.randomUUID().toUpperCase() + "}";
+    if (action === "new") {
+      const existing = guid(),
+        added = guid();
+      batch(
+        slides.flatMap((p, i) =>
+          i >= index && i < b
+            ? [[p, { section: added, sectionName: "新节 " + (index + 1) }]]
+            : !p.section
+              ? [[p, { section: existing, sectionName: "默认节" }]]
+              : []
+        )
+      );
+      tools.querySelector("input")?.select();
+    } else if (action === "rename" && name.trim()) {
+      batch(rows.map((p) => [p, { sectionName: name.trim() }]));
+    } else if (action === "remove") {
+      const adjacent = slides[a - 1] ?? slides[b];
+      batch(
+        rows.map((p) => [p, { section: adjacent?.section || "", sectionName: adjacent?.sectionName || "" }])
+      );
+    } else if (action === "up" || action === "down") {
+      const up = action === "up";
+      if (up ? !a : b === slides.length) return;
+      const dest = up ? range(a - 1)[0] : range(b)[1] - (b - a);
+      const move = (from, to) => {
+        const current = slide();
+        slides.splice(to, 0, ...slides.splice(from, b - a));
+        index = slides.indexOf(current);
+      };
+      change(
+        () => move(a, dest),
+        () => move(dest, a)
+      );
+    }
+  }
+  function movePage(d) {
+    const at = index,
+      to = index + d;
+    if (!slides[to]) return;
+    const across = slides[at].section !== slides[to].section;
+    const swap = () => {
+      const x = slides[at],
+        y = slides[to];
+      if (across) {
+        [x.section, y.section] = [y.section, x.section];
+        [x.sectionName, y.sectionName] = [y.sectionName, x.sectionName];
+      }
+      [slides[at], slides[to]] = [y, x];
+      index = index === at ? to : index === to ? at : index;
+    };
+    change(swap, swap);
+  }
+  function design(theme) {
+    const updates = [[model, { theme }]];
+    for (const p of slides) {
+      updates.push([p, { background: theme.colors[1] }]);
+      p.shapes.forEach((s, i) => {
+        const slot = model.theme.colors.indexOf(s.fill);
+        const value = {};
+        if (s.fill) value.fill = theme.colors[slot < 0 ? 4 + (i % 6) : slot];
+        if (s.stroke) value.stroke = theme.colors[4];
+        if (canText(s)) {
+          const heading = ["title", "ctrTitle"].includes(s.placeholder) || s.size >= 30;
+          Object.assign(value, {
+            font: heading ? theme.heading : theme.body,
+            color: s.fill ? "FFFFFF" : theme.colors[heading ? 2 : 0],
+            formatted: true,
+          });
+        }
+        updates.push([s, value]);
+      });
+    }
+    batch(updates);
+  }
+  const layouts = {
+    title: "标题幻灯片",
+    obj: "标题和内容",
+    twoObj: "两栏内容",
+    titleOnly: "仅标题",
+    blank: "空白",
+  };
+  function layout(kind) {
+    const page = slide(),
+      slots = { title: 2, obj: 2, twoObj: 3, titleOnly: 1, blank: 0 }[kind];
+    const title = kind === "title",
+      two = kind === "twoObj",
+      items = [...page.shapes];
+    const updates = [];
+    let i = 0;
+    function place(s) {
+      const first = i === 0,
+        third = i === 2;
+      updates.push([
+        s,
+        {
+          placeholder: first ? (title ? "ctrTitle" : "title") : title ? "subTitle" : "body",
+          placeholderIndex: i++,
+          x: width * (third ? 0.52 : 0.07),
+          y: height * (title ? (first ? 0.31 : 0.54) : first ? 0.07 : 0.27),
+          width: width * (two && !first ? 0.41 : 0.86),
+          height: height * (first ? 0.17 : title ? 0.19 : 0.63),
+          align: title ? "center" : "left",
+          formatted: true,
+        },
+      ]);
+    }
+    for (const s of items) {
+      if (i < slots && s.kind === "text") place(s);
+      else if (s.placeholder) updates.push([s, { placeholder: "", placeholderIndex: 0 }]);
+    }
+    while (i < slots) {
+      const item = shape("text", 0, 0, 100, 100, {
+        uid: allocate(model, "shape"),
+        text: i ? (title ? "副标题" : "内容") : "标题",
+        size: i ? 22 : 36,
+        bold: !i,
+        font: i ? model.theme.body : model.theme.heading,
+        color: model.theme.colors[0],
+      });
+      items.push(item);
+      place(item);
+    }
+    updates.push([
+      page,
+      {
+        layout: kind,
+        layoutName: layouts[kind],
+        ...(items.length === page.shapes.length ? {} : { shapes: items }),
+      },
+    ]);
+    batch(updates);
+  }
+  function showTools() {
+    tools.replaceChildren();
+    tools.hidden = !tab;
+    for (const b of railTabs.children) b.setAttribute("aria-pressed", b.textContent === tab);
+    if (!tab || !slide()) return;
+    const p = slide(),
+      t = p.transition;
+    const button = (name, action, active = false, disabled = false) => {
+      const item = control(name, name, action);
+      item.disabled = disabled;
+      item.setAttribute("aria-pressed", active);
+      tools.append(item);
+      return item;
+    };
+    const input = (name, value, action, type = "number") => {
+      const label = el("label", "", name);
+      const node = el("input");
+      node.type = type;
+      node.value = value;
+      node.setAttribute("aria-label", name);
+      if (type === "number") {
+        node.min = 0;
+        node.max = 600000;
+        node.step = 50;
+      }
+      node.onchange = () => {
+        if (node.checkValidity() && node.value !== "") action(type === "number" ? +node.value : node.value);
+      };
+      node.onkeydown = (e) => {
+        if (e.key === "Enter") node.blur();
+      };
+      label.append(node);
+      tools.append(label);
+    };
+    const choose = (label, pairs, value, action) => {
+      const select = el("select");
+      select.title = label;
+      select.setAttribute("aria-label", label);
+      for (const [k, title] of Object.entries(pairs)) select.add(new Option(title, k));
+      select.value = value;
+      select.onchange = () => action(select.value);
+      tools.append(select);
+    };
+    if (tab === "章节") {
+      button("新建节", () => section("new"));
+      if (p.section) {
+        const [a, b] = range();
+        input("节名称", p.sectionName, (v) => section("rename", v), "text");
+        button("上移节", () => section("up"), false, !a);
+        button("下移节", () => section("down"), false, b === slides.length);
+        button("移除节", () => section("remove"));
+      }
+      button("上移页", () => movePage(-1), false, index === 0);
+      button("下移页", () => movePage(1), false, index === slides.length - 1);
+      button("隐藏幻灯片", () => patch(p, { hidden: !p.hidden }), p.hidden);
+    }
+    if (tab === "设计") {
+      for (const style of styles) {
+        const b = button(style.name, () => design(style), style.name === model.theme.name);
+        b.classList.add("sl-theme");
+        b.style.setProperty(
+          "--swatch",
+          style.colors
+            .slice(4, 7)
+            .map((x) => "#" + x)
+            .join(",")
+        );
+      }
+      tools.append(el("span", "sep"), el("span", "", "版式"));
+      for (const [kind, label] of Object.entries(layouts)) button(label, () => layout(kind), p.layout === kind);
+    }
+    if (tab === "切换") {
+      const update = (values) => patch(p, { transition: { ...t, ...values } });
+      for (const [effect, name] of Object.entries({
+        none: "无",
+        fade: "淡化",
+        push: "推进",
+        wipe: "擦除",
+        cover: "覆盖",
+      }))
+        button(name, () => update({ effect }), t.effect === effect);
+      choose("方向", { l: "向左", r: "向右", u: "向上", d: "向下" }, t.direction, (direction) =>
+        update({ direction })
+      );
+      input("时长 ms", t.duration, (duration) => update({ duration }));
+      button("单击换页", () => update({ click: !t.click }), t.click);
+      button("自动换页", () => update({ advance: t.advance < 0 ? 3000 : -1 }), t.advance >= 0);
+      if (t.advance >= 0) input("等待 ms", t.advance, (advance) => update({ advance }));
+      button("应用到全部", () => batch(slides.map((s) => [s, { transition: { ...t } }])));
+    }
+    if (tab === "动画") {
+      const fx = p.animations;
+      if (fx[focusEffect]?.target !== selected?.uid)
+        focusEffect = fx.findLastIndex((a) => a.target === selected?.uid);
+      const i = focusEffect,
+        active = fx[i];
+      const types = { appear: "出现", fade: "淡化", fly: "飞入", wipe: "擦除", zoom: "缩放" };
+      function set(animations, at) {
+        focusEffect = at;
+        patch(p, { animations });
+      }
+      for (const [effect, name] of Object.entries(types))
+        button(
+          name,
+          () =>
+            set(
+              [...fx, { target: selected.uid, effect, trigger: "click", delay: 0, duration: 500, exit: false }],
+              fx.length
+            ),
+          false,
+          !selected
+        );
+      if (fx.length)
+        choose(
+          "动画顺序",
+          Object.fromEntries(fx.map((a, j) => [j, j + 1 + " · " + types[a.effect] + " · 对象 " + a.target])),
+          i,
+          (j) => {
+            focusEffect = +j;
+            mark(p.shapes.find((s) => s.uid === fx[j].target));
+          }
+        );
+      if (active) {
+        const update = (props) => set(fx.with(i, { ...active, ...props }), i);
+        choose(
+          "开始方式",
+          { click: "单击时", with: "与上一动画同时", after: "上一动画之后" },
+          active.trigger,
+          (trigger) => update({ trigger })
+        );
+        button("退出", () => update({ exit: !active.exit }), active.exit);
+        input("时长 ms", active.duration, (duration) => update({ duration: Math.max(1, duration) }));
+        input("延迟 ms", active.delay, (delay) => update({ delay }));
+        const move = (d) => set(fx.with(i, fx[i + d]).with(i + d, active), i + d);
+        button("提前", () => move(-1), false, !i);
+        button("推后", () => move(1), false, i === fx.length - 1);
+        button("删除动画", () =>
+          set(
+            fx.filter((_, j) => i !== j),
+            -1
+          )
+        );
+      } else tools.append(el("span", "sl-tip", selected ? "选择效果添加动画" : "请先选择幻灯片中的对象"));
+    }
+    if (tab === "放映") {
+      button("从头开始", () => present(true, true));
+      button("从当前页开始", () => present(true));
+      tools.append(el("span", "sl-tip", "F5 从头开始 · Shift + F5 当前页 · B 黑屏 · N 备注 · Esc 退出"));
+    } else button("预览", () => present(true));
+  }
+  for (const label of reading ? ["放映"] : groups) {
+    const b = control(label, label, () => {
+      tab = tab === label ? "" : label;
+      showTools();
+    });
+    railTabs.append(b);
+  }
+  nav.append(railTabs, tools);
+  pane.prepend(nav);
+
   function paint(board, current, interactive = false) {
     board.replaceChildren();
     board.style.width = width + "px";
@@ -355,8 +707,11 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
       else item.querySelector(".sl-mini").replaceChildren();
     }
   }, {root:list, rootMargin:"180px"});
+  let railKey;
   function previews() {
-    if (thumbs.length !== slides.length || thumbs.some((item,i) => item.slide !== slides[i])) {
+    const next=JSON.stringify(slides.map(s=>[s.uid,s.section,s.sectionName,s.hidden]));
+    if (railKey!==next || thumbs.length !== slides.length || thumbs.some((item,i) => item.slide !== slides[i])) {
+      railKey=next;
       visibility.disconnect();
       list.replaceChildren();
       thumbs = slides.map((s,i) => {
@@ -367,6 +722,16 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
         btn.classList.toggle("sl-hidden",!!s.hidden);
         btn.slide = s;
         btn.append(el("span","sl-index",i+1),mini);
+        if(s.section && slides[i-1]?.section!==s.section){
+          const fold=control((collapsed.has(s.section)?"▸ ":"▾ ")+s.sectionName,s.sectionName,()=>{
+            if(collapsed.has(s.section))collapsed.delete(s.section);else collapsed.add(s.section);
+            railKey=undefined;
+            previews();
+          },null,"sl-section");
+          fold.setAttribute("aria-expanded",!collapsed.has(s.section));
+          list.append(fold);
+        }
+        btn.hidden=collapsed.has(s.section);
         list.append(btn);
         visibility.observe(btn);
         return btn;
@@ -398,8 +763,8 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
   resizeObserver.observe(stage);
   resizeObserver.observe(rail);
   function updateStatus() {
-    prev.disabled = index<=0;
-    next.disabled = index>=slides.length-1;
+    prev.disabled = !playing && index<=0;
+    next.disabled = !playing && index>=slides.length-1;
     count.textContent = (slides.length ? index+1 : 0) + " / " + slides.length;
     options();
   }
@@ -413,6 +778,7 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
   function refresh() {
     index = clamp(index,0,Math.max(slides.length-1,0));
     positions.set(model,index);
+    anchor=slide()?.uid;
     if (writing) {
       const small = thumbs[index]?.querySelector(".sl-mini .sl-canvas");
       if (small && editing) {
@@ -427,6 +793,7 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     paint(canvas,slide(),true);
     frame.hidden = !slide();
     if (!playing) previews();
+    speaker.textContent=slide()?.notes||"该页暂无备注";
     notes.disabled = !slide();
     if (notes.value !== (slide()?.notes || "")) notes.value = slide()?.notes || "";
     resize();
@@ -436,33 +803,47 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
   function reveal() { if (!playing) thumbs[index]?.scrollIntoView({block:"nearest"}); }
   function go(n) {
     if (!slides[n]) return;
+    const old=playing ? canvas.cloneNode(true) : null;
+    if(playing)playback.cancel();
     selected = undefined;
     index = n;
     refresh();
+    if(playing)playback.enter(old);
     reveal();
     stage.focus({preventScroll:true});
   }
   function step(dir) {
+    if(root.classList.contains("sl-black")){blank(false);return;}
+    if(playing&&playback.step(dir))return;
     let n = index + dir;
     while (playing && slides[n]?.hidden) n += dir;
     if (slides[n]) go(n);
     else if (playing && dir > 0) present(false);
   }
-  function present(enable) {
+  function present(enable,fromFirst=false) {
     if (enable && !slide()) return;
+    playback.cancel();
+    if(enable && (fromFirst||slide().hidden)){
+      const start=slides.findIndex(s=>!s.hidden);
+      if(start<0)return notify("没有可放映的幻灯片");
+      index=start;
+    }
+    blank(false);
+    speaker.hidden=true;
     playing = enable;
     root.classList.toggle("sl-playing",playing);
     selected = undefined;
     if (playing && root.requestFullscreen) root.requestFullscreen().catch(() => {});
     if (!playing && document.fullscreenElement === root) document.exitFullscreen().catch(() => {});
     refresh();
+    if(playing)playback.enter();
     reveal();
     stage.focus({preventScroll:true});
   }
   document.addEventListener("fullscreenchange",() => {
     if (playing && !document.fullscreenElement) present(false);
   },{signal});
-  stage.onclick = () => { if (playing) step(1); };
+  stage.onclick = () => { if (playing && playback.clickable) step(1); };
   function begin(selectAll=false) {
     if (readonly() || !canText(selected) || editing) return;
     const item = selected;
@@ -567,7 +948,11 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     const mod = event.ctrlKey || event.metaKey;
     const key = event.key.toLowerCase();
     const delta = event.shiftKey ? 10 : 1;
-    if (key === "escape") { if (playing) present(false); else mark(undefined); }
+    if(playing && !mod && key==="b")blank(!root.classList.contains("sl-black"));
+    else if(playing && !mod && key==="n")speaker.hidden=!speaker.hidden;
+    else if(key==="f5")present(true,!event.shiftKey);
+    else if(playing && key==="enter")step(1);
+    else if (key === "escape") { if (playing) present(false); else mark(undefined); }
     else if (event.target.closest("button") && [" ","enter"].includes(key)) return;
     else if (key === "home") go(0);
     else if (key === "end") go(slides.length-1);
@@ -591,7 +976,30 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
   reveal();
   return {
     refresh,
+    get playing(){ return playing; },
+    remote(receipt){
+      const activeEdit=editing && document.activeElement===editing ? [editing.selectionStart,editing.selectionEnd] : null;
+      const pos=slides.findIndex(s=>s.uid===anchor);
+      if(pos>=0)index=pos;
+      const key="slide/"+anchor+"/";
+      if(playing && !receipt.changes.some(c=>c.target.startsWith(key+"shape/") ||
+          [key+"animations",key+"transition",key+"order",key+"background"].includes(c.target))){
+        // A late note, section rename or move must not restart the live cue.
+        positions.set(model,index);
+        speaker.textContent=slide()?.notes||"该页暂无备注";
+        updateStatus();
+        return;
+      }
+      refresh();
+      if(playing)playback.update();
+      else if(activeEdit&&selected){
+        begin();
+        editing?.setSelectionRange(...activeEdit);
+      }
+      help.textContent=receipt.source.actor+" 已更新演示文稿";
+    },
     destroy() {
+      playback.cancel();
       abort.abort();
       resizeObserver.disconnect();
       visibility.disconnect();

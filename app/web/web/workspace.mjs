@@ -1,3 +1,4 @@
+import { SlideSources } from "./presentation.mjs";
 import { exportFile } from "./home.mjs";
 import { mountSheet, sheetExample } from "./sheet.mjs";
 import { mountSlides, slideExample } from "./slides.mjs";
@@ -18,7 +19,12 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
   const host = $("surface"), toolbar = $("panel-tools");
   const documents = { text: { name: $("name").value, sample: true } };
   let current = "text", view, busy = false;
-  const dirty = k => k === "text" ? wordChanged() : documents[k]?.point !== documents[k]?.savedPoint;
+  const dirty = (k) =>
+    k === "text"
+      ? wordChanged()
+      : k === "slide"
+        ? !!documents.slide?.sources?.dirty
+        : documents[k]?.point !== documents[k]?.savedPoint;
   function refresh() {
     const doc = documents[current];
     if (current !== "text") {
@@ -27,6 +33,20 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
       status();
     }
   }
+  function sources(doc) {
+    return (doc.sources ??= new SlideSources(
+      doc.model,
+      (receipt) => {
+        doc.point = Symbol();
+        doc.sample = false;
+        if (current === "slide") {
+          view?.remote?.(receipt);
+          refresh();
+        }
+      },
+      () => doc !== documents.slide || busy || reading()
+    ));
+  }
   function redraw() {
     view?.destroy?.();
     view = undefined;
@@ -34,29 +54,56 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
     toolbar.replaceChildren();
     if (current === "text") return;
     const doc = documents[current];
-    const change = (apply, undo) => {
+    const collaborative = current === "slide" ? sources(doc) : null;
+    const change = (apply, undo, scope) => {
       if (reading() || busy || doc !== documents[current]) return;
-      apply();
+      let event;
+      if (collaborative) {
+        event = collaborative.local(apply, "change", undefined, scope);
+        if (!event) return;
+      } else apply();
       const before = doc.point;
       doc.point = Symbol();
-      doc.undo.push({ apply, undo, before, after:doc.point });
+      doc.undo.push({ apply, undo, event, scope, before, after: doc.point });
       if (doc.undo.length > 80) doc.undo.shift();
       doc.redo.length = 0;
       doc.sample = false;
       view?.refresh();
       refresh();
     };
-    view = families[current].mount({ host, toolbar, model: doc.model, media: doc.media, reading: reading(), change, notify });
+    view = families[current].mount({
+      host,
+      toolbar,
+      model: doc.model,
+      media: doc.media,
+      reading: reading(),
+      change,
+      notify,
+    });
     refresh();
   }
   function history(redo) {
-    if (reading() || busy) return;
+    if (reading() || busy || view?.playing) return;
     if (current === "text") return wordHistory(redo);
     const doc = documents[current];
-    const from = redo ? doc.redo : doc.undo, to = redo ? doc.undo : doc.redo;
+    const from = redo ? doc.redo : doc.undo,
+      to = redo ? doc.undo : doc.redo;
     const item = from.pop();
     if (!item) return;
-    if (redo) item.apply();
+    if (current === "slide") {
+      const event = doc.sources.local(
+        redo ? item.apply : item.undo,
+        redo ? "redo" : "undo",
+        item.event,
+        item.scope
+      );
+      if (!event) {
+        from.push(item);
+        notify("其他来源已修改同一内容，无法安全撤销或重做。");
+        return;
+      }
+      item.event = event;
+    } else if (redo) item.apply();
     else item.undo();
     to.push(item);
     doc.point = redo ? item.after : item.before;
@@ -110,7 +157,7 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
       if (!bytes?.length) throw new Error("没有可下载的内容");
       const name = ($("name").value.trim() || "Scoop Office") + "." + ext;
       const saved = await exportFile(name, new Blob([bytes], { type:"application/octet-stream" }), notify);
-      if (saved) doc.savedPoint = point;
+      if (saved) { doc.savedPoint = point; doc.sources?.markSaved(); }
     } catch (error) { notify("保存失败。" + error.message); }
     finally { busy = false; status(); }
   }
@@ -138,6 +185,10 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
     get current() { return current; }, get busy() { return busy; },
     dirty: () => dirty(current), anyDirty: () => Object.keys(documents).some(dirty),
     open, show, download, redraw, history,
+    connectPresentation(source,access){
+      if(!documents.slide)throw Error("请先打开演示文稿");
+      return sources(documents.slide).connect(source,access);
+    },
     setSample(value) { documents.text.sample = value; },
     info(k) {
       const doc = documents[k];

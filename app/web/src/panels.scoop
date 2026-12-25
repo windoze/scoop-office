@@ -198,6 +198,15 @@ private fun indexImage(media: ArrayList<Array<Byte>>, image: Array<Byte>): Long 
 
 private fun slideData(deck: PptxPresentation): JsonValue = jsonObject {
     val media = ArrayList<Array<Byte>>()
+    add(
+        "theme",
+        jsonObject {
+            add("name", stringValue(deck.theme.name))
+            add("heading", stringValue(deck.theme.heading))
+            add("body", stringValue(deck.theme.body))
+            add("colors", listing(deck.theme.colors) { c, _ -> stringValue(c) })
+        }
+    )
     add("width", measure(deck.width))
     add("height", measure(deck.height))
     add(
@@ -206,6 +215,35 @@ private fun slideData(deck: PptxPresentation): JsonValue = jsonObject {
             jsonObject {
                 add("id", integer(i))
                 add("name", stringValue(s.name))
+                add("uid", integer(s.id))
+                add("section", stringValue(s.section.id))
+                add("sectionName", stringValue(s.section.name))
+                add("layout", stringValue(s.layout))
+                add("layoutName", stringValue(s.layoutName))
+                val t = s.transition
+                add(
+                    "transition",
+                    jsonObject {
+                        add("effect", stringValue(t.effect))
+                        add("direction", stringValue(t.direction))
+                        add("duration", integer(t.duration))
+                        add("advance", integer(t.advance))
+                        add("click", boolean(t.click))
+                    }
+                )
+                add(
+                    "animations",
+                    listing(s.animations) { fx, _ ->
+                        jsonObject {
+                            add("target", integer(fx.target))
+                            add("effect", stringValue(fx.effect))
+                            add("trigger", stringValue(fx.trigger))
+                            add("duration", integer(fx.duration))
+                            add("delay", integer(fx.delay))
+                            add("exit", boolean(fx.exit))
+                        }
+                    }
+                )
                 add("notes", stringValue(s.notes))
                 add("background", stringValue(s.background))
                 add("hidden", boolean(s.hidden))
@@ -214,6 +252,9 @@ private fun slideData(deck: PptxPresentation): JsonValue = jsonObject {
                     listing(s.shapes) { a, j ->
                         jsonObject {
                             add("id", integer(j))
+                            add("uid", integer(a.id))
+                            add("placeholder", stringValue(a.placeholder))
+                            add("placeholderIndex", integer(a.placeholderIndex))
                             add("kind", stringValue(a.kind))
                             add("text", stringValue(a.text))
                             add("x", measure(a.x))
@@ -277,6 +318,9 @@ private fun saveDeck(deck: PptxPresentation, v: JsonValue): PptxPresentation {
                 mime = image.substringAfter(':').substringBefore(';')
             }
             prior.{
+                id: a.number("uid", prior.id),
+                placeholder: a.string("placeholder", prior.placeholder),
+                placeholderIndex: a.number("placeholderIndex", prior.placeholderIndex),
                 kind: a.string("kind", "text"),
                 text: text,
                 x: a.decimal("x"),
@@ -293,7 +337,31 @@ private fun saveDeck(deck: PptxPresentation, v: JsonValue): PptxPresentation {
                 paragraphs: if (text == prior.text && !a.flag("formatted")) prior.paragraphs else []
             }
         }
+        val t = s["transition"] ?: jsonObject {}
+        val effects = s.list("animations")
         slide.{
+            id: s.number("uid", slide.id),
+            section: PptxSection(s.string("section"), s.string("sectionName")),
+            layout: s.string("layout", "cust"),
+            layoutName: s.string("layoutName"),
+            animations: Array<PptxAnimation>(effects.size) { k ->
+                val fx = effects[k]
+                PptxAnimation(
+                    fx.number("target"),
+                    fx.string("effect", "fade"),
+                    fx.string("trigger", "click"),
+                    fx.number("duration", 500L),
+                    fx.number("delay"),
+                    fx.flag("exit")
+                )
+            },
+            transition: PptxTransition(
+                t.string("effect", "none"),
+                t.string("direction", "l"),
+                t.number("duration", 500L),
+                t.number("advance", -1L),
+                t["click"]?.asBoolean() ?: true
+            ),
             name: s.string("name"),
             background: s.string("background", "FFFFFF"),
             notes: s.string("notes"),
@@ -301,7 +369,20 @@ private fun saveDeck(deck: PptxPresentation, v: JsonValue): PptxPresentation {
             shapes: shapes
         }
     }
-    return PptxPresentation(slides, v.decimal("width", 960.0), v.decimal("height", 540.0))
+    val theme = v["theme"] ?: jsonObject {}
+    val colors = theme.list("colors")
+    val design = if (colors.size == 12L)
+        PptxTheme(
+            theme.string("name", "Scoop"),
+            theme.string("heading", "Arial"),
+            theme.string("body", "Arial"),
+            Array<String>(12L) { i -> colors[i].asString() }
+        )
+    else
+        PptxTheme()
+    return identifyPresentation(
+        PptxPresentation(slides, v.decimal("width", 960.0), v.decimal("height", 540.0), design)
+    )
 }
 
 /** Only the editing worker owns the original models. UI snapshots contain
@@ -318,7 +399,7 @@ internal class Panels {
             }
 
             case Presentation(val deck) -> {
-                val source = Json.stringify(slideData(deck))
+                val source = Json.stringify(slideData(identifyPresentation(deck)))
                 presentation = deck
                 source
             }

@@ -19,6 +19,7 @@ ASSETS = {
     "sheet.mjs",
     "calculate.mjs",
     "slides.mjs",
+    "presentation.mjs",
     "slides.css",
     "engine.web/app.mjs",
     "engine.web/app.wasm",

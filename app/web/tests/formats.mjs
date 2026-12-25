@@ -81,6 +81,42 @@ export async function checkFormats(run, base) {
     }
     assert(again.slides[0].shapes.some(s=>s.text.includes("复核")),ext);
   }
+  // Separate from the legacy payload above, exercise the full authored deck.
+  const { prepareDeck, styles } = await import(new URL("presentation.mjs", base));
+  const authored = prepareDeck(slideExample());
+  authored.theme = styles[1];
+  for (const [i, p] of authored.slides.entries()) {
+    p.section = i < 2 ? "{A2859711-4071-4B30-984C-E69284C9037F}" : "{D93F0DC2-13F2-4097-AE57-51108D44D4A1}";
+    p.sectionName = i < 2 ? "起始" : "汇总";
+    p.layout = "titleOnly";
+    p.layoutName = "标题";
+    p.transition = {
+      effect: ["fade", "push", "wipe"][i],
+      duration: 650,
+      advance: 4000,
+      click: true,
+      direction: "l",
+    };
+    p.animations = ["fade", "wipe", "fly", "zoom", "appear"].map((effect, j) => ({
+      target: p.shapes[j].uid,
+      trigger: ["click", "with", "after", "click", "click"][j],
+      duration: 600,
+      delay: 50,
+      exit: j === 4,
+      effect,
+    }));
+  }
+  const restored = open(save(authored, "pptx"), "pptx");
+  assert.deepEqual(restored.theme, authored.theme);
+  for (const [i, s] of restored.slides.entries()) {
+    const original = authored.slides[i];
+    for (const key of ["uid", "section", "sectionName", "layout", "layoutName", "transition", "animations"])
+      assert.deepEqual(s[key], original[key], key);
+    assert.deepEqual(
+      s.shapes.map((r) => r.uid),
+      original.shapes.map((r) => r.uid)
+    );
+  }
   // Media must survive an edit and a save without riding in the JSON snapshot.
   const picture = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
   const sample = slideExample(true);

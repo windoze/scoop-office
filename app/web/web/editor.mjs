@@ -39,6 +39,10 @@ const workspace = createWorkspace({
     else ime.blur();
   }
 });
+// Embedders supply their own transport and authenticated source identity.
+export function connectPresentation(source, access) {
+  return workspace.connectPresentation(source, access);
+}
 const home = createHome({ workspace, focus:focusEditor, status, notify, onOpen:openFile,
   reset: key => key === "text" ? replaceDocument("new") : workspace.reset(true, key)
 });

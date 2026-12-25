@@ -1,6 +1,8 @@
 package scoop.examples.wordlite
 
 import scoop.office.*
+import scoop.document.editing.EditAccess
+import scoop.document.editing.EditSource
 import scoop.platform.fs.Path
 import scoop.platform.fs.exists
 import scoop.platform.system.OsString
@@ -35,6 +37,8 @@ internal class Suite(
     private var textEvents: WordPane? = None
     private var slideEvents: SlidesPane? = None
     val playing: Boolean get() = show == 2L && slideEvents?.playing == Some(true)
+    fun connectPresentation(source: EditSource, access: EditAccess): DeckPort? = slideEvents
+        ?.connect(source, access)
     private fun slidePane(
         link: OfficeBridge,
         deck: scoop.office.pptx.PptxPresentation

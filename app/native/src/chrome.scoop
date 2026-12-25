@@ -170,7 +170,11 @@ private class SuiteChrome(private val props: Props<OfficeFrame>, scope: Componen
         context.place(area, Rect(0.0, 0.0, context.size.width, input))
         context.draw { frame -> paint(frame.canvas, frame.size) }
         context.children()
-        if (app.smoke) app.frames += 1L
+        if (app.smoke)
+            context
+                .onFrameComplete { frame ->
+                    if (frame.submission == FrameSubmission.Accepted) app.frames += 1L
+                }
     }
     private fun paint(c: Canvas, size: Size) {
         actions.clear()

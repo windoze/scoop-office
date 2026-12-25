@@ -62,6 +62,10 @@ fun main(args: Array<String>) {
             }
             suite.fresh(kind, cmd == "--new")
         } else if (cmd != "" && !cmd.startsWith("-")) suite.open(Path.fromString(cmd))
-        if (smoke) desktop.wake()
+        if (smoke) {
+            // A fully covered window can be suspended before its first frame.
+            val _ = desktop.window.requestFocus()
+            desktop.wake()
+        }
     }
 }

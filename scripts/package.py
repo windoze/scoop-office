@@ -20,6 +20,40 @@ def run(*args, **kwargs):
     return subprocess.run(args, check=True, **kwargs)
 
 
+def smoke_macos(binary, fixture, work):
+    # Launch the actual Mach-O so failures and timeouts include the process output.
+    # Exercise the packaged document renderer even on VMs without a Metal device.
+    run(binary, "--preview", work / "preview", "--open", fixture, timeout=120)
+    pages = json.loads((work / "preview.layout.json").read_text())["pages"]
+    if pages < 1:
+        raise RuntimeError("No pages in the macOS preview")
+    for page in range(1, pages + 1):
+        image = (work / f"preview-{page}.png").read_bytes()
+        if not image.startswith(b"\x89PNG\r\n\x1a\n") or not image.endswith(b"IEND\xaeB`\x82"):
+            raise RuntimeError(f"Invalid preview image for page {page}")
+
+    # The native window surface requires Metal and an active display.
+    probe = """import Metal
+import CoreGraphics
+let available = MTLCreateSystemDefaultDevice()?.makeCommandQueue() != nil
+print(available && CGDisplayIsActive(CGMainDisplayID()) != 0 ? "metal" : "raster")"""
+    mode = subprocess.check_output(["xcrun", "swift", "-e", probe], text=True, timeout=90).strip()
+    if mode == "raster":
+        print("No Metal command queue or active display. Packaged raster preview passed.", flush=True)
+        return
+    if mode != "metal":
+        raise RuntimeError(f"Unexpected display probe result: {mode!r}")
+    log = work / "smoke.log"
+    with log.open("wb") as output:
+        try:
+            run(binary, "--smoke", stdout=output, stderr=subprocess.STDOUT, timeout=120)
+        finally:
+            messages = log.read_text(errors="replace")
+            print(messages, flush=True)
+    if "Scoop Office native smoke passed" not in messages:
+        raise RuntimeError("Native window test exited before completing the workspace checks")
+
+
 def main():
     options = argparse.ArgumentParser()
     options.add_argument("--offline", action="store_true")
@@ -51,11 +85,7 @@ def main():
             run("codesign", "--verify", "--deep", "--strict", app)
             run("lipo", app / "Contents/MacOS/scoop-office", "-verify_arch", "arm64")
             assert not any(f.suffix in (".wasm", ".asar") or "Electron" in f.name for f in app.rglob("*"))
-            log = work / "output.txt"
-            run("open", "-n", "-W", "--stdout", log, "--stderr", work / "err.txt",
-                app, "--args", "--smoke", timeout=120)
-            if "Scoop Office native smoke passed" not in log.read_text():
-                raise RuntimeError((work / "err.txt").read_text())
+            smoke_macos(app / "Contents/MacOS/scoop-office", fixture, work)
             run("ditto", "-c", "-k", "--keepParent", app, out / "macos-input.zip")
         elif sys.platform == "win32":
             installer, = (base / "nsis").glob("*.exe")

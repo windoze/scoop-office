@@ -401,11 +401,21 @@ internal class Suite(
         }
     }
     private fun probe(active: ActiveApplication) {
-        if (MonotonicTimeSource.now() >= deadline)
+        if (MonotonicTimeSource.now() >= deadline) {
+            println(
+                "Native smoke timeout at step " +
+                    tick.toString() +
+                    ", frames " +
+                    frames.toString() +
+                    ", occluded " +
+                    desktop.window.isOccluded.toString()
+            )
             throw IllegalStateException(Some("native UI smoke timeout"))
+        }
         if (frames > lastFrame) {
             lastFrame = frames
             tick += 1L
+            println("Native smoke step " + tick.toString() + ", workspace " + show.toString())
             when (tick) {
                 case 1L -> fresh(0L, false)
                 case 2L -> changeMode()

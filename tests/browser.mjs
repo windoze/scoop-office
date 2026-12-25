@@ -6,6 +6,7 @@ import { createServer } from "node:http";
 import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { gunzipSync } from "node:zlib";
 import { asset } from "../desktop/files.cjs";
+import typing from "./typing.mjs";
 import workspace from "../app/web/tests/workspace.mjs";
 import paging from "../app/web/tests/browser.mjs";
 
@@ -42,6 +43,7 @@ try {
   await page.keyboard.press("Escape");
   assert(await page.isVisible("#home"));
   await page.goto(url + "?app=text");
+  await typing(page);
   console.log(await workspace(page));
   console.table((await paging(page)).map(({file, reading, pages, first, seekMs, editMs}) =>
     ({file, reading, pages, first, seekMs, editMs})));

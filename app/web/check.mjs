@@ -6,6 +6,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { checkPaging, checkPageBodies } from "./tests/paging.mjs";
 import { checkFormats } from "./tests/formats.mjs";
+import { checkInk } from "./tests/ink.mjs";
 import "./tests/calculate.mjs";
 
 const root = pathToFileURL(resolve(process.argv[2], "index.html"));
@@ -68,6 +69,25 @@ try {
   const editable = run("save").source;
   render(paginate(run("load", "", [], editable)));
   assert.equal(select().selected, combined);
+
+  checkInk(run, paginate);
+
+  // The sample has a table after multibyte text. Typing immediately
+  // before its first divider must leave the divider intact.
+  const beforeTab = paginate(run("example"));
+  const original = JSON.parse(run("save").source);
+  const divider = original.text.indexOf("\t");
+  assert(divider > 0);
+  const offset = Buffer.byteLength(original.text.slice(0, divider));
+  run("place", "", [offset, 0, offset, 0]);
+  const afterTab = paginate(run("type", "\t"));
+  assert.equal(afterTab.count, beforeTab.count);
+  assert.deepEqual(JSON.parse(run("save").source).cellTabs, [offset]);
+  const withTab = run("export", "docx").bytes;
+  run("command", "撤销");
+  assert.equal(JSON.parse(run("save").source).text, original.text);
+  open(withTab);
+  assert.deepEqual(JSON.parse(run("save").source).cellTabs, [offset]);
 
   const fixtures = new URL("../../vendor/scoop-text/examples/word-lite/regression/fixtures/", import.meta.url);
   let files = 0, pages = 0;

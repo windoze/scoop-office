@@ -22,7 +22,7 @@ try {
     page.on("pageerror", e => errors.push(e.message));
     page.on("console", msg => { if (msg.type() === "error") console.log(msg.text()); });
     page.setDefaultTimeout(22000);
-    await page.waitForFunction(() => document.querySelector("#paper [data-raster] img")?.naturalWidth);
+    await page.waitForFunction(() => document.querySelector("#paper [data-raster] canvas")?.width);
     assert.equal(await page.evaluate(() => typeof window.require), "undefined");
     const count = async () => +(await page.locator("#chars").innerText()).replace(/[^0-9]/g,"");
     if (!second) {
@@ -32,6 +32,25 @@ try {
       await page.keyboard.insertText("本机测试");
       await page.waitForFunction(() => document.querySelector("#status").textContent.includes("未保存"));
       assert.equal(await count(), 4);
+      const menuCommand = async (label, expected) => {
+        await app.evaluate(({Menu, BrowserWindow}, name) => {
+          const menu = Menu.getApplicationMenu().items.find(m => m.label === "编辑").submenu;
+          const item = menu.items.find(m => m.label === name);
+          if (!item?.enabled) throw new Error("Missing edit command " + name);
+          item.click(item, BrowserWindow.getAllWindows()[0]);
+        }, label);
+        await page.waitForFunction(n => Number(document.querySelector("#chars").innerText.replace(/\D/g, "")) === n, expected);
+      };
+      await menuCommand("撤销", 0);
+      await menuCommand("重做", 4);
+      await page.locator("#name").focus();
+      await page.keyboard.press("End");
+      await page.keyboard.type("1");
+      assert.equal(await page.locator("#name").inputValue(), "未命名文档1");
+      await menuCommand("撤销", 4);
+      await page.waitForFunction(() => document.getElementById("name").value === "未命名文档");
+      assert.equal(await count(), 4);
+      await page.locator("#ime").focus();
       // Keep the OS picker out of CI. Exercise the real preload, IPC and file writes.
       await app.evaluate(({dialog}) => { dialog.showSaveDialog = async () => ({ canceled:true }); });
       await page.click("#download");

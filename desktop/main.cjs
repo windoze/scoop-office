@@ -125,6 +125,11 @@ function installMenu() {
       { type: "separator" }, { role: "close", label: "关闭窗口" }
     ] },
     { label: "编辑", submenu: [
+      // The document history belongs to the active editor, not Chromium's
+      // hidden textarea. Route clicks through the same actions as the ribbon.
+      { label: "撤销", accelerator: "CommandOrControl+Z", click: action("undo") },
+      { label: "重做", accelerator: mac ? "Command+Shift+Z" : "Control+Y", click: action("redo") },
+      { type: "separator" },
       { role: "cut", label: "剪切" }, { role: "copy", label: "复制" },
       { role: "paste", label: "粘贴" }, { role: "selectAll", label: "全选", registerAccelerator: false }
     ] },

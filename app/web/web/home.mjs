@@ -6,7 +6,7 @@ const types = [
   ["slide", "演示文稿", "PPTX", "slide"]
 ];
 
-export function createHome({ workspace, focus, reset, status, onOpen, notify }) {
+export function createHome({ workspace, focus, reset, status, onOpen, notify, history }) {
   const home = $("home");
   const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl";
   const params = new URLSearchParams(location.search);
@@ -134,6 +134,7 @@ export function createHome({ workspace, focus, reset, status, onOpen, notify }) 
       window.officeHost?.ready((action, file) => {
         if (action === "file") open(new File([file.bytes], file.name));
         if (action === "home") show(true);
+        if ((action === "undo" || action === "redo") && home.hidden) history(action === "redo");
         if (action === "open") $("source").click();
         if (action === "save" && home.hidden) {
           document.activeElement.blur();

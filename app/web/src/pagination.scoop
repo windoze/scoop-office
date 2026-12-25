@@ -15,7 +15,12 @@ internal class WebPages(private val studio: Studio) {
     private var prefix: Book? = None
     private var source: Story? = None
 
-    fun reset(file: Boolean) {
+    private var priorView: Book? = None
+
+    fun reset(file: Boolean, editedPage: Long = -1L) {
+        // A single previous snapshot can seed a speculative edit. Consume it
+        // before solving the next revision, including when no strip was requested.
+        priorView = if (!file && editedPage >= 0L) lookup(editedPage) else None
         if (file) layout = WordLayout(studio.layout)
         source = None
         current = None
@@ -72,6 +77,7 @@ internal class WebPages(private val studio: Studio) {
     }
 
     fun paginate(doc: Story, version: Int) {
+        priorView = None
         val story = document(doc)
         val delivery: Delivery? = if (canStream(story))
             Some(Delivery(1L, WorkControl()) { book -> report(book, version, true) })
@@ -99,11 +105,109 @@ internal class WebPages(private val studio: Studio) {
         }
     }
 
+    /** Retypeset a complete paragraph in an existing viewport. Its origin
+     * and the page's placement index are usable only while the new fragment
+     * occupies exactly the same space. Changes to flow, wrapping, split cells
+     * and repeated headers always go through the normal viewport solver. */
+    private fun retype(story: Story, page: Long, exactBase: Boolean): Book? {
+        val old = priorView ?: return None
+        priorView = None
+        if (old.complete != exactBase) return None
+        val edit = story.edit ?: return None
+        if (edit.before !== old.story.input || edit.after !== story.input) return None
+        if (edit.oldRules !== old.story.formats || edit.newRules !== story.formats) return None
+        if (edit.oldRules.size != edit.newRules.size || !old.contains(page)) return None
+        val cut = edit.cut
+        val delta = story.length - old.story.length
+        val piece = old.locate(Position(cut.start)) ?: return None
+        if (piece.page != page || piece.repeated || piece.range.end < cut.end) return None
+        val f = piece.fragment
+        if (f.consumed.start != 0L || f.consumed.end != f.input.text.byteLength) return None
+        if (f.input.style.writingMode != WritingMode.HorizontalTb || f.objects.size != 0L)
+            return None
+        if (!piece.cell && old.layout.page(page).objects.size != 0L) return None
+        for (other in old.pieces)
+            if (other.repeated && other.start == piece.start) return None
+        val range = ByteRange(piece.start, piece.range.end + delta)
+        val input = subInput(story.input, range, f.input.style)
+        if (input.objects.size != 0L || input.text.contains('\n')) return None
+        val prepared = studio.layout.prepare(input)
+        val result = prepared.layout(f.size.width)
+        if (result.stop != FlowStop.Complete) return None
+        val fresh = result.fragment
+        if (fresh.usedBlock !=
+            f.usedBlock ||
+            fresh.size !=
+            f.size ||
+            fresh.lines.size !=
+            f.lines.size
+        )
+            return None
+        // All fragment ranges are cell-local. Rebase the source map, not
+        // the glyph positions or column coordinates of the remaining cells.
+        val pieces = Array<Piece>(old.pieces.size) { i ->
+            val item = old.pieces[i]
+            if (item.fragment === f && item.start == piece.start)
+                item.{fragment: fresh}
+            else if (item.start > cut.start) item.{start: item.start + delta} else item
+        }
+        val ranges = Array<ByteRange>(old.blockRanges.size) { i ->
+            val r = old.blockRanges[i]
+            if (r.start > cut.start)
+                r.plusBytes(delta)
+            else if (r.end >= cut.end) ByteRange(r.start, r.end + delta) else r
+        }
+        return Some(
+            Book(
+                story, pieces, old.layout, old.borders,
+                blockRanges = ranges, section = old.section, decorations = old.decorations
+            )
+        )
+    }
+
+    /** Paint a strip from the last confirmed page. Never publish this book
+     * to hit testing, navigation, export or the incremental paginator. */
+    fun ink(doc: Story, page: Long): Book? {
+        val old = priorView ?: return None
+        val story = document(doc)
+        if (!canStream(story)) return None
+        val book = retype(story, page, true) ?: return None
+        val pos = Position(story.edit!!.cut.start)
+        val before = old.locate(pos) ?: return None
+        val after = book.locate(pos) ?: return None
+        if (after.page != page || after.start != before.start || after.y != before.y) return None
+        var top = before.y
+        var bottom = top + before.fragment.usedBlock
+        for (item in [before, after]) {
+            val ink = item.fragment.inkBounds
+            if (ink != None) {
+                val y = item.y + ink!!.y
+                if (y < top) top = y
+                if (y + ink!!.height > bottom) bottom = y + ink!!.height
+            }
+        }
+        val height = story.paper.height.toLong()
+        val from = maxSize(0L, top.toLong() - 3L)
+        val until = minSize(height, bottom.toLong() + 4L)
+        if (from >= until || until - from > height / 2L) return None
+        studio.screen(book, page, from.toInt(), until.toInt())
+        return Some(book)
+    }
+
     fun visible(doc: Story, page: Long, version: Int): Book? {
         val story = document(doc)
         // Footnotes and generated contents use the global solver. Only the
         // background worker may run it, never a click or an editor command.
         if (!canStream(story)) return None
+        when (retype(story, page, false)) {
+            case Some(val book) -> {
+                current = Some(book)
+                report(book, version, false)
+                return Some(book)
+            }
+
+            case None -> Unit
+        }
         val seed = prefix ?:
             if (page < 2L)
                 initial(story)

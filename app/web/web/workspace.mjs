@@ -10,7 +10,7 @@ const families = {
 };
 export const familyOf = ext => Object.keys(families).find(k => families[k].formats.includes(ext));
 
-export function createWorkspace({ notify, call, status, focus, reading, wordChanged, onSwitch }) {
+export function createWorkspace({ notify, call, status, focus, reading, wordChanged, wordHistory, onSwitch }) {
   const host = $("surface"), toolbar = $("panel-tools");
   const documents = { text: { name: $("name").value, sample: true } };
   let current = "text", view, busy = false;
@@ -45,7 +45,8 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
     refresh();
   }
   function history(redo) {
-    if (current === "text" || reading() || busy) return;
+    if (reading() || busy) return;
+    if (current === "text") return wordHistory(redo);
     const doc = documents[current];
     const from = redo ? doc.redo : doc.undo, to = redo ? doc.undo : doc.redo;
     const item = from.pop();
@@ -112,6 +113,9 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
     documents[current].format = $("formats").value;
     $("file-export").lastChild.textContent = (window.officeHost ? "另存为 " : "下载 ") + $("formats").value.toUpperCase();
   };
+  const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+  $("panel-undo").title = mac ? "撤销 (⌘Z)" : "撤销 (Ctrl+Z)";
+  $("panel-redo").title = mac ? "重做 (⇧⌘Z)" : "重做 (Ctrl+Y)";
   $("panel-undo").onclick = () => history(false);
   $("panel-redo").onclick = () => history(true);
   for (const button of $("switches").children) button.onclick = () => {
@@ -128,7 +132,7 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
   return {
     get current() { return current; }, get busy() { return busy; },
     dirty: () => dirty(current), anyDirty: () => Object.keys(documents).some(dirty),
-    open, show, download, redraw,
+    open, show, download, redraw, history,
     setSample(value) { documents.text.sample = value; },
     info(k) {
       const doc = documents[k];

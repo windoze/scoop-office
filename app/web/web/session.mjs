@@ -47,8 +47,8 @@ class Channel {
   }
 }
 
+export const screenCachePages = 12;
 const read = new Set(["state", "export", "save", "formulaSource", "panelOpen", "panelSave"]);
-const files = new Set(["open", "load", "new", "example"]);
 const spawn = name => new Worker(new URL("./worker.mjs", import.meta.url), { type: "module", name });
 
 // Each Wasm instance owns a private heap. Fetch the large immutable inputs
@@ -72,11 +72,12 @@ async function loadAssets() {
 }
 
 export class Session {
-  constructor({ progress, complete, fail, warn, create = spawn }) {
+  constructor({ progress, complete, fail, warn, ink, create = spawn }) {
     this.version = 0;
     this.finished = false;
     this.queue = Promise.resolve();
     this.complete = complete;
+    this.ink = ink;
     this.warn = warn;
     const channel = name => new Channel(create(name), info => {
       if (info.generation === this.version && !this.finished) progress(info);
@@ -100,9 +101,12 @@ export class Session {
 
   close() {
     this.closed = true;
-    clearTimeout(this.delay);
     for (const channel of [this.editor, this.view, this.pager]) channel.close();
   }
+
+  // Once the last confirmed document exceeds two screen caches, prepare
+  // viewport frames immediately instead of waiting one display interval.
+  get preferViewport() { return this.pageCount > 2 * screenCachePages; }
 
   // Coalesce revisions while a solve is running, including bursty IME input.
   // Worker messages retain order. Never enqueue a solve per keystroke.
@@ -113,6 +117,7 @@ export class Session {
     try {
       const output = await this.pager.run({ kind: "paginate", args: [0, version] });
       if (version !== this.version || !output.complete) return;
+      this.pageCount = output.count;
       await this.complete(output);
       if (this.version === version) this.finished = true;
     } catch (error) {
@@ -134,6 +139,11 @@ export class Session {
   async accept(input) {
     if (input.kind === "hit" || input.kind === "move") {
       const worker = this.finished ? this.pager : this.view;
+      // A first click after a distant jump can hit the authoritative pager
+      // before the viewport worker has seen the page. Prepare it independently.
+      if (this.finished && this.preferViewport && input.kind === "hit" && !input.args[3]) {
+        this.view.run({kind:"prepareView", args:[input.args[0], this.version]}).catch(() => {});
+      }
       const result = await worker.run(input);
       input = { kind: "place", args: result.position };
     }
@@ -143,17 +153,27 @@ export class Session {
       this.pager.replay(input, value);
     }
     if (value.generation && value.generation !== this.version) {
+      // Serialize an optional local repaint after replay, before the forward
+      // pass. A busy pager must never build up a backlog of strip requests.
+      if (this.finished && !this.preferViewport && (input.kind === "type" || input.kind === "erase")) {
+        const page = input.args?.[0] ?? 0;
+        const show = this.ink?.(page, this.version, value);
+        if (show) this.pager.run({kind:"ink", args:[page, value.generation]}).then(frame => {
+          if (!this.closed && this.version === value.generation && frame.pixels) show(frame);
+        }, () => {}); // A failed preview never interrupts authoritative pagination.
+      }
       this.version = value.generation;
       this.finished = false;
-      clearTimeout(this.delay);
-      this.delay = setTimeout(() => this.paginate(), files.has(input.kind) || input.kind === "state" ? 0 : 120);
+      // Start work as soon as the edit has been replayed. While a pass is
+      // active paginate() coalesces intervening keystrokes into its successor.
+      this.paginate();
     }
     return value;
   }
 
-  render(page, generation, exact) {
+  render(page, generation, exact, screen = false, withCaret = true) {
     return (exact ? this.pager : this.view).run({
-      kind: "render", args: [page, generation, Number(!exact)]
+      kind: "render", args: [page, generation, Number(!exact), Number(screen), Number(!withCaret)]
     });
   }
 

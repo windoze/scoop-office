@@ -4,11 +4,62 @@ export default async page => {
   const check = (condition, label) => { if (!condition) throw new Error(label); };
   const field = id => page.locator("#" + id);
   const until = async predicate => page.waitForFunction(predicate, null, { timeout: 60000 });
+  // A page-count reduction can clamp scrollTop before final geometry arrives.
+  // Test both active ends and wait for the actual raster, not a timer.
+  await page.evaluate(() => { window.onbeforeunload = null; });
+  await page.reload();
+  await until(() => document.querySelector(".sheet[data-raster='1-final'] canvas")?.width);
+  await field("ime").focus();
+  const generation = () => field("paper").getAttribute("data-generation");
+  async function visibleAfter(action) {
+    const before = await generation();
+    await action();
+    await page.waitForFunction(previous => {
+      const paper = document.querySelector("#paper"), caret = paper.querySelector(".caret");
+      if (!caret || paper.dataset.generation === previous || paper.dataset.phase !== "complete" ||
+          caret.parentElement.dataset.raster !== paper.dataset.generation + "-final") return false;
+      const b = caret.getBoundingClientRect(), v = document.querySelector("#viewport");
+      const r = v.getBoundingClientRect();
+      return b.height > 0 && b.top >= r.top - 1 && b.bottom <= r.top + v.clientHeight + 1 &&
+        b.left >= r.left - 1 && b.right <= r.left + v.clientWidth + 1;
+    }, before);
+  }
+  const keys = combo => page.keyboard.press(combo);
+  const size = px => visibleAfter(() => field("字号").selectOption(String(px)));
+  await keys("Control+a");
+  await visibleAfter(() => page.keyboard.insertText("文档视图跟随选区测试".repeat(28)));
+  await keys("Control+a");
+  await size(96);
+  check(+await field("paper").getAttribute("data-pages") > 1, "Selection must span pages");
+  await size(14);
+  await visibleAfter(() => keys("Control+z"));
+  await visibleAfter(() => keys("Control+y"));
+  await keys("Control+End");
+  await keys("Control+Shift+Home");
+  await size(96);
+  check(await page.locator(".selection").count() > 1, "Must preserve reverse selection");
+  await visibleAfter(() => page.keyboard.insertText("替换选区"));
+  // Simulate scrolling while an edit is still pending. Its delayed response
+  // must not drag the viewport back to the end of the inserted text.
+  const prior = await generation();
+  await page.evaluate(() => {
+    const view = document.querySelector("#viewport"), input = document.querySelector("#ime");
+    input.value = "段落文本".repeat(100);
+    input.dispatchEvent(new InputEvent("input", {inputType:"insertText"}));
+    view.dispatchEvent(new WheelEvent("wheel", {deltaY:-400}));
+    view.scrollTop = 0;
+  });
+  await page.waitForFunction(previous => {
+    const p = document.querySelector("#paper");
+    return p.dataset.generation !== previous && p.dataset.phase === "complete" &&
+      p.firstElementChild.dataset.raster === p.dataset.generation + "-final" && p.querySelector(".caret");
+  }, prior);
+  check(await field("viewport").evaluate(v => v.scrollTop < 1), "Manual scrolling must win");
   for (const [file, far] of [["table", 300], ["mixed", 120]]) {
     for (const reading of [false, true]) {
       await page.evaluate(() => { window.onbeforeunload = null; });
       await page.reload();
-      await until(() => document.querySelector(".sheet[data-raster='1-final'] img")?.naturalWidth);
+      await until(() => document.querySelector(".sheet[data-raster='1-final'] canvas")?.width);
       if (reading) await field("mode").click();
       await page.evaluate(({ far }) => {
         const root = document.getElementById("paper");
@@ -33,8 +84,8 @@ export default async page => {
             stats.first = elapsed();
             stats.blank = document.querySelectorAll(".mini:empty").length;
           }
-          for (const image of document.querySelectorAll(".mini img")) {
-            if (!image.getAttribute("src") || !image.naturalWidth) stats.broken++;
+          for (const image of document.querySelectorAll(".mini canvas")) {
+            if (!image.width || !image.height) stats.broken++;
           }
           if (!stats.remote && page()?.dataset.raster) {
             stats.remote = elapsed();
@@ -97,6 +148,29 @@ export default async page => {
         const paper = document.getElementById("paper");
         return paper.lastElementChild?.dataset.raster === paper.dataset.generation + "-final";
       });
+      if (!reading) {
+        const last = page.locator(".sheet").last();
+        await last.click({position:{x:175,y:216}});
+        const initial = await page.evaluate(() => {
+          const root = document.getElementById("paper");
+          const image = root.lastElementChild.querySelector("canvas");
+          const pages = root.dataset.pages;
+          window.tabChanges = [];
+          new MutationObserver(() => {
+            if (!image.width || !image.height) window.tabChanges.push("cleared current page");
+            if (root.dataset.pages !== pages) window.tabChanges.push("changed page count");
+          }).observe(root, {subtree:true, attributes:true, attributeFilter:["width", "height", "data-pages", "data-raster"]});
+          return root.dataset.generation;
+        });
+        await page.keyboard.press("Tab");
+        await page.waitForFunction(previous => {
+          const root = document.getElementById("paper");
+          return previous !== root.dataset.generation &&
+            root.lastElementChild.dataset.raster === root.dataset.generation + "-final";
+        }, initial, {timeout:60000});
+        const changes = await page.evaluate(() => window.tabChanges);
+        check(!changes.length, "Tab at end of " + file + " " + changes[0]);
+      }
       cases.push({ file, reading, ...result, seekMs: result.remote - result.jump,
         editMs: reading ? null : result.edited - result.input });
     }

@@ -1,6 +1,6 @@
 import { createHome, exportFile } from "./home.mjs";
 import { createWorkspace, familyOf } from "./workspace.mjs";
-import { Session } from "./session.mjs";
+import { Session, screenCachePages } from "./session.mjs";
 import { decorate } from "./icons.mjs";
 
 const $ = id => document.getElementById(id);
@@ -13,7 +13,7 @@ for (const element of document.querySelectorAll("[data-icon]")) decorate(element
 let state, changed = false, reading = false, current = 0, scale = 1;
 let fit = small.matches, timer, fileBusy = false, composing = false;
 let stopped = false;
-const session = new Session({ progress, complete, fail, warn: notify });
+const session = new Session({ progress, complete, ink, fail, warn: notify });
 const call = (kind, text = "", args = [], data = "") => session.request({kind, text, args, data});
 function notify(message) {
   clearTimeout(timer);
@@ -31,12 +31,22 @@ function fail(error) {
 }
 const workspace = createWorkspace({
   notify, call, status, focus: focusEditor, reading: () => reading,
+  wordHistory: redo => action(redo ? "重做" : "撤销"),
   wordChanged: () => changed, onSwitch: kind => {
-    if (kind === "text") { resize(); schedule(); }
+    if (kind === "text") { updateControls(); resize(); schedule(); }
     else ime.blur();
   }
 });
 const home = createHome({ workspace, focus:focusEditor, status, notify, onOpen:openFile,
+  history: redo => {
+    if (composing) return;
+    const field = document.activeElement;
+    // Only the hidden IME bridge edits the actual document. Filenames,
+    // search boxes and inline form fields own their native text history.
+    if (field !== ime && (field.matches("input, textarea") || field.isContentEditable)) {
+      document.execCommand(redo ? "redo" : "undo");
+    } else if (!$("prompt").open) workspace.history(redo);
+  },
   reset: key => key === "text" ? replaceDocument("new") : workspace.reset(true, key)
 });
 if (window.officeHost) {
@@ -76,9 +86,13 @@ function status() {
 }
 function apply(next, reset = false, reveal = false) {
   const redraw = next.generation !== state?.generation;
+  const wasDirty = changed;
   changed = !reset && (changed || redraw);
   if (changed) workspace.setSample(false);
   next.count = reset ? 1 : state.count;
+  // A new file has no trusted extent. An edit does: retain the last
+  // committed count until the pager has closed more pages or finished.
+  next.confirmed = !reset && state.confirmed;
   next.complete = !redraw && state.complete;
   next.closed = redraw ? 0 : state.closed;
   next.reveal = reveal;
@@ -97,11 +111,13 @@ function apply(next, reset = false, reveal = false) {
       updateChars();
     }
   }
+  if (redraw && !reset) prioritizeEdit();
   updateControls();
-  overlay();
+  // Preserve the last caret until its new geometry and pixels are ready.
+  if (reset) overlay();
   if (!redraw) refreshGeometry();
   if (next.message) notify(next.message);
-  status();
+  if (reset || changed !== wasDirty) status();
   schedule();
 }
 
@@ -109,9 +125,9 @@ function updateChars() {
   $("chars").textContent = state.chars.toLocaleString("zh-CN") + " 字符";
 }
 function counter() {
-  const label = state.complete ? String(state.count) : "…";
+  const label = state.confirmed ? String(state.count) : "…";
   $("count").textContent = label;
-  $("total").textContent = state.complete ? label : "已排 " + state.closed + " 页";
+  $("total").textContent = state.confirmed ? label : "已排 " + state.closed + " 页";
   paper.dataset.generation = state.generation;
   paper.dataset.pages = state.count;
   paper.dataset.closed = state.closed;
@@ -123,7 +139,7 @@ function progress(info) {
   state.closed = Math.max(state.closed, info.count);
   // Keep a provisional scroll extent while the page field accepts direct
   // jumps beyond the frontier. Growing estimates never move the viewport.
-  const needed = Math.max(state.count, info.count, Math.min(info.estimate, 4096));
+  const needed = Math.max(state.count, info.count, state.confirmed ? 0 : Math.min(info.estimate, 4096));
   if (needed !== state.count) {
     state.count = needed;
     syncPages(false);
@@ -142,54 +158,126 @@ async function complete(result) {
   }
   if (result.generation !== state.generation) return;
   const follow = current === page && viewport.scrollTop === top;
-  state.complete = true;
+  state.confirmed = state.complete = true;
   state.count = state.closed = result.count;
-  syncPages(false);
+  if (pages.length !== result.count) syncPages(false);
+  else counter();
   if (follow && Number.isFinite(correction)) {
     const offset = correction + Math.min(inset, top);
     if (Math.abs(offset - top) > 1) viewport.scrollTop = offset;
   }
-  refreshGeometry();
-  schedule();
+  // Do not spend a frame waiting to submit a known visible edit.
+  if (editing) paint(viewport.scrollTop - inset);
+  else schedule();
 }
 
-let geometryTicket = 0;
+// Native scrolling also fires when pagination removes pages, the browser
+// clamps scrollTop, or a preview anchor is corrected. Only navigation by the
+// user supersedes an edit, even while the edit worker has yet to acknowledge it.
+let geometryTicket = 0, navigation = 0;
+function cancelReveal() {
+  navigation++;
+  if (state) state.reveal = false;
+}
+
+function nearestDelta(start, end, low, high) {
+  const pad = clamp((high - low - (end - start)) / 2, 0, 24);
+  if (start < low + pad) return start - low - pad;
+  if (end > high - pad) return end - start > high - low ? start - low : end - high + pad;
+  return 0;
+}
+
+// Use layout geometry, even when the toolbar or Find field has focus and
+// CSS hides the blinking caret. Keep a preview reveal pending for final flow.
+function revealCaret(owner, caret) {
+  if (!owner.reveal || !caret || !pages[caret.page] || workspace.current !== "text") return;
+  const page = pages[caret.page].sheet.getBoundingClientRect();
+  const view = viewport.getBoundingClientRect();
+  if (!page.width || !page.height || !viewport.clientHeight) return;
+  const left = page.left + caret.x * page.width / owner.width;
+  const top = page.top + caret.y * page.height / owner.height;
+  const right = left + Math.max(2, caret.w * page.width / owner.width);
+  const bottom = top + caret.h * page.height / owner.height;
+  const x = view.left + viewport.clientLeft, y = view.top + viewport.clientTop;
+  const dx = nearestDelta(left, right, x, x + viewport.clientWidth);
+  let upper = y;
+  if (!$("find").hidden) {
+    const box = $("find").getBoundingClientRect();
+    if (left - dx < box.right && right - dx > box.left && box.bottom + bottom - top <= y + viewport.clientHeight)
+      upper = Math.max(upper, box.bottom);
+  }
+  const dy = nearestDelta(top, bottom, upper, y + viewport.clientHeight);
+  if (owner.complete) owner.reveal = false;
+  if (Math.abs(dx) >= .5 || Math.abs(dy) >= .5) {
+    viewport.scrollBy({left:dx, top:dy, behavior:"instant"});
+    placeInput();
+    schedule();
+  }
+}
 async function refreshGeometry() {
   const owner = state, ticket = ++geometryTicket;
   if (!owner.complete && bitmaps.get(current)?.generation !== owner.generation) return;
   try {
     const result = await session.geometry(current, owner.generation, owner.complete);
     if (owner !== state || ticket !== geometryTicket) return;
-    owner.caret = result.caret;
-    owner.boxes = result.boxes;
-    overlay();
-    if (owner.reveal && result.caret) {
-      owner.reveal = false;
-      paper.querySelector(".caret")?.scrollIntoView({ block: "nearest", inline: "nearest" });
-    }
+    showGeometry(owner, result);
   } catch (error) { notify(error.message); }
+}
+function showGeometry(owner, result) {
+  owner.caret = result.caret;
+  owner.boxes = result.boxes;
+  overlay();
+  revealCaret(owner, result.caret);
 }
 async function edit(kind, text = "", args = [current], data = "", reveal = true) {
   if (!state || fileBusy || workspace.current !== "text") return;
   if (reading && !["move", "hit"].includes(kind) && !(kind === "command" && text === "全选")) return;
-  try { apply(await call(kind, text, args, data), false, reveal); }
+  const started = navigation;
+  try {
+    const result = await call(kind, text, args, data);
+    apply(result, false, reveal && started === navigation);
+  }
   catch (error) { notify(error.message); }
 }
 
-// Keep the previous bitmap visible while the next revision is being rasterized.
-// Submit one raster at a time and choose the latest viewport on every turn.
-let rendering = false, scheduled = false, pageHeight = 0, gap = 24, inset = 26;
+// The viewport and the authoritative pager have independent workers. A
+// late preview must not delay an available final frame (or overwrite it).
+const rendering = new Set();
+let scheduled = false, pageHeight = 0, gap = 24, inset = 26;
+let editing = false, settle, preview, checkInk, lastInk = -Infinity;
+// Back-to-back keystrokes can share a full-page repaint. A single keystroke
+// can still be checked immediately. These limits never delay pagination.
+const burstGap = 120, maxCheckDelay = 240;
 const pages = [], bitmaps = new Map();
+function prioritizeEdit() {
+  editing = true;
+  clearTimeout(settle);
+  // Let a fast incremental solve win. Slow documents still use the
+  // independent viewport worker without waiting for pagination to finish.
+  if (!preview) preview = setTimeout(() => {
+    preview = null;
+    if (!state.complete) paint(viewport.scrollTop - inset);
+  }, session.preferViewport ? 0 : 16);
+  settle = setTimeout(() => { editing = false; schedule(); }, 320);
+}
 function discard(i) {
-  const old = bitmaps.get(i);
-  if (old?.url) URL.revokeObjectURL(old.url);
   bitmaps.delete(i);
-  pages[i].image.removeAttribute("src");
-  pages[i].mini.replaceChildren();
-  delete pages[i].sheet.dataset.raster;
+  const {image, mini, sheet} = pages[i];
+  image.width = image.height = 0;
+  mini.replaceChildren();
+  delete sheet.dataset.raster;
 }
 function syncPages(reset) {
-  if (reset) for (const i of bitmaps.keys()) discard(i);
+  if (reset) {
+    clearTimeout(settle);
+    clearTimeout(preview);
+    clearTimeout(checkInk);
+    checkInk = null;
+    lastInk = -Infinity;
+    editing = false;
+    preview = null;
+    for (const i of bitmaps.keys()) discard(i);
+  }
   while (pages.length > state.count) {
     discard(pages.length - 1);
     const { sheet, thumb } = pages.pop();
@@ -198,12 +286,13 @@ function syncPages(reset) {
   }
   while (pages.length < state.count) {
     const index = pages.length;
-    const sheet = document.createElement("section"), image = new Image();
+    const sheet = document.createElement("section"), image = document.createElement("canvas");
     sheet.className = "sheet";
     sheet.dataset.page = index;
     sheet.dataset.label = "第 " + (index + 1) + " 页";
-    image.alt = sheet.dataset.label;
-    image.draggable = false;
+    image.setAttribute("role", "img");
+    image.setAttribute("aria-label", sheet.dataset.label);
+    image.width = image.height = 0;
     sheet.append(image);
     paper.append(sheet);
     const thumb = document.createElement("button"), mini = document.createElement("span");
@@ -252,6 +341,7 @@ function resize() {
   schedule();
 }
 function zoom(to) {
+  cancelReveal();
   const top = viewport.scrollTop / (pageHeight + gap);
   fit = to === "fit";
   if (!fit) scale = clamp(to, .4, 2);
@@ -273,7 +363,7 @@ $("scale").onclick = () => zoom(1);
 $("fit").onclick = () => zoom("fit");
 function goTo(index) {
   if (!state) return;
-  state.reveal = false;
+  cancelReveal();
   if (!state.complete && index >= state.count) {
     state.count = Math.max(state.count, Math.min(index + 2, 4096));
     syncPages(false);
@@ -300,8 +390,66 @@ function schedule() {
     paint(top);
   });
 }
+// Pixels are owned by this worker response. Keep the same canvases on
+// screen across edits. Only size changes may reset their backing stores.
+function ink(i, base, owner) {
+  const bitmap = bitmaps.get(i);
+  if (i !== current || bitmap?.generation !== base || !bitmap.ready ||
+      (!bitmap.exact && bitmap.inkSince === undefined)) return;
+  return frame => {
+    // A jump, selection change, replacement or newer paint cancels this strip.
+    if (state !== owner || state.complete || current !== i || workspace.current !== "text" ||
+        bitmaps.get(i) !== bitmap || !pages[i]) return;
+    const {image, sheet} = pages[i];
+    const {pixelTop:top, pixelHeight:h} = frame;
+    if (image.width !== frame.pixelWidth || image.height !== frame.pageHeight ||
+        !Number.isInteger(top) || top < 0 || top + h > image.height) return;
+    putPixels(image, frame);
+    const now = performance.now(), inkSince = bitmap.inkSince ?? now;
+    bitmaps.set(i, {...bitmap, generation:owner.generation, exact:false, preview:false, inkSince});
+    clearTimeout(checkInk);
+    checkInk = null;
+    const remaining = maxCheckDelay - (now - inkSince);
+    if (now - lastInk < burstGap && remaining > 0) {
+      checkInk = setTimeout(() => {
+        checkInk = null;
+        if (state?.complete) paint(viewport.scrollTop - inset);
+      }, Math.min(burstGap, remaining));
+    }
+    lastInk = now;
+    sheet.dataset.raster = owner.generation + "-ink";
+    geometryTicket++;
+    showGeometry(owner, frame);
+  };
+}
+
+function putPixels(image, {pixels, pixelWidth:w, pixelHeight:h, pixelTop:top = 0}) {
+  const rgba = new Uint8ClampedArray(pixels.buffer, pixels.byteOffset, pixels.byteLength);
+  image.getContext("2d", {alpha:false}).putImageData(new ImageData(rgba, w, h), 0, top);
+}
+
+function present({image, mini}, frame) {
+  const {pixelWidth:w, pixelHeight:h} = frame;
+  if (image.width !== w || image.height !== h) {
+    image.width = w;
+    image.height = h;
+  }
+  putPixels(image, frame);
+  const thumb = mini.firstElementChild ?? document.createElement("canvas");
+  const width = Math.min(w, 160), height = Math.max(1, Math.round(h * width / w));
+  if (thumb.width !== width || thumb.height !== height) {
+    thumb.width = width;
+    thumb.height = height;
+  }
+  thumb.getContext("2d", {alpha:false}).drawImage(image, 0, 0, width, height);
+  if (!thumb.parentNode) mini.append(thumb);
+}
+
 async function paint(top) {
-  if (rendering || stopped || workspace.current !== "text") return;
+  if (stopped || !state || workspace.current !== "text") return;
+  const owner = state;
+  const {generation, complete:exact} = owner;
+  if (rendering.has(exact)) return;
   const first = Math.max(0, Math.floor(top / (pageHeight + gap)));
   const last = Math.min(pages.length - 1, Math.floor((top + viewport.clientHeight) / (pageHeight + gap)));
   const priorities = new Set([current]);
@@ -315,63 +463,59 @@ async function paint(top) {
     for (let i = Math.floor(rail.scrollTop / stride); i < end; i++) priorities.add(i);
   }
   for (const i of bitmaps.keys()) {
-    if (bitmaps.size > 12 && !priorities.has(i)) discard(i);
+    if (bitmaps.size > screenCachePages && !priorities.has(i)) discard(i);
   }
-  const { generation, complete: exact } = state;
   const i = [...priorities].find(i => {
     const bitmap = bitmaps.get(i);
-    return pages[i] && (bitmap?.generation !== generation || bitmap.exact !== exact);
+    if (!pages[i] || (!exact && bitmap?.miss === generation)) return false;
+    // A revision never needs speculative repaints of cached neighbouring pages.
+    if (bitmap?.ready && !exact && (i !== current || (editing && preview))) return false;
+    if (editing && i !== current && (i < first || i > last)) return false;
+    if (exact && i === current && checkInk && bitmap?.inkSince !== undefined &&
+        bitmap.generation === generation) return false;
+    return bitmap?.generation !== generation || bitmap.exact !== exact;
   });
   if (i === undefined) return;
-  rendering = true;
-  let url;
+  rendering.add(exact);
   try {
-    const result = await session.render(i, generation, exact);
+    const withCaret = i === current;
+    const result = await session.render(i, generation, exact, true, withCaret);
     if (generation !== state.generation || exact !== state.complete || !pages[i]) return;
-
-    if (!result.bytes) {
-      // Some documents require a global solve. Do not resubmit a missing
-      // page every frame. The authoritative result will invalidate it.
-      discard(i);
-      bitmaps.set(i, { generation, exact });
+    if (!exact && !result.pixels) {
+      bitmaps.set(i, { ...bitmaps.get(i), miss:generation });
       return;
     }
-    url = URL.createObjectURL(new Blob([result.bytes], { type: "image/png" }));
-    const mini = new Image();
-    mini.alt = "";
-    mini.src = url;
-    await mini.decode();
-    if (generation !== state.generation || exact !== state.complete || !pages[i]) return;
-    const old = bitmaps.get(i);
-    const { image, mini: frame, sheet } = pages[i];
-    bitmaps.set(i, { url, generation, exact, preview: result.start > 0, bodyPage: result.bodyPage });
-    image.src = url;
-    frame.replaceChildren(mini);
-    sheet.dataset.raster = generation + (exact ? "-final" : "-preview");
-    url = undefined;
-    if (old?.url) URL.revokeObjectURL(old.url);
-    if (i === current || state.selected) refreshGeometry();
+    if (!result.pixels) throw new Error("本页绘制失败");
+    present(pages[i], result);
+    bitmaps.set(i, { generation, exact, ready:true, preview:result.start > 0, bodyPage:result.bodyPage });
+    pages[i].sheet.dataset.raster = generation + (exact ? "-final" : "-preview");
+    if (i === current) {
+      // Movement or selection can change without a new document version.
+      if (state === owner && withCaret) {
+        geometryTicket++;
+        showGeometry(owner, result);
+      } else refreshGeometry();
+    }
   } catch (error) {
     if (generation === state.generation && exact === state.complete && pages[i]) {
-      discard(i);
-      bitmaps.set(i, { generation, exact });
-      if (exact) {
+      if (!exact) bitmaps.set(i, { ...bitmaps.get(i), miss:generation });
+      else {
+        discard(i);
+        bitmaps.set(i, { generation, exact });
         pages[i].sheet.dataset.label = "本页绘制失败";
         notify(error.message);
       }
     }
   } finally {
-    if (url) URL.revokeObjectURL(url);
-    rendering = false;
-    schedule();
+    rendering.delete(exact);
+    if (editing && exact && state.complete && generation !== state.generation)
+      paint(viewport.scrollTop - inset);
+    else schedule();
   }
 }
-viewport.addEventListener("scroll", () => {
-  // A later scroll supersedes any deferred caret reveal, even if an older
-  // selection is still waiting for the new revision's geometry.
-  if (state) state.reveal = false;
-  schedule();
-}, { passive: true });
+for (const event of ["wheel", "pointerdown", "touchmove"])
+  viewport.addEventListener(event, cancelReveal, {capture:true, passive:true});
+viewport.addEventListener("scroll", schedule, {passive:true});
 $("thumbs").addEventListener("scroll", schedule, { passive: true });
 new ResizeObserver(resize).observe(viewport);
 small.onchange = () => { fold(small.matches); zoom(small.matches ? "fit" : 1); };
@@ -401,7 +545,7 @@ function placeInput() {
 let drag, latest, locating = false;
 async function hit(event, extend) {
   const sheet = document.elementFromPoint(event.clientX, event.clientY)?.closest(".sheet");
-  if (!sheet || !bitmaps.get(+sheet.dataset.page)?.url) return;
+  if (!sheet || !bitmaps.get(+sheet.dataset.page)?.ready) return;
   const bounds = sheet.getBoundingClientRect();
   latest = [+sheet.dataset.page, (event.clientX - bounds.x) / scale,
     (event.clientY - bounds.y) / scale, Number(extend)];
@@ -435,6 +579,13 @@ ime.addEventListener("compositionend", event => {
   type(event.data);
   ime.value = "";
 });
+ime.onbeforeinput = event => {
+  if (event.isComposing || composing) return;
+  if (event.inputType === "historyUndo" || event.inputType === "historyRedo") {
+    event.preventDefault();
+    workspace.history(event.inputType === "historyRedo");
+  }
+};
 ime.oninput = event => {
   if (event.isComposing || composing) return;
   if (event.inputType === "deleteContentBackward") edit("erase");
@@ -479,8 +630,16 @@ document.addEventListener("keydown", event => {
     if (letter === "f") showSearch();
     return;
   }
+  if (mod && !event.altKey && (letter === "z" || letter === "y") &&
+      (event.target === ime || !(event.target.matches("input, textarea") || event.target.isContentEditable))) {
+    if (!home.visible) {
+      event.preventDefault();
+      workspace.history(letter === "y" || event.shiftKey);
+    }
+    return;
+  }
   if (event.target !== ime && event.target !== viewport) return;
-  const shortcut = { a: "全选", b: "加粗", i: "斜体", u: "下划线", z: event.shiftKey ? "重做" : "撤销", y: "重做" };
+  const shortcut = { a: "全选", b: "加粗", i: "斜体", u: "下划线" };
   if (mod && shortcut[letter]) command(shortcut[letter]);
   else if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(key)) {
     let name = key.replace("Arrow", "");
@@ -496,13 +655,13 @@ document.addEventListener("keydown", event => {
   event.preventDefault();
 });
 const ribbons = {
-  开始: "撤销 重做 | 样式 字号 | 加粗 斜体 下划线 删除线 高亮 字色 | 居左 居中 居右 两端 | 项目符号 编号 行距 段距 | 缩进− 缩进+",
+  开始: "样式 字号 | 加粗 斜体 下划线 删除线 高亮 字色 | 居左 居中 居右 两端 | 项目符号 编号 行距 段距 | 缩进− 缩进+",
   插入: "图片 表格 表头 组件 公式 编辑公式 | 文本框 锚定框 目录 | 脚注 尾注 链接 | 分页符 分栏符 | 上标 下标",
   布局: "单栏 双栏 | 横向 纵向 窄边距 常规 | 页眉 页脚 | 多级编号 升级 降级 重新编号 | 段中不分 与下段同页",
   审阅: "批注 下一批注 回复批注 解决批注 | 修订 上一修订 下一修订 接受 拒绝 | 检查文档 下个问题 应用建议 忽略",
 };
 const letters = { 加粗: "𝐁", 斜体: "𝐼", 下划线: "U", 删除线: "S", 高亮: "▰", 字色: "A" };
-const iconsOnly = ["撤销", "重做", "居左", "居中", "居右", "两端", "项目符号", "编号", "行距"];
+const iconsOnly = ["居左", "居中", "居右", "两端", "项目符号", "编号", "行距"];
 const questions = {
   批注: "输入批注内容", 回复批注: "输入回复", 文本框: "输入文本框内容", 锚定框: "输入文本",
   页眉: "输入页眉文字", 页脚: "输入页脚文字", 脚注: "输入脚注内容", 尾注: "输入尾注内容",
@@ -581,14 +740,17 @@ function updateControls() {
     删除线: state.flags & 16, 高亮: state.flags & 32, 修订: state.tracking };
   for (const button of $("ribbon").querySelectorAll("button")) {
     const name = button.dataset.command;
-    if (name in active) button.setAttribute("aria-pressed", !!active[name]);
-    if (name === "撤销") button.disabled = !state.canUndo;
-    if (name === "重做") button.disabled = !state.canRedo;
+    if (name in active && button.getAttribute("aria-pressed") !== String(!!active[name]))
+      button.setAttribute("aria-pressed", !!active[name]);
+  }
+  if (workspace.current === "text") {
+    $("panel-undo").disabled = !state.canUndo || reading;
+    $("panel-redo").disabled = !state.canRedo || reading;
   }
   if ($("字号")) {
     const select = $("字号"), size = String(Math.round(state.size * 10) / 10);
     if (![...select.options].some(o => o.value === size)) select.add(new Option(size + " px", size));
-    select.value = size;
+    if (select.value !== size) select.value = size;
   }
 }
 for (const title of Object.keys(ribbons)) {
@@ -604,6 +766,7 @@ $("mode").onclick = () => {
   $("mode").setAttribute("aria-pressed", reading);
   document.body.classList.toggle("reading", reading);
   workspace.redraw();
+  updateControls();
   focusEditor();
 };
 function showSearch() {
@@ -614,11 +777,12 @@ function showSearch() {
 async function search(direction) {
   const query = $("query").value;
   if (!query || fileBusy || !state || (direction === 2 && reading)) return;
+  const started = navigation;
   try {
     const result = await call("find", query, [current, direction], $("replacement").value);
     $("found").textContent = result.message?.split("  ")[0] || "";
     if (direction !== 2) result.message = "";
-    apply(result, false, true);
+    apply(result, false, started === navigation);
   } catch (error) { notify(error.message); }
 }
 $("search").onclick = showSearch;

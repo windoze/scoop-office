@@ -128,7 +128,11 @@ internal class WebEditor {
                 else
                     pages.lookup(page)
                 val sheet = chosen ?: return
-                if (sheet.contains(page))
+                if (!sheet.contains(page)) return
+                if (argument(3) == 1.0) {
+                    studio.screen(sheet, page)
+                    if (argument(4) == 0.0) geometry(sheet)
+                } else
                     output(studio.png(sheet, page), sheet.bodyPage(page) ?: page)
                 return
             }
@@ -242,10 +246,24 @@ internal class WebEditor {
                 return
             }
 
+            case 26 -> {
+                if (generation == argument(1).toInt() && pages.lookup(page)?.count == None) {
+                    val _ = pages.visible(e.doc, page, generation)
+                }
+                return
+            }
+
+            case 27 -> {
+                if (argument(1).toInt() != generation) return
+                val book = pages.ink(e.doc, page) ?: return
+                geometry(book)
+                return
+            }
+
             else -> throw IllegalArgumentException()
         }
         if (e === editor && before != e.documentVersion) {
-            pages.reset(false)
+            pages.reset(false, if (command == 6 || command == 7) page else -1L)
             generation += 1
         }
         describe()

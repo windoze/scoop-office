@@ -9,7 +9,7 @@ export default async page => {
   const wait = (predicate, data) => page.waitForFunction(predicate, data, {timeout: 20000});
   const ready = () => wait(() => {
     const generation = document.getElementById("paper").dataset.generation;
-    return document.querySelector('.sheet[data-raster="' + generation + '-final"] img')?.naturalWidth;
+    return document.querySelector('.sheet[data-raster="' + generation + '-final"] canvas')?.width;
   });
   const selected = () => locator("#formats").inputValue();
   const roundTrips = async (extensions, assertOpen) => {
@@ -38,6 +38,7 @@ export default async page => {
   await page.evaluate(() => { window.onbeforeunload = null; });
   await page.reload();
   await ready();
+  const originalLength = +(await locator("#chars").innerText()).replace(/\D/g, "");
   await locator("#ime").focus();
   await page.keyboard.press("Control+a");
   await page.keyboard.insertText("本地编辑验收");
@@ -45,6 +46,27 @@ export default async page => {
   await ready();
   const count = async () => +(await locator("#chars").innerText()).replace(/[^0-9]/g, "");
   check(await count() === 6, "Text edit");
+  // History is independent of the selected ribbon tab. Wait for the
+  // actual rendered generation, not just the worker acknowledging input.
+  const history = async (trigger, n) => {
+    const previous = await locator("#paper").getAttribute("data-generation");
+    await trigger();
+    await wait(g => document.querySelector("#paper").dataset.generation !== g, previous);
+    await ready();
+    check(await count() === n, "Wrong text history");
+  };
+  await locator("#tabs button").nth(1).click();
+  check(await locator("#panel-redo").isDisabled(), "Unexpected redo before undo");
+  await history(() => click("#panel-undo"), originalLength);
+  await history(() => click("#panel-redo"), 6);
+  await history(() => page.keyboard.press("Control+z"), originalLength);
+  await history(() => page.keyboard.press("Control+Shift+z"), 6);
+  await click("#mode");
+  check(!await locator("#panel-undo").isVisible(), "Read-only history controls");
+  await page.keyboard.press("Control+z");
+  check(await count() === 6, "Read-only undo");
+  await click("#mode");
+  await locator("#tabs button").first().click();
   await roundTrips(["docx","doc","odt","wps"], async ext => {
     await ready();
     check(await count() === 6, "Text length in " + ext);

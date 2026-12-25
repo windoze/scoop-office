@@ -81,11 +81,11 @@
     </div>
     <nav aria-label="文档工具">
       <button id="files" aria-expanded="false" data-icon="menu">文件</button>
-      <div id="tabs"></div>
-      <div id="panel-actions" class="edit">
-        <button id="panel-undo" data-icon="撤销" title="撤销"></button>
-        <button id="panel-redo" data-icon="重做" title="重做"></button>
+      <div id="panel-actions" class="edit" role="group" aria-label="编辑历史">
+        <button id="panel-undo" data-icon="撤销" title="撤销"><span>撤销</span></button>
+        <button id="panel-redo" data-icon="重做" title="重做"><span>重做</span></button>
       </div>
+      <div id="tabs"></div>
       <div id="panel-tools" role="toolbar" aria-label="内容工具栏"></div>
       <div class="space"></div>
       <button id="search" data-icon="search" title="查找与替换 (Ctrl + F)">查找</button>

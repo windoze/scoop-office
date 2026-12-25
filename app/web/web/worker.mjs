@@ -31,7 +31,8 @@ try {
           throw new Error("排版副本与当前文档不同步");
         return;
       }
-      self.postMessage({ id, value }, value.bytes ? [value.bytes.buffer] : []);
+      const bytes = value.pixels ?? value.bytes;
+      self.postMessage({ id, value }, bytes ? [bytes.buffer] : []);
     } catch (error) {
       if (expected !== undefined) self.postMessage({ fatal: error.message });
       else self.postMessage({ id, error: error.message });

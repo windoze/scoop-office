@@ -1,5 +1,59 @@
 package scoop.examples.wordlite
 
+import scoop.graphics.RasterSurface
+import scoop.graphics.native.readPixelsInto
+
+@Extern(name = "word_pixel_buffer")
+private fun pixelBuffer(size: Int): Ptr<Byte>?
+
+@Extern(name = "word_pixel_free")
+private fun releasePixels(bytes: Ptr<Byte>)
+
+@Extern(name = "word_pixels")
+private fun pixels(
+    bytes: Ptr<Byte>,
+    width: Int,
+    height: Int,
+    bodyPage: Int,
+    top: Int,
+    pageHeight: Int
+)
+
+/** Same painter as PNG export. Screen frames stay in straight RGBA8. */
+internal fun Studio.screen(book: Book, page: Long, top: Int = 0, limit: Int = 0) {
+    val p = book.story.paper
+    // Keep very large custom paper sizes within a bounded frame budget.
+    val scale = if (p.width * p.height > 1500000.0) 1 else 2
+    val w = p.width.toInt() * scale
+    val pageHeight = p.height.toInt() * scale
+    val h = if (limit == 0) pageHeight else (limit - top) * scale
+    RasterSurface(w, h, scale.toDouble())
+        .use { surface ->
+            surface
+                .draw { c ->
+                    if (top != 0) c.translate(0.0, -top.toDouble())
+                    sheet(c, book, page, None, None, true)
+                }
+            @Unsafe {
+                val buffer = pixelBuffer(w * h * 4) ?:
+                    throw IllegalStateException(Some("页面像素缓冲区不足"))
+                try {
+                    surface.readPixelsInto(buffer)
+                    pixels(
+                        buffer,
+                        w,
+                        h,
+                        (book.bodyPage(page) ?: page).toInt(),
+                        top * scale,
+                        pageHeight
+                    )
+                } finally {
+                    releasePixels(buffer)
+                }
+            }
+        }
+}
+
 @Extern(name = "word_bind")
 private fun bind(
     call: FunPtr<(Ptr<Unit>, Int) -> Int>,

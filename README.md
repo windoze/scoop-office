@@ -22,7 +22,7 @@
 
 ## 从源码构建
 
-需要 Git、Python 3.13、Node.js 26、Scoop 0.1.10 和 Emscripten 7.0.5。请确保 `emcc` 和 Python 3.13 在 PATH 中。首次构建会下载带校验的字体和 Scoop 依赖。已安装的桌面应用无需这些工具。
+需要 Git、Python 3.13、Node.js 26、Scoop 0.1.12 和 Emscripten 7.0.5。请确保 `emcc` 和 Python 3.13 在 PATH 中。首次构建会下载带校验的字体和 Scoop 依赖。已安装的桌面应用无需这些工具。
 
 ```sh
 git clone --recurse-submodules https://github.com/windoze/scoop-office.git

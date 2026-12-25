@@ -49,12 +49,14 @@ export async function checkPaging(base) {
       assert(remote.bytes.length > 1000);
       const cursor = await session.request({kind: "hit", args: [target, 160, 260, 0]});
       assert(cursor.position[2] > 0);
-      const edited = await session.request({ kind: "type", text: "验收" });
+      const edited = await session.request({ kind: "type", text: "验收", args: [target] });
       assert.equal(edited.chars, original.chars + 2);
       assert.equal(edited.generation, generation + 1);
       assert(!(await session.render(target, generation, false)).bytes);
-      const refreshed = await session.render(target, edited.generation, false);
-      assert(refreshed.bytes.length > 1000);
+      const refreshed = await session.render(target, edited.generation, false, true);
+      assert.equal(refreshed.pixels.length, refreshed.pixelWidth * refreshed.pixelHeight * 4);
+      assert.equal(refreshed.caret.page, target);
+      assert.deepEqual(refreshed.caret, (await session.geometry(target, edited.generation, false)).caret);
       const undo = await session.request({ kind: "command", text: "撤销" });
       assert.equal(undo.chars, original.chars);
       const redo = await session.request({ kind: "command", text: "重做" });
@@ -74,6 +76,12 @@ export async function checkPaging(base) {
       }
       const final = await session.render(target, redo.generation, true);
       assert(final.bytes.length > 1000);
+      // Exclude only the dynamic page-count footer, as in bodyDigest().
+      const full = await session.render(target, redo.generation, true, true);
+      const body = frame => createHash("sha256").update(frame.pixels.subarray(
+        0, frame.pixelWidth * (frame.pixelHeight - 84) * 4)).digest("hex");
+      assert.equal(body(refreshed), body(full), "Edited viewport differs from final pagination");
+      assert.deepEqual(refreshed.caret, full.caret);
       const position = await session.geometry(target, redo.generation, true);
       assert.equal(position.caret.page, target);
       console.log(name, result.count, "pages,", increments.length, "snapshots, seek and edit while pager paused");

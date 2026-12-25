@@ -1,6 +1,7 @@
 // The worker owns one mounted Scoop application. No Wasm pointer leaves a call.
 #include <emscripten.h>
 #include <stdint.h>
+#include <stdlib.h>
 
 typedef int (*Dispatch)(void *, int);
 typedef int (*Retire)(void *);
@@ -31,6 +32,25 @@ EM_JS(int, read_buffer, (int text, uint8_t *out, int capacity), {
 });
 
 int word_read(int text, uint8_t *out, int capacity) { return read_buffer(text, out, capacity); }
+
+// Only the worker owns the Wasm heap. Transfer an independent frame so
+// the next draw cannot overwrite pixels queued for presentation.
+uint8_t *word_pixel_buffer(int size) { return malloc(size); }
+void word_pixel_free(uint8_t *data) { free(data); }
+EM_JS(void, send_pixels, (const uint8_t *data, int width, int height, int bodyPage, int top, int pageHeight), {
+    const out = globalThis["wordLitePort"].output;
+    out.pixels = HEAPU8.slice(data, data + width * height * 4);
+    out.pixelWidth = width;
+    out.pixelHeight = height;
+    if (height !== pageHeight) {
+        out.pixelTop = top;
+        out.pageHeight = pageHeight;
+    }
+    if (bodyPage >= 0) out.bodyPage = bodyPage;
+});
+void word_pixels(const uint8_t *data, int width, int height, int bodyPage, int top, int pageHeight) {
+    send_pixels(data, width, height, bodyPage, top, pageHeight);
+}
 
 EM_JS(void, send_bytes, (const uint8_t *bytes, int length, int bodyPage), {
     const out = globalThis["wordLitePort"].output;

@@ -1,0 +1,689 @@
+package scoop.examples.wordlite
+
+import scoop.document.editing.SaveHistory
+import scoop.graphics.*
+import scoop.office.OfficeFile
+import scoop.office.pptx.*
+import scoop.surface.*
+import scoop.text.*
+import scoop.ui.*
+import scoop.ui.text.*
+import scoop.window.*
+import scoop.window.accessibility.*
+
+internal class SlidesPane(val bridge: OfficeBridge, initial: PptxPresentation) : OfficePane {
+    val doc = DeckSession(initial) { bridge.changed() }
+    var notesVisible = !bridge.reading
+    var scroll = 0.0
+    var epoch = 0L
+    var finish: () -> Unit = {}
+    private var ownFullscreen = false
+    val playing: Boolean get() = doc.playing
+    init {
+        bridge.commitDraft = {
+            finish()
+            if (playing) show(false)
+        }
+        doc.reading = bridge.reading
+    }
+    public override val history: SaveHistory get() = doc.history
+    public override fun view(): View = element(this, { props, scope -> SlidesCanvas(props, scope) })
+    public override fun snapshot(): OfficeFile = OfficeFile.Presentation(doc.deck)
+    public override fun modeChanged() {
+        doc.reading = bridge.reading
+        notesVisible = !bridge.reading
+        doc.select(-1L)
+        epoch += 1L
+    }
+    fun show(enabled: Boolean) {
+        doc.present(enabled)
+        val window = bridge.desktop.window
+        // Retain windowed presentation when a desktop backend cannot enter fullscreen.
+        if (window.state == WindowState.Open) {
+            try {
+                if (doc.playing && !window.isFullscreen) {
+                    ownFullscreen = window.requestFullscreen(true) != RequestStatus.Unsupported
+                } else if (!doc.playing && ownFullscreen) {
+                    ownFullscreen = false
+                    window.requestFullscreen(false)
+                }
+            } catch (_: WindowException) {
+                ownFullscreen = false
+            }
+        }
+        bridge.refresh()
+    }
+    public override fun close() {
+        doc.present(false)
+        finish = {}
+        bridge.commitDraft = {}
+    }
+}
+
+private struct SlideGesture(val at: Point, val resize: Boolean, val shape: PptxShape)
+
+/** Only the active text frame is a native text input. All other shapes,
+ * including thumbnails, draw from the same unscaled page recording. */
+private class SlidesCanvas(private val props: Props<SlidesPane>, scope: ComponentScope) :
+    Element<DeckViewport>(scope) {
+    private val pane: SlidesPane get() = props.value
+    private val bridge: OfficeBridge get() = pane.bridge
+    private val doc: DeckSession get() = pane.doc
+    private val art = scope.resource { SlideArtwork(scope.defaultFonts) }
+    private var owner = pane
+    private var epoch = pane.epoch
+    private var viewport: DeckViewport? = None
+    private var reveal = true
+    private var gesture: SlideGesture? = None
+    private var preview: PptxShape? = None
+    private var palette = ""
+    private var hover = ""
+    private var field = ""
+    private val ribbon = OfficeRibbon(scope)
+    private var originalSize = 18.0
+    private var initialField = ""
+    private var focusField = false
+    private var focusStage = true
+    private var refreshStyle = false
+    private var input = TextEditorState()
+    private val area = scope
+        .createArea(focusable = true) { ctx, event ->
+            if (ctx.phase == RoutedPhase.Notification) {
+                when (event) {
+                    case Pointer(InputPointerEvent.Cancelled(_, _)) -> abortDrag()
+                    else -> Unit
+                }
+            } else if (ctx.phase == RoutedPhase.Capture && field != "" && !input.isComposing) {
+                if (capture(event)) ctx.consume()
+            }
+        }
+    private val host = scope
+        .resource { TextEditHost(scope, input, TextEditAppearance(scope.defaultFonts)) }
+    private val semantic = scope.semantics(SemanticRole.TextField)
+    private fun commitDraft() {
+        if (field != "") finish()
+        endDrag()
+    }
+    public override fun onMount() {
+        ribbon.mount()
+        pane.finish = { commitDraft() }
+        host.area.scope.parent = Some(area.scope)
+        area.scope.defaultAction = { ctx, event -> if (handle(ctx, event)) ctx.consume() }
+    }
+    public override fun onUnmount() {
+        owner.finish = {}
+    }
+    public override fun update(): UiInvalidation {
+        if (owner !== pane || epoch != pane.epoch) {
+            owner.finish = {}
+            owner = pane
+            pane.finish = { commitDraft() }
+            art.clear()
+            epoch = pane.epoch
+            field = ""
+            palette = ""
+            ribbon.reset()
+            gesture = None
+            preview = None
+            focusStage = true
+            focusField = false
+            reveal = true
+        }
+        return UiInvalidation.Layout
+    }
+    private fun repaint() {
+        if (scope.isMounted) scope.requestLayout()
+    }
+    private fun abortDrag() {
+        if (gesture?.at == None) return
+        gesture = None
+        preview = None
+        repaint()
+    }
+    private fun finish(apply: Boolean = true) {
+        if (apply &&
+            doc.editable &&
+            (field == "size" || field == "hex") &&
+            input.committedText !=
+            initialField
+        ) {
+            if (field == "size") {
+                val size = input.committedText.trim().toDoubleOrNone() ?: 0.0
+                if (size >= 1.0 && size <= 400.0)
+                    doc.font { f -> f.{size: size} }
+                else
+                    bridge.notify("字号须在 1 至 400 磅之间")
+            } else {
+                when (slideHex(input.committedText)) {
+                    case Some(val hex) -> doc.color(palette, hex)
+                    case None -> bridge.notify("请输入六位十六进制色值")
+                }
+            }
+        }
+        palette = ""
+        initialField = ""
+        field = ""
+        focusField = false
+        refreshStyle = false
+        focusStage = true
+        repaint()
+    }
+    private fun commit(value: String) {
+        if (!doc.editable) return
+        if (field == "notes") doc.notes(value)
+        if (field == "shape") {
+            val item = doc.shape ?: return
+            if (value == item.text) return
+            val next = fitLabel(scope.defaultFonts, editedLabel(item, value), originalSize)
+            doc.updateShape(next)
+            if (next.font.size != item.font.size) refreshStyle = true
+        }
+        repaint()
+    }
+    private fun configureEditor() {
+        val item = doc.shape ?: PptxShape()
+        val shape = field == "shape"
+        val single = field == "size" || field == "hex"
+        val scale = viewport?.scale ?: 1.0
+        val appearance = TextEditAppearance(
+            scope.defaultFonts,
+            if (shape)
+                deckTextStyle(item.font, scale)
+            else
+                deckTextStyle(PptxFont(if (single) 13.0 else 14.0))
+        )
+        val options = TextEditOptions(
+            multiline = !single,
+            tab = if (shape && item.kind == "table")
+                TextTabBehavior.Insert
+            else
+                TextTabBehavior.Navigate,
+            submit = if (single) TextSubmitKeys.Enter else TextSubmitKeys.PrimaryEnter,
+            alignment = deckAlign(if (shape) item.align else if (single) "center" else "left")
+        )
+        host
+            .update(
+                input, appearance, options, onSubmit = { _ -> finish() },
+                onCommitted = { state -> commit(state.committedText) }
+            )
+        val label = if (field == "hex")
+            "六位十六进制色值"
+        else if (single) "字号" else if (shape) "编辑对象文字" else "演讲者备注"
+        semantic.updateTextEditor(host, SemanticProperties(name = Some(label)))
+    }
+    private fun begin(kind: String) {
+        if (!doc.editable) return
+        val value = if (kind == "hex")
+            doc.color(palette)
+        else if (kind == "notes")
+            doc.current.notes
+        else {
+            val item = doc.shape ?: return
+            if (!canEditLabel(item)) return
+            originalSize = item.font.size
+            if (kind == "size") item.font.size.toString() else item.text
+        }
+        val end = value.byteLength
+        val start = if (kind == "notes") end else 0L
+        field = kind
+        initialField = value
+        if (kind != "hex") palette = ""
+        input = TextEditorState(value, Some(Utf8Selection(start, end)))
+        configureEditor()
+        focusStage = false
+        focusField = true
+        repaint()
+    }
+    private fun pickPicture() {
+        if (!doc.editable) return
+        val point = doc.history.currentPoint
+        val index = doc.page
+        bridge
+            .pickImage { bytes ->
+                if (scope.isMounted &&
+                    doc.editable &&
+                    doc.history.currentPoint ===
+                    point &&
+                    index ==
+                    doc.page
+                ) {
+                    try {
+                        doc.add(slidePicture(doc.deck, bytes))
+                        repaint()
+                    } catch (error: Exception) {
+                        bridge.notify(error.message ?: "无法打开图片")
+                    }
+                }
+            }
+    }
+    private fun choose(item: BarItem) {
+        if (!doc.editable) return
+        if (item.tab >= 0L) {
+            finish()
+            palette = ""
+            repaint()
+        } else if (item.id == "font" || item.id == "size") {
+            finish()
+            palette = ""
+            if (item.id == "font")
+                doc.font { f -> f.{family: item.value} }
+            else {
+                val size = item.value.toDoubleOrNone() ?: return
+                doc.font { f -> f.{size: size} }
+            }
+            repaint()
+        } else
+            action(item.id)
+    }
+    private fun action(id: String) {
+        finish()
+        palette = ""
+        val change = doc.page
+        when (id) {
+            case "play" -> pane.show(!doc.playing)
+
+            case "firstPlay" -> {
+                doc.go(0L)
+                pane.show(true)
+            }
+
+            case "copy" -> doc.copy()
+            case "paste" -> doc.paste()
+            case "duplicateShape" -> doc.duplicate()
+            case "front" -> doc.layer(true)
+            case "back" -> doc.layer(false)
+            case "earlier" -> doc.shiftPage(-1L)
+            case "later" -> doc.shiftPage(1L)
+            case "rotateLeft" -> doc.arrange(id)
+            case "rotateRight" -> doc.arrange(id)
+            case "centerX" -> doc.arrange(id)
+            case "centerY" -> doc.arrange(id)
+            case "resetFont" -> doc.font { _ -> PptxFont() }
+
+            case "underline" -> {
+                val active = !(doc.shape?.font?.underline ?: false)
+                doc.font { f -> f.{underline: active} }
+            }
+
+            case "prev" -> doc.step(false)
+            case "next" -> doc.step(true)
+            case "notes" -> pane.notesVisible = !pane.notesVisible
+            case "undo" -> doc.undo()
+            case "redo" -> doc.redo()
+            case "add" -> doc.insertPage()
+            case "duplicate" -> doc.insertPage(true)
+            case "remove" -> doc.removePage()
+            case "hide" -> doc.hidePage()
+            case "picture" -> pickPicture()
+            case "delete" -> doc.remove()
+
+            case "text" -> {
+                doc.insert(id)
+                begin("shape")
+            }
+
+            case "rect" -> doc.insert(id)
+            case "ellipse" -> doc.insert(id)
+            case "table" -> doc.insert(id)
+            case "line" -> doc.insert(id)
+            case "fill" -> palette = id
+            case "color" -> palette = id
+            case "background" -> palette = id
+            case "smaller" -> doc.font { f -> f.{size: deckClamp(f.size - 1.0, 1.0, 400.0)} }
+            case "larger" -> doc.font { f -> f.{size: deckClamp(f.size + 1.0, 1.0, 400.0)} }
+            case "size" -> begin("size")
+
+            case "bold" -> {
+                val b = !(doc.shape?.font?.bold ?: false)
+                doc.font { f -> f.{bold: b} }
+            }
+
+            case "italic" -> {
+                val b = !(doc.shape?.font?.italic ?: false)
+                doc.font { f -> f.{italic: b} }
+            }
+
+            case "left" -> doc.align(id)
+            case "center" -> doc.align(id)
+            case "right" -> doc.align(id)
+            else -> Unit
+        }
+        if (palette != "") begin("hex")
+        if (change != doc.page || id == "play") reveal = true
+        repaint()
+    }
+    private fun swatch(view: DeckViewport, p: Point): Boolean {
+        val box = view.paletteBox ?: return false
+        if (!box.contains(p)) return false
+        val target = palette
+        for (i in 0L..<slideColors.size) {
+            if (view.swatch(i).contains(p)) {
+                finish(false)
+                doc.color(target, slideColors[i])
+                return true
+            }
+        }
+        if (p.y >= box.y + 146.0) {
+            if (target == "fill" && p.x >= box.x + 132.0) {
+                finish(false)
+                doc.fill("")
+            } else if (p.x > box.x + 98.0)
+                finish()
+            else {
+                focusStage = false
+                focusField = true
+                repaint()
+            }
+        }
+        return true
+    }
+    private fun press(view: DeckViewport, p: Point, times: Int) {
+        area.requestFocus()
+        focusStage = false
+        if (doc.playing) {
+            action("next")
+            return
+        }
+        if (swatch(view, p)) return
+        if (field != "") finish()
+        for (tool in view.buttons) {
+            if (tool.rect.contains(p)) {
+                if (tool.enabled) action(tool.command)
+                return
+            }
+        }
+        if (view.strip.contains(p)) {
+            val at = ((p.y - view.strip.y + view.offset) / view.pitch).toLong()
+            doc.go(at)
+            reveal = true
+        } else if (view.notes.contains(p))
+            begin("notes")
+        else if (view.stage.contains(p) && doc.editable) {
+            val resize = when (doc.shape) {
+                case Some(val current) -> view.handle(current).contains(p)
+                case None -> false
+            }
+            if (!resize) doc.select(view.shapeAt(p))
+            when (doc.shape) {
+                case Some(val shape) ->
+                    if (times >= 2 && !resize)
+                        begin("shape")
+                    else
+                        gesture = Some(SlideGesture(p, resize, shape))
+                case None -> Unit
+            }
+        }
+        repaint()
+    }
+    private fun motion(view: DeckViewport, p: Point) {
+        when (gesture) {
+            case Some(val drag) -> {
+                val dx = p.x - drag.at.x
+                val dy = p.y - drag.at.y
+                if (dx * dx + dy * dy < 9.0 && preview?.kind == None) return
+                if (drag.resize) {
+                    val matrix = view.matrix(drag.shape).inverse() ?: return
+                    val start = matrix.map(drag.at)
+                    val end = matrix.map(p)
+                    val value = doc.offset(end.x - start.x, end.y - start.y, true) ?: return
+                    val fixed = shapeMatrix(drag.shape).map(Point(0.0, 0.0))
+                    val now = shapeMatrix(value).map(Point(0.0, 0.0))
+                    preview = Some(
+                        value.{x: value.x + fixed.x - now.x, y: value.y + fixed.y - now.y}
+                    )
+                } else
+                    preview = doc.offset(dx / view.scale, dy / view.scale)
+                scope.requestFrame()
+            }
+
+            case None -> {
+                var hit = ""
+                for (b in view.buttons)
+                    if (b.rect.contains(p)) hit = b.command
+                if (hover != hit) {
+                    hover = hit;
+                    scope.requestFrame()
+                }
+            }
+        }
+    }
+    private fun endDrag() {
+        gesture = None
+        val value = preview ?: return
+        preview = None
+        val before = doc.shape ?: return
+        if (value.x !=
+            before.x ||
+            value.y !=
+            before.y ||
+            value.width !=
+            before.width ||
+            value.height !=
+            before.height
+        )
+            doc.updateShape(value)
+        repaint()
+    }
+    private fun history(redo: Boolean) {
+        finish(false)
+        abortDrag()
+        if (redo) doc.redo() else doc.undo()
+        reveal = true
+        repaint()
+    }
+    private fun capture(event: InputEvent): Boolean {
+        val setting = field == "size" || field == "hex"
+        when (event) {
+            case Keyboard(val key) -> {
+                if (key.state != ElementState.Pressed || key.synthetic) return false
+                val mod = key.modifiers.superKey || key.modifiers.control
+                if (key.logicalKey == LogicalKey.Named(NamedKey.Escape))
+                    finish(false)
+                else if (setting)
+                    return false
+                else if (mod &&
+                    (
+                        key.logicalKey ==
+                            LogicalKey.Character("z") ||
+                            key.logicalKey ==
+                            LogicalKey.Character("Z")
+                    )
+                )
+                    history(key.modifiers.shift)
+                else if (mod && key.logicalKey == LogicalKey.Character("y"))
+                    history(true)
+                else
+                    return false
+            }
+
+            case TextCommand(TextEditCommand.Undo) -> if (setting) return false else history(false)
+            case TextCommand(TextEditCommand.Redo) -> if (setting) return false else history(true)
+            else -> return false
+        }
+        return true
+    }
+    private fun keyDown(key: KeyEvent): Boolean {
+        if (key.state != ElementState.Pressed || key.synthetic) return false
+        val mod = key.modifiers.superKey || key.modifiers.control
+        val shift = key.modifiers.shift
+        val delta = if (shift) 10.0 else 1.0
+        val selected = doc.editable && doc.selected >= 0L
+        when (key.logicalKey) {
+            case Character(val s) -> {
+                if (!mod || !doc.editable) return false
+                when (s.lowercaseAscii()) {
+                    case "m" -> doc.insertPage()
+                    case "d" -> doc.duplicate()
+                    case "c" -> doc.copy()
+
+                    case "x" -> {
+                        doc.copy()
+                        doc.remove()
+                    }
+
+                    case "v" -> doc.paste()
+                    case "z" -> history(shift)
+                    case "y" -> history(true)
+                    case "b" -> action("bold")
+                    case "i" -> action("italic")
+                    else -> return false
+                }
+            }
+
+            case Named(NamedKey.Escape) -> {
+                if (doc.playing)
+                    doc.present(false)
+                else if (palette != "")
+                    palette = ""
+                else if (gesture?.at != None) abortDrag() else doc.select(-1L)
+            }
+
+            case Named(NamedKey.F5) -> pane.show(true)
+            case Named(NamedKey.Home) -> doc.go(0L)
+            case Named(NamedKey.End) -> doc.go(doc.count - 1L)
+            case Named(NamedKey.ArrowLeft) ->
+                if (selected) doc.move(-delta, 0.0) else doc.step(false)
+            case Named(NamedKey.ArrowUp) -> if (selected) doc.move(0.0, -delta) else doc.step(false)
+            case Named(NamedKey.ArrowRight) ->
+                if (selected) doc.move(delta, 0.0) else doc.step(true)
+            case Named(NamedKey.ArrowDown) -> if (selected) doc.move(0.0, delta) else doc.step(true)
+            case Named(NamedKey.PageDown) -> doc.step(true)
+            case Named(NamedKey.Space) -> doc.step(true)
+            case Named(NamedKey.PageUp) -> doc.step(false)
+            case Named(NamedKey.Enter) -> if (doc.playing) doc.step(true) else begin("shape")
+            case Named(NamedKey.F2) -> if (doc.playing) doc.step(true) else begin("shape")
+            case Named(NamedKey.Delete) -> doc.remove()
+            case Named(NamedKey.Backspace) -> doc.remove()
+            else -> return false
+        }
+        reveal = true
+        return true
+    }
+    private fun handle(ctx: RoutedEventContext, event: InputEvent): Boolean {
+        if (ctx.target === host.area.scope) return false
+        val view = viewport ?: return false
+        val wasPlaying = doc.playing
+        when (event) {
+            case Pointer(InputPointerEvent.Button(_, MouseButton.Left, val state, val count)) -> {
+                if (state == ElementState.Released)
+                    endDrag()
+                else
+                    press(view, ctx.localPosition ?: return false, count)
+            }
+
+            case Pointer(InputPointerEvent.Moved(_)) -> {
+                motion(view, ctx.localPosition ?: return false)
+                return gesture?.at != None
+            }
+
+            case Pointer(InputPointerEvent.Wheel(_, val change, _, _)) -> {
+                val at = ctx.localPosition ?: return false
+                if (!view.strip.contains(at)) return false
+                val dy = when (change) {
+                    case Lines(_, val y) -> y * 40.0;
+                    case Pixels(_, val y) -> y
+                }
+                pane.scroll = deckClamp(pane.scroll - dy, 0.0, view.maxScroll)
+                reveal = false
+            }
+
+            case Keyboard(val key) -> if (!keyDown(key)) return false
+            case TextCommand(TextEditCommand.Undo) -> history(false)
+            case TextCommand(TextEditCommand.Redo) -> history(true)
+            case TextCommand(TextEditCommand.Copy) -> doc.copy()
+            case TextCommand(TextEditCommand.Paste) -> doc.paste()
+
+            case TextCommand(TextEditCommand.Cut) -> {
+                doc.copy()
+                doc.remove()
+            }
+
+            else -> return false
+        }
+        if (wasPlaying && !doc.playing) pane.show(false)
+        repaint()
+        return true
+    }
+    public override fun measure(context: MeasureContext, constraints: Constraints): LayoutResult<
+        DeckViewport
+    > {
+        val size = constraints.constrain(Size(1120.0, 780.0))
+        val view = DeckViewport(
+            size,
+            doc,
+            pane.notesVisible,
+            pane.scroll,
+            reveal,
+            palette,
+            field,
+            ribbon.tab
+        )
+        if (field != "" && view.inputBox.width > 0.0 && view.inputBox.height > 0.0) {
+            view.measured = Some(host.measure(Constraints.tight(view.inputBox.size)))
+        }
+        return LayoutResult(
+            LayoutMetrics(size),
+            view,
+            {
+                view.measured?.close();
+                Unit
+            }
+        )
+    }
+    public override fun scene(context: SceneContext, view: DeckViewport) {
+        if (field == "shape" && viewport?.scale != Some(view.scale)) refreshStyle = true
+        viewport = Some(view)
+        pane.scroll = view.offset
+        reveal = false
+        context.place(area, Rect(0.0, 0.0, view.size.width, view.size.height))
+        context
+            .draw { paint ->
+                drawSlides(
+                    paint.canvas,
+                    bridge.studio,
+                    art,
+                    view,
+                    doc,
+                    field,
+                    preview,
+                    hover,
+                    palette
+                )
+            }
+        when (view.measured) {
+            case Some(val text) ->
+                context
+                    .withState { child ->
+                        child.translate(view.inputBox.x, view.inputBox.y)
+                        child
+                            .semantics(
+                                semantic,
+                                Rect(0.0, 0.0, view.inputBox.width, view.inputBox.height)
+                            )
+                        host.scene(child, text)
+                    }
+            case None -> Unit
+        }
+        if (doc.editable)
+            ribbon.scene(context, view.band, bridge.studio, area) { item -> choose(item) }
+        if (focusField || focusStage || refreshStyle) {
+            context
+                .onFrameComplete { result ->
+                    if (scope.isMounted && result.submission == FrameSubmission.Accepted) {
+                        if (refreshStyle && field != "") {
+                            refreshStyle = false
+                            configureEditor()
+                        }
+                        if (focusField && field != "") {
+                            focusField = false
+                            host.requestFocus()
+                        }
+                        if (focusStage) {
+                            focusStage = false
+                            area.requestFocus()
+                        }
+                    }
+                }
+        }
+    }
+}

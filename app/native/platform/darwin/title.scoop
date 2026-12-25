@@ -1,0 +1,18 @@
+package scoop.examples.wordlite
+
+import scoop.window.*
+import scoop.window.platform.macos.*
+
+internal fun officeTitle(window: Window): TitleMode {
+    if (!window.frameCapabilities.extendedContent) return TitleMode.Standard
+    if (window.setFrame(WindowFrame.System(WindowContentMode.Extended)) == RequestStatus.Unsupported
+    )
+        return TitleMode.Standard
+    if (window.setMacOSTitlebar(TitlebarOptions(transparent = true, titleHidden = true)) ==
+        RequestStatus.Unsupported
+    ) {
+        window.setFrame(WindowFrame.System(WindowContentMode.Standard))
+        return TitleMode.Standard
+    }
+    return TitleMode.Leading
+}

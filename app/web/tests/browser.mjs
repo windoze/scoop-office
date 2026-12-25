@@ -29,6 +29,10 @@ export default async page => {
   await keys("Control+a");
   await visibleAfter(() => page.keyboard.insertText("文档视图跟随选区测试".repeat(28)));
   await keys("Control+a");
+  await visibleAfter(() => field("字体").selectOption("DejaVu Sans Mono"));
+  check(await field("字体").inputValue()==="DejaVu Sans Mono","Word font command");
+  await visibleAfter(() => keys("Control+z"));
+  check(await field("字体").inputValue()!=="DejaVu Sans Mono","Undo font");
   await size(96);
   check(+await field("paper").getAttribute("data-pages") > 1, "Selection must span pages");
   await size(14);
@@ -80,12 +84,16 @@ export default async page => {
           if (!start || root.dataset.generation === "1") return;
           const { generation, phase, closed } = root.dataset;
           if (!stats.open) stats.open = elapsed();
-          if (!stats.first && root.firstElementChild?.dataset.raster) {
-            stats.first = elapsed();
-            stats.blank = document.querySelectorAll(".mini:empty").length;
+          if (!stats.first && root.firstElementChild?.dataset.raster) stats.first = elapsed();
+          // The viewport and the pager run independently. A first frame can
+          // precede the first estimate, when the rail still has just one page.
+          if (!stats.blank && generation === "2" && phase === "paginating" && root.childElementCount > 1) {
+            const blank = document.querySelector("#thumbs .mini:empty");
+            if (blank && blank.offsetHeight && getComputedStyle(blank).backgroundColor === "rgb(255, 255, 255)")
+              stats.blank = document.querySelectorAll("#thumbs .mini:empty").length;
           }
-          for (const image of document.querySelectorAll(".mini canvas")) {
-            if (!image.width || !image.height) stats.broken++;
+          for (const image of document.querySelectorAll(".mini canvas, .mini img")) {
+            if (!image.width || !image.height || (image.tagName === "IMG" && !image.naturalWidth)) stats.broken++;
           }
           if (!stats.remote && page()?.dataset.raster) {
             stats.remote = elapsed();
@@ -126,7 +134,8 @@ export default async page => {
         const {generation, pages} = document.getElementById("paper").dataset;
         return { ...window.sampleStats, generation, pages: +pages, current: +document.getElementById("page").value };
       });
-      check(result.blank > 0 && result.broken === 0, "missing or broken blank thumbnails");
+      check(result.blank > 0 && result.broken === 0,
+        `${file} (reading=${reading}): blank=${result.blank}, broken=${result.broken}, pages=${result.pages}`);
       check(result.remotePhase === "paginating" && result.closedAtSeek < far, "seek waited for pagination");
       check(result.current === far, "scroll handoff lost the target page");
       if (reading) {

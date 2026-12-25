@@ -75,7 +75,7 @@ internal fun argument(index: Int): Double {
 }
 
 internal fun incoming(field: Int): Array<Byte> {
-    val limit = if (field == 1) 4194304 else 67108864
+    val limit = if (field == 1) 4194304 else 134217728
     @Unsafe {
         val size = read(field, None, 0)
         if (size < 0 || size > limit) throw IllegalArgumentException()
@@ -121,6 +121,20 @@ fun main() {
         } finally {
             if (!mounted) releaseForeignCallback(calls)
         }
+    }
+}
+
+@Extern(name = "word_slide_image")
+private fun slideImage(p: Ptr<Byte>, length: Int)
+
+internal fun outputSlideImage(data: Array<Byte>) {
+    @Unsafe {
+        data
+            .withDataPointer { p, n ->
+                @Unsafe {
+                    slideImage(p, n.toInt())
+                }
+            }
     }
 }
 

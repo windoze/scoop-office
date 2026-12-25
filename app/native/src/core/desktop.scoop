@@ -1,0 +1,170 @@
+package scoop.examples.wordlite
+
+import scoop.platform.concurrent.Thread
+import scoop.platform.concurrent.Mutex
+import scoop.text.layout.skia.SkiaFonts
+import scoop.ui.*
+import scoop.window.*
+import scoop.window.LogicalSize as WindowSize
+
+/** Discover and decode system faces while the platform creates the window.
+ * Only the immutable font template moves to the UI thread. */
+private class WindowStart(doc: Story) : Closeable {
+    private var fonts: SkiaFonts? = None
+    private val lock = Mutex()
+    private var completed = false
+    private var failure: Throwable? = None
+    private var signal: () -> Unit = {}
+    private var pending: ((ActiveApplication) -> Unit)? = None
+    private val loading = Thread
+        .start {
+            try {
+                fonts = Some(officeFonts(doc))
+            } catch (error: Throwable) {
+                failure = Some(error)
+            }
+            val post = lock
+                .withLock {
+                    completed = true
+                    signal
+                }
+            post()
+        }
+    private var studio: Studio? = None
+    private var pager: BackgroundPages? = None
+    private var desktop: Desktop? = None
+
+    fun start(
+        host: UiHost,
+        active: ActiveApplication,
+        caption: String,
+        opening: OpenProbe?,
+        mount: (Desktop, ActiveApplication) -> Unit
+    ) {
+        if (desktop?.window?.id != None) return
+        when (pending) {
+            case Some(_) -> return
+            case None -> Unit
+        }
+        val window = active
+            .createWindow(
+                windowAttributes {
+                    title = caption
+                    size = WindowSize(1280.0, 840.0)
+                }
+            )
+        opening?.mark("window")
+        val proxy = active.proxy()
+        val wake: () -> Unit = { val _ = proxy.post { _ -> Unit } }
+        pending = Some({ app -> attach(app, host, window, wake, opening, mount) })
+        lock.withLock { signal = wake }
+        tryAttach(active)
+    }
+
+    private fun tryAttach(active: ActiveApplication) {
+        val prepare = pending ?: return
+        if (!lock.withLock { completed }) return
+        pending = None
+        when (failure) {
+            case Some(val error) -> throw error
+            case None -> Unit
+        }
+        prepare(active)
+    }
+
+    private fun attach(
+        active: ActiveApplication,
+        host: UiHost,
+        window: Window,
+        wake: () -> Unit,
+        opening: OpenProbe?,
+        mount: (Desktop, ActiveApplication) -> Unit
+    ) {
+        val view = Studio(platform = Some(fonts!!))
+        studio = Some(view)
+        fonts = None
+        opening?.mark("studio")
+        val pages = BackgroundPages(
+            view.faces,
+            opening?.eager == Some(true),
+            { part, control ->
+                opening?.waitForContent(part, control)
+                Unit
+            }
+        ) { control ->
+            opening?.gate(control)
+            Unit
+        }
+        pager = Some(pages)
+        pages.notifyWith(wake)
+        when (opening) {
+            case Some(val watch) -> watch.wake = wake
+            case None -> Unit
+        }
+        val owner = Desktop(view, pages, host, window, wake, officeTitle(window))
+        desktop = Some(owner)
+        mount(owner, active)
+    }
+
+    fun dispatch(active: ActiveApplication, event: ApplicationEvent) {
+        tryAttach(active)
+        val owner = desktop ?: return
+        owner.event(active, event)
+    }
+
+    public override fun close() {
+        loading.join()
+        lock.dispose()
+        try {
+            try {
+                when (desktop) {
+                    case Some(val owner) -> owner.release()
+                    case None -> Unit
+                }
+            } finally {
+                pager?.close()
+            }
+        } finally {
+            try {
+                studio?.close()
+            } finally {
+                fonts?.close()
+            }
+        }
+    }
+}
+
+internal enum TitleMode {
+    Standard, Leading, Trailing
+}
+
+internal class Desktop(
+    val studio: Studio,
+    val background: BackgroundPages,
+    val host: UiHost,
+    val window: Window,
+    val wake: () -> Unit,
+    val titleMode: TitleMode
+) {
+    var event: (ActiveApplication, ApplicationEvent) -> Unit = { _, _ -> Unit }
+    var release: () -> Unit = {}
+}
+
+internal fun runDesktop(
+    caption: String,
+    opening: OpenProbe?,
+    initialStory: Story,
+    mount: (Desktop, ActiveApplication) -> Unit
+) {
+    WindowStart(initialStory)
+        .use { state ->
+            val app = Application(applicationOptions { lastWindowPolicy = LastWindowPolicy.Exit })
+            UiHost { host, active, event ->
+                when (event) {
+                    case Resumed -> state.start(host, active, caption, opening, mount)
+                    case _ -> state.dispatch(active, event)
+                }
+            }
+                .use { host -> app.run(host) }
+        }
+}

@@ -52,7 +52,7 @@ if [[ -z "$identity" || "$identity" == *$'\n'* || "$identity" != "${MACOS_SIGNIN
   echo "::error::Expected a single valid Developer ID Application certificate and its private key"
   exit 1
 fi
-node scripts/sign.mjs "$app" "$chain" "$identity"
+codesign --force --sign "$identity" --keychain "$chain" --timestamp --options runtime "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
 codesign -dv --verbose=4 "$app" 2>&1 | grep -F "Authority=Developer ID Application:"
 ditto -c -k --keepParent "$app" "$work/submission.zip"
@@ -69,4 +69,4 @@ xcrun stapler validate "$app"
 spctl --assess --type execute --verbose "$app"
 mkdir -p artifacts
 version=$(node -p "require('./package.json').version")
-ditto -c -k --keepParent "$app" "artifacts/Scoop-Office-$version-mac-universal.zip"
+ditto -c -k --keepParent "$app" "artifacts/Scoop-Office-$version-mac-arm64.zip"

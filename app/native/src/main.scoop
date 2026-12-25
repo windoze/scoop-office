@@ -1,0 +1,75 @@
+package scoop.examples.wordlite
+
+import scoop.platform.fs.*
+import scoop.office.*
+import scoop.text.*
+
+fun main(args: Array<String>) {
+    if (args.size == 4L && args[1L] == "--convert") {
+        val source = Path.fromString(args[2L])
+        val target = Path.fromString(args[3L])
+        if (source == target || target.exists()) throw IllegalArgumentException(Some("请选择不同的新文件"))
+        saveOfficeFile(
+            readOffice(officeRead(source, officeImportLimit), officeSuffix(source)),
+            target,
+            false
+        )
+        return
+    }
+    if (args.size == 5L && args[1L] == "--preview" && args[3L] == "--open") {
+        val start = 3L
+        val doc = readDocument(Path.fromString(args[4L]))
+        val prefix = args[2L]
+        if (args.size == start + 2L && args[start] == "--open") {
+            val source = Path.fromString(args[start + 1L])
+            for (ext in [".docx", ".wordlite.json", ".layout.json", ".rtf"])
+                if (Path.fromString(prefix + ext) == source)
+                    throw IllegalArgumentException(Some("preview must not replace the input file"))
+        }
+        Studio(platform = Some(documentFonts(doc)))
+            .use { studio ->
+                val book = Typesetter(studio.layout, doc).layout()
+                Path.fromString(prefix + ".layout.json").writeText(layoutReport(book))
+                Path.fromString(prefix + ".docx").writeAllBytes(exportDocument(book.story))
+                Path.fromString(prefix + ".rtf").writeText(rtf(book.story))
+                Path.fromString(prefix + ".wordlite.json").writeText(saveStory(book.story))
+                for (page in 0L..<book.count) {
+                    val name = prefix + "-" + (page + 1L).toString() + ".png"
+                    Path.fromString(name).writeAllBytes(studio.png(book, page))
+                    println(name)
+                }
+            }
+        return
+    }
+
+    if (args.size == 2L && args[1L] == "--smoke-raster") {
+        smokeRaster()
+        return
+    }
+    val smoke = args.size > 1L && args[1L] == "--smoke"
+    val reading = args.size > 1L && args[1L] == "--read-only"
+    val i = if (reading) 2L else 1L
+    val cmd = if (i < args.size) args[i] else ""
+    val value = if (i + 1L < args.size) args[i + 1L] else ""
+    runDesktop("Scoop Office", None, wordExample(true)) { desktop, _ ->
+        val suite = Suite(desktop, smoke, reading)
+        desktop.release = { suite.close() }
+        desktop.event = { app, event -> suite.event(app, event) }
+        val _ = desktop.host.attach(desktop.window, { mount -> SuiteRoot(suite, mount) })
+        if (cmd == "--open" && value != "")
+            suite.open(Path.fromString(value))
+        else if (cmd == "--new" || cmd == "--sample") {
+            val kind = when (value) {
+                case "sheet" -> 1L
+                case "slides" -> 2L
+                else -> 0L
+            }
+            suite.fresh(kind, cmd == "--new")
+        } else if (cmd != "" && !cmd.startsWith("-")) suite.open(Path.fromString(cmd))
+        if (smoke) {
+            // A fully covered window can be suspended before its first frame.
+            val _ = desktop.window.requestFocus()
+            desktop.wake()
+        }
+    }
+}

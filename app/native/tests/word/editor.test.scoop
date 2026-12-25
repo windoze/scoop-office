@@ -1,0 +1,177 @@
+package scoop.examples.wordlite
+
+import scoop.graphics.*
+import scoop.test.*
+import scoop.text.*
+import scoop.window.TextInputBatch
+import scoop.window.TextInputOperation
+import scoop.window.TextReplacement
+
+@Test
+private class NativeWordTest {
+    @Test
+    fun blankPreeditAndSavePoint() {
+        val edits = WordEdits(wordExample(true))
+        val editor = edits.editor
+        val history = editor.saveHistory
+        assertEquals(1L, editor.doc.formats.size)
+        assertEquals("", editor.doc.text())
+        assertFalse(history.isDirty)
+        val at = TextReplacement.CurrentSelection
+        editor.native(TextInputBatch(None, [TextInputOperation.Preedit("zh", None, at)]), 1L)
+        assertEquals("zh", editor.doc.text())
+        assertFalse(edits.consumeChange())
+        assertEquals("", edits.committed.text())
+        assertFalse(history.isDirty)
+        editor.native(TextInputBatch(None, [TextInputOperation.Commit("中", at)]), 2L)
+        assertTrue(edits.consumeChange())
+        assertTrue(history.isDirty)
+        assertEquals("中", edits.committed.text())
+        assertFalse(edits.consumeChange())
+        history.markSaved()
+        editor.select(Position(3L), Position(0L))
+        assertFalse(edits.consumeChange())
+        editor.format { s -> s.{font: s.font.{size: 96.0}} }
+        assertTrue(edits.consumeChange())
+        assertTrue(history.isDirty)
+        editor.undo()
+        assertTrue(edits.consumeChange())
+        assertFalse(history.isDirty)
+        assertEquals("中", edits.committed.text())
+        editor.redo()
+        assertTrue(edits.consumeChange())
+        assertTrue(history.isDirty)
+        editor.undo()
+        editor.undo()
+        assertTrue(edits.consumeChange())
+        assertTrue(history.isDirty)
+        assertEquals("", edits.committed.text())
+        editor.redo()
+        assertTrue(edits.consumeChange())
+        assertFalse(history.isDirty)
+    }
+
+    @Test
+    fun savedStoryIsNotOverwrittenByALaterEdit() {
+        val edits = WordEdits(wordExample(true))
+        val editor = edits.editor
+        editor.type("字段")
+        assertTrue(edits.consumeChange())
+        val history = editor.saveHistory
+        val save = history.beginSave()
+        val writing = edits.committed
+        editor.type("\t中文")
+        assertTrue(edits.consumeChange())
+        assertTrue(history.finishSave(save, true))
+        assertTrue(history.isDirty)
+        assertEquals("字段", writing.text())
+        assertEquals("字段\t中文", edits.committed.text())
+        editor.undo()
+        assertTrue(edits.consumeChange())
+        assertFalse(history.isDirty)
+        assertEquals("字段", edits.committed.text())
+        editor.type("B")
+        assertTrue(edits.consumeChange())
+        assertTrue(history.isDirty)
+        assertFalse(editor.canRedo)
+        assertFalse(history.finishSave(save, true))
+    }
+
+    @Test
+    fun readerRoundTripKeepsTypingStyleAndSearchUsesSeparateHistory() {
+        val edits = WordEdits(wordExample(true))
+        val e = edits.editor
+        e.format { s -> s.{font: s.font.{size: 46.0}} }
+        edits.restoreSelection(e.selection.anchor, e.selection.cursor)
+        assertEquals(46.0, e.current.font.size)
+        e.type("一月 二月 一月")
+        assertTrue(edits.consumeChange())
+        val history = e.saveHistory
+        history.markSaved()
+        val find = WordFind(Actions(e))
+        find.query.replaceAll("一月")
+        find.replacement.replaceAll("三月")
+        find.run("find.next")
+        assertEquals("一月", e.doc.text(e.range))
+        assertFalse(edits.consumeChange())
+        assertFalse(history.isDirty)
+        find.run("find.all")
+        assertTrue(edits.consumeChange())
+        assertEquals("三月 二月 三月", edits.committed.text())
+        e.undo()
+        assertTrue(edits.consumeChange())
+        assertFalse(history.isDirty)
+        assertEquals("一月 二月 一月", edits.committed.text())
+        find.replacement.replaceAll("")
+        find.run("find.replace")
+        assertTrue(edits.consumeChange())
+        assertEquals(" 二月 一月", edits.committed.text())
+    }
+
+    @Test
+    fun navigatorAndReaderShareOneScrollIntent() {
+        Studio()
+            .use { studio ->
+                val doc = wordExample(false)
+                val book = Typesetter(studio.layout, doc).layout()
+                assertTrue(book.count > 1L)
+                val nav = WordNavigation(studio)
+                val size = Size(1040.0, 740.0)
+                val first = nav.arrange(book, size, 100.0)
+                assertEquals(0L, first.page)
+                assertTrue(first.x > 148.0)
+                assertTrue(nav.click(size, first, Point(72.0, 290.0)))
+                val second = nav.arrange(book, size, 100.0)
+                assertEquals(1L, second.page)
+                val earlier = saveStory(doc)
+                Reader(studio, book, nav.scroll)
+                    .use { read ->
+                        val same = nav.arrange(book, size, 64.0)
+                        assertEquals(1L, same.page)
+                        read.select(Position(doc.length), 1, false)
+                        read.select(Position(0L), 1, true)
+                        assertEquals(doc.text(), read.selectedText())
+                        assertEquals(doc.length, read.start.offset)
+                        assertEquals(0L, read.end.offset)
+                        RasterSurface(1040, 740)
+                            .use { surface ->
+                                surface
+                                    .draw { c ->
+                                        nav.background(c, size, same, Some(read.pages))
+                                        read.draw(c, same)
+                                        nav.footer(c, size, same, "只读")
+                                    }
+                                assertTrue(read.pages.hits >= 1L)
+                            }
+                    }
+                assertEquals(earlier, saveStory(doc))
+                assertEquals(1L, nav.arrange(book, size, 100.0).page)
+                assertTrue(nav.click(size, second, Point(size.width - 152.0, 721.0)))
+                val fit = nav.arrange(book, size, 100.0)
+                assertTrue(fit.scale < second.scale)
+                assertTrue(nav.click(size, fit, Point(size.width - 222.0, 722.0)))
+                val hidden = nav.arrange(book, size, 100.0)
+                assertTrue(hidden.x < fit.x)
+                nav.invalidate()
+            }
+    }
+    @Test
+    fun selectedFontSurvivesSaveAndUndo() {
+        val editor = WordEdits(wordExample(true)).editor
+        editor.type("中文 Body")
+        editor.select(ByteRange(0L, editor.doc.length))
+        editor.saveHistory.markSaved()
+        applyWordFamily(editor, "Songti SC")
+        assertEquals("Songti SC", editor.current.font.families[0L])
+        val saved = importDocument(officeText(exportDocument(editor.doc), "docx"))
+        assertEquals("Songti SC", saved.input.runs[0L].style.font.families[0L])
+        editor.undo()
+        assertFalse(editor.saveHistory.isDirty)
+        editor.redo()
+        assertTrue(editor.saveHistory.isDirty)
+        editor.move(editor.selection.cursor)
+        applyWordFamily(editor, "Georgia")
+        editor.type("abc")
+        assertEquals("Georgia", editor.current.font.families[0L])
+    }
+}

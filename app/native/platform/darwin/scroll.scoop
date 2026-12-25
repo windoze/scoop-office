@@ -1,0 +1,6 @@
+package scoop.examples.wordlite
+
+import scoop.ui.style.Theme
+import scoop.ui.style.macos.macosTheme
+
+internal fun sheetScrollTheme(): Theme = macosTheme()

@@ -1,0 +1,393 @@
+package scoop.examples.wordlite
+
+import scoop.graphics.*
+import scoop.office.pptx.*
+import scoop.ui.text.TextEditMeasurement
+
+private fun extent(n: Double): Double = if (n > 0.0) n else 0.0
+
+internal struct SlideButton(
+    val command: String,
+    val label: String,
+    val rect: Rect,
+    val active: Boolean = false,
+    val enabled: Boolean = true,
+    val color: String = ""
+)
+
+internal val slideColors = [
+    "192D3B",
+    "485663",
+    "879399",
+    "D3D9DF",
+    "FAF7EF",
+    "FFFFFF",
+    "8C331B",
+    "C55234",
+    "E9895D",
+    "EDB778",
+    "FFDC9A",
+    "FDEBDC",
+    "163F3F",
+    "226D64",
+    "48887C",
+    "7BB9B2",
+    "A3DCCB",
+    "E2F5F0",
+    "1D3561",
+    "275993",
+    "397BD8",
+    "8E9BD0",
+    "C4D4F6",
+    "EDF4FF",
+    "742C53",
+    "AD3973",
+    "CA7598",
+    "E2AEC2",
+    "F7D8E3",
+    "FFF0F4"
+]
+
+/** Window coordinates are logical points. Slide data stays in its own coordinate
+ * system. Drawing, IME bounds and hit testing consume this same geometry. */
+internal class DeckViewport(
+    val size: Size,
+    private val doc: DeckSession,
+    showNotes: Boolean,
+    private val scroll: Double,
+    private val reveal: Boolean,
+    private val palette: String,
+    field: String,
+    private val tab: Long = 0L
+) {
+    private val pageWidth = deckClamp(doc.deck.width, 1.0, 1000000.0)
+    private val pageHeight = deckClamp(doc.deck.height, 1.0, 1000000.0)
+    val rail = if (doc.playing || size.width < 490.0)
+        0.0
+    else
+        deckClamp(size.width * 0.159, 130.0, 196.0)
+    private val footerHeight = if (doc.playing) 0.0 else 36.0
+    val footer = extent(size.height - footerHeight)
+    val notesHeight = if (showNotes && !doc.playing && size.height > 350.0) 82.0 else 0.0
+    private val controls = ArrayList<SlideButton>()
+    val band = OfficeBand(size.width, deckAccent, deckSoft)
+    private fun toolbar(): Double {
+        if (doc.playing) return 0.0
+        if (!doc.editable) {
+            controls
+                .add(SlideButton("play", "放映", Rect(12.0, 8.0, 66.0, 30.0), true, doc.count > 0L))
+            return 46.0
+        }
+        val value = doc.shape
+        val text = when (value) {
+            case Some(val shape) -> canEditLabel(shape)
+            case None -> false
+        }
+        val selected = doc.selected >= 0L
+        val font = value?.font ?: PptxFont()
+        band.quick("play", "放映", 68.0, true)
+        band.tabs(["开始", "插入", "排列", "幻灯片", "放映"], tab)
+        when (tab) {
+            case 0L -> {
+                band.tool("undo", "撤销", enabled = doc.history.canUndo)
+                band.tool("redo", "重做", enabled = doc.history.canRedo)
+                band.gap()
+                band.tool("add", "新建页", kind = "primary")
+                band.tool("duplicate", "复制页", enabled = doc.count > 0L)
+                band.gap()
+                band
+                    .tool(
+                        "font",
+                        "字体",
+                        enabled = text,
+                        kind = "family",
+                        value = if (text) font.family else "字体"
+                    )
+                band
+                    .tool(
+                        "size",
+                        "字号",
+                        enabled = text,
+                        kind = "size",
+                        value = if (text) (font.size + 0.5).toLong().toString() else "字号"
+                    )
+                band.tool("larger", "字号+", enabled = text)
+                band.tool("smaller", "字号−", enabled = text)
+                band.tool("bold", "加粗", text && font.bold, text)
+                band.tool("italic", "斜体", text && font.italic, text)
+                band.tool("underline", "下划线", text && font.underline, text)
+                band.tool("color", "字色", palette == "color", text, "tint", font.color)
+                band.gap()
+                band.tool("left", "居左", text && value?.align == Some("left"), text)
+                band.tool("center", "居中", text && value?.align == Some("center"), text)
+                band.tool("right", "居右", text && value?.align == Some("right"), text)
+                band.gap()
+                band.tool("text", "文本框")
+                band.tool("picture", "图片")
+                band.tool("fill", "填充", palette == "fill", selected, "tint", value?.fill ?: "")
+                band.tool("background", "背景", palette == "background", doc.count > 0L)
+                band.tool("delete", "删除对象", enabled = selected)
+                band.tool("copy", "复制", enabled = selected)
+                band.tool("paste", "粘贴", enabled = doc.canPaste)
+                band.tool("resetFont", "清除格式", enabled = text)
+            }
+
+            case 1L -> {
+                band.tool("text", "文本框", kind = "primary")
+                band.tool("picture", "图片")
+                band.tool("table", "表格")
+                band.gap()
+                band.tool("rect", "矩形")
+                band.tool("ellipse", "椭圆")
+                band.tool("line", "线条")
+                band.gap()
+                band.tool("paste", "粘贴", enabled = doc.canPaste)
+                band.tool("add", "新建幻灯片")
+            }
+
+            case 2L -> {
+                band.tool("paste", "粘贴", enabled = doc.canPaste)
+                band.tool("copy", "复制", enabled = selected)
+                band.tool("duplicateShape", "复制对象", enabled = selected)
+                band.tool("delete", "删除对象", enabled = selected)
+                band.gap()
+                band
+                    .tool(
+                        "front",
+                        "置于顶层",
+                        enabled = selected && doc.selected + 1L < doc.current.shapes.size
+                    )
+                band.tool("back", "置于底层", enabled = doc.selected > 0L)
+                band.tool("rotateLeft", "左转 90°", enabled = selected)
+                band.tool("rotateRight", "右转 90°", enabled = selected)
+                band.gap()
+                band.tool("centerX", "水平居中", enabled = selected)
+                band.tool("centerY", "垂直居中", enabled = selected)
+            }
+
+            case 3L -> {
+                band.tool("add", "新建幻灯片", kind = "primary")
+                band.tool("duplicate", "复制页", enabled = doc.count > 0L)
+                band.tool("remove", "删除页", enabled = doc.count > 1L)
+                band.gap()
+                band.tool("earlier", "前移一页", enabled = doc.page > 0L)
+                band.tool("later", "后移一页", enabled = doc.page + 1L < doc.count)
+                band
+                    .tool(
+                        "hide",
+                        if (doc.current.hidden) "取消隐藏" else "隐藏幻灯片",
+                        doc.current.hidden,
+                        doc.count > 0L
+                    )
+                band.tool("background", "背景", palette == "background", doc.count > 0L)
+            }
+
+            else -> {
+                band.tool("firstPlay", "从头开始", enabled = doc.count > 0L, kind = "primary")
+                band.tool("play", "从当前页开始", enabled = doc.count > 0L)
+                band.tool("hide", "隐藏幻灯片", doc.current.hidden, doc.count > 0L)
+                band.tool("notes", "演讲者备注", notesHeight > 0.0)
+            }
+        }
+        for (item in band.controls)
+            if (item.tab < 0L)
+                controls
+                    .add(
+                        SlideButton(
+                            item.id,
+                            item.title,
+                            item.rect,
+                            item.on,
+                            item.enabled,
+                            item.value
+                        )
+                    )
+        return 83.0
+    }
+    val top = toolbar()
+    val notes = Rect(rail, footer - notesHeight, extent(size.width - rail), notesHeight)
+    val strip = Rect(0.0, top + 36.0, rail, extent(footer - top - 36.0))
+    val stage = Rect(rail, top, extent(size.width - rail), extent(notes.y - top))
+    private val gutter = if (doc.playing) 0.0 else if (stage.width < 620.0) 14.0 else 32.0
+    private val sx = (stage.width - gutter * 2.0) / pageWidth
+    private val sy = (stage.height - gutter * 2.0) / pageHeight
+    val scale = deckClamp(if (sx < sy) sx else sy, 0.000001, 100.0)
+    val page = Rect(
+        stage.x + (stage.width - pageWidth * scale) / 2.0, stage.y +
+            (stage.height - pageHeight * scale) /
+            2.0,
+        pageWidth * scale, pageHeight * scale
+    )
+    private val miniWidth = extent(rail - 49.0)
+    private val miniScale = deckClamp(miniWidth / pageWidth, 0.000001, 152.0 / pageHeight)
+    private val miniHeight = pageHeight * miniScale
+    val pitch = miniHeight + 22.0
+    val maxScroll = extent(doc.count.toDouble() * pitch + 4.0 - strip.height)
+    private fun scrollToPage(): Double {
+        val y = doc.page.toDouble() * pitch
+        val end = y + pitch
+        val target = if (!reveal)
+            scroll
+        else if (y < scroll) y else if (end > scroll + strip.height) end - strip.height else scroll
+        return deckClamp(target, 0.0, maxScroll)
+    }
+    val offset = scrollToPage()
+    val first = (offset / pitch).toLong()
+    val limit = minSize(doc.count, ((offset + strip.height) / pitch).toLong() + 1L)
+    fun thumb(number: Long): Rect {
+        val w = pageWidth * miniScale
+        return Rect(
+            32.0 + (miniWidth - w) / 2.0,
+            strip.y + 10.0 + number.toDouble() * pitch - offset,
+            w,
+            miniHeight
+        )
+    }
+    fun local(p: Point): Point = Point((p.x - page.x) / scale, (p.y - page.y) / scale)
+    fun shapeAt(p: Point): Long {
+        if (!page.contains(p)) return -1L
+        val pt = local(p)
+        val shapes = doc.current.shapes
+        var i = shapes.size
+        while (i > 0L) {
+            i -= 1L
+            val shape = shapes[i]
+            val local = shapeMatrix(shape).inverse()?.map(pt) ?: continue
+            val margin = if (shape.kind == "line") 4.0 / scale else 0.0
+            val hit = Rect(
+                -margin,
+                -margin,
+                extent(shape.width) + 2.0 * margin,
+                extent(shape.height) + 2.0 * margin
+            )
+            if (!hit.contains(local)) continue
+            if (shape.kind == "ellipse") {
+                val dx = local.x / shape.width - 0.5
+                val dy = local.y / shape.height - 0.5
+                if (dx * dx + dy * dy > 0.25) continue
+            }
+            if (shape.kind == "line") {
+                val x = if (shape.flipX) shape.width - local.x else local.x
+                val y = if (shape.flipY) shape.height - local.y else local.y
+                val cross = y * shape.width - x * shape.height
+                if (cross *
+                    cross >
+                    margin *
+                    margin *
+                    (shape.width * shape.width + shape.height * shape.height)
+                )
+                    continue
+            }
+            return i
+        }
+        return -1L
+    }
+    fun matrix(item: PptxShape): Transform = shapeMatrix(item)
+        .then(Transform.scale(scale, scale))
+        .then(Transform.translation(page.x, page.y))
+    fun handle(item: PptxShape): Rect {
+        val p = matrix(item).map(Point(item.width, item.height))
+        return Rect(p.x - 6.0, p.y - 6.0, 12.0, 12.0)
+    }
+    fun control(id: String): Rect {
+        for (b in controls)
+            if (b.command == id) return b.rect
+        return band.position(id)
+    }
+    val paletteBox = if (palette != "") {
+        val source = control(palette)
+        Some(
+            Rect(
+                deckClamp(source.x, 6.0, extent(size.width - 194.0)),
+                source.y + 34.0,
+                188.0,
+                182.0
+            )
+        )
+    } else
+        None
+    fun swatch(i: Long): Rect {
+        val box = paletteBox!!
+        return Rect(
+            box.x + 10.0 + (i % 6L).toDouble() * 28.0,
+            box.y + 10.0 + (i / 6L).toDouble() * 27.0,
+            24.0,
+            23.0
+        )
+    }
+    var measured: TextEditMeasurement? = None
+    init {
+        if (!doc.playing) {
+            controls
+                .add(
+                    SlideButton(
+                        "prev",
+                        "‹",
+                        Rect(9.0, footer + 3.0, 28.0, 29.0),
+                        enabled = doc.page > 0L
+                    )
+                )
+            controls
+                .add(
+                    SlideButton(
+                        "next",
+                        "›",
+                        Rect(123.0, footer + 3.0, 28.0, 29.0),
+                        enabled = doc.page + 1L < doc.count
+                    )
+                )
+            controls
+                .add(
+                    SlideButton(
+                        "notes",
+                        "备注",
+                        Rect(extent(size.width - 68.0), footer + 3.0, 56.0, 29.0),
+                        notesHeight > 0.0
+                    )
+                )
+        }
+    }
+    val buttons = controls.toArray()
+    val inputBox = when (field) {
+        case "hex" -> {
+            val panel = paletteBox ?: Rect(0.0, 0.0, 0.0, 0.0)
+            Rect(panel.x + 24.0, panel.y + 151.0, 69.0, 20.0)
+        }
+
+        case "size" -> {
+            val bounds = control("size")
+            Rect(bounds.x + 4.0, bounds.y + 4.0, bounds.width - 8.0, bounds.height - 8.0)
+        }
+
+        case "notes" ->
+            Rect(
+                notes.x + 16.0,
+                notes.y + 27.0,
+                extent(notes.width - 32.0),
+                extent(notes.height - 34.0)
+            )
+
+        case "shape" -> {
+            val item = doc.shape ?: PptxShape()
+            val width = deckClamp((item.width - 10.0) * scale, 50.0, extent(stage.width - 18.0))
+            val height = deckClamp(
+                (item.height - 6.0) * scale,
+                24.0,
+                extent(stage.height - 12.0)
+            )
+            val left = deckClamp(
+                page.x + (item.x + 5.0) * scale,
+                stage.x + 4.0,
+                stage.x + stage.width - width - 4.0
+            )
+            val up = deckClamp(
+                page.y + (item.y + 3.0) * scale,
+                stage.y + 4.0,
+                stage.y + stage.height - height - 4.0
+            )
+            Rect(left, up, width, height)
+        }
+
+        else -> Rect(0.0, 0.0, 0.0, 0.0)
+    }
+}

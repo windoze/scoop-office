@@ -1,0 +1,402 @@
+package scoop.examples.wordlite
+
+import scoop.document.editing.EditHistory
+import scoop.office.pptx.*
+import scoop.text.*
+
+internal fun deckClamp(n: Double, low: Double, high: Double): Double = if (n < low)
+    low
+else if (n > high) high else n
+
+internal fun canEditLabel(shape: PptxShape): Boolean = shape.kind !=
+    "object" &&
+    shape.kind !=
+    "picture" &&
+    shape.kind !=
+    "line" &&
+    shape.embedded?.kind ==
+    None
+
+internal fun slideHex(value: String): String? {
+    val raw = value.trim().uppercaseAscii()
+    val code = if (raw.startsWith("#")) raw.slice(1L, raw.charLength) else raw
+    if (code.byteLength != 6L) return None
+    for (byte in code.toByteArray()) {
+        val n = byte.toInt()
+        if ((n < 48 || n > 57) && (n < 65 || n > 70)) return None
+    }
+    return Some(code)
+}
+
+/** Keep untouched run styles and links on either side of the native edit. */
+private fun rewriteLine(
+    original: PptxParagraph,
+    old: String,
+    next: String,
+    fallback: PptxFont
+): PptxParagraph {
+    if (next == old) return original
+    if (original.runs.size == 0L) return original.{runs: [PptxRun(next, fallback)]}
+    val previous = TextIndex(old)
+    val updated = TextIndex(next)
+    val a = old.toByteArray()
+    val b = next.toByteArray()
+    var prefix = 0L
+    while (prefix < a.size && prefix < b.size && a[prefix] == b[prefix])
+        prefix += 1L
+    while (!previous.isGrapheme(prefix) || !updated.isGrapheme(prefix))
+        prefix -= 1L
+    var suffix = 0L
+    while (
+        suffix <
+            a.size -
+            prefix &&
+            suffix <
+            b.size -
+            prefix &&
+            a[a.size - 1L - suffix] ==
+            b[b.size - 1L - suffix]
+    )
+        suffix += 1L
+    while (!previous.isGrapheme(a.size - suffix) || !updated.isGrapheme(b.size - suffix))
+        suffix -= 1L
+    val runs = ArrayList<PptxRun>()
+    var at = 0L
+    var inserted = false
+    for (run in original.runs) {
+        val end = at + run.text.byteLength
+        if (end <= prefix && (end < prefix || prefix != a.size)) {
+            runs.add(run)
+        } else {
+            val left = if (at < prefix) previous.slice(ByteRange(at, prefix)) else ""
+            val middle = if (!inserted) updated.slice(ByteRange(prefix, b.size - suffix)) else ""
+            inserted = true
+            val right = if (end > a.size - suffix)
+                previous.slice(ByteRange(if (at > a.size - suffix) at else a.size - suffix, end))
+            else
+                ""
+            val text = left + middle + right
+            if (text != "") runs.add(run.{text: text})
+        }
+        at = end
+    }
+    if (runs.size == 0L) runs.add(PptxRun(next, fallback))
+    return original.{runs: runs.toArray()}
+}
+
+internal fun editedLabel(shape: PptxShape, value: String): PptxShape {
+    if (shape.text == value || !canEditLabel(shape)) return shape
+    if (shape.kind == "table" || shape.paragraphs.size == 0L)
+        return shape.{text: value, paragraphs: []}
+    val old = pptxParagraphs(shape)
+    val lines = value.split('\n')
+    val current = shape.text.split('\n')
+    var matching = 0L
+    while (
+        matching <
+            current.size &&
+            matching <
+            lines.size &&
+            current[current.size - 1L - matching] ==
+            lines[lines.size - 1L - matching]
+    )
+        matching += 1L
+    if (old.size != current.size) return shape.{text: value, paragraphs: []}
+    val unchanged = matching
+    val paragraphs = Array<PptxParagraph>(lines.size) { i ->
+        if (i >= lines.size - unchanged)
+            old[current.size - lines.size + i]
+        else if (i < current.size - unchanged)
+            rewriteLine(old[i], current[i], lines[i], shape.font)
+        else
+            PptxParagraph([PptxRun(lines[i], shape.font)], shape.align)
+    }
+    return shape.{text: value, paragraphs: paragraphs}
+}
+
+internal fun restyledLabel(shape: PptxShape, modify: (PptxFont) -> PptxFont): PptxShape = shape.{
+    font: modify(shape.font),
+    paragraphs: Array<PptxParagraph>(shape.paragraphs.size) { i ->
+        val p = shape.paragraphs[i]
+        p.{
+            runs: Array<PptxRun>(p.runs.size) { j ->
+                val r = p.runs[j]
+                r.{font: modify(r.font)}
+            }
+        }
+    }
+}
+
+/** Page and shape selection travel with an undo entry but never create one. */
+internal struct DeckRevision(val deck: PptxPresentation, val page: Long = 0L, val shape: Long = -1L)
+
+internal class DeckSession(initial: PptxPresentation, private val changed: () -> Unit = {}) {
+    val history = EditHistory(DeckRevision(initial), 80L)
+    private val state: DeckRevision get() = history.current
+    val deck: PptxPresentation get() = state.deck
+    val page: Long get() = state.page
+    val selected: Long get() = state.shape
+    val count: Long get() = deck.slides.size
+    val current: PptxSlide get() = if (count == 0L) PptxSlide([]) else deck.slides[page]
+    val shape: PptxShape? get() = if (selected < 0L) None else Some(current.shapes[selected])
+    var reading = false
+    private var presenting = false
+    val playing: Boolean get() = presenting
+    val editable: Boolean get() = !reading && !playing
+    private var clipboard: PptxShape? = None
+
+    private fun commit(slides: Array<PptxSlide>, index: Long, shape: Long) {
+        if (!editable) return
+        history.commit(DeckRevision(deck.{slides: slides}, index, shape))
+        changed()
+    }
+    private fun replace(slide: PptxSlide, shape: Long = selected) {
+        val pages = deck.slides
+        val at = page
+        commit(
+            if (pages.size == 0L)
+                [slide]
+            else
+                Array<PptxSlide>(pages.size) { i -> if (i == at) slide else pages[i] },
+            at,
+            shape
+        )
+    }
+    fun go(index: Long) {
+        if (index >= 0L && index < count) history.amend(state.{page: index, shape: -1L})
+    }
+    fun step(forward: Boolean) {
+        val delta = if (forward) 1L else -1L
+        var index = page + delta
+        while (playing && index >= 0L && index < count && deck.slides[index].hidden)
+            index += delta
+        if (playing && index >= count) present(false) else go(index)
+    }
+    fun present(enabled: Boolean) {
+        presenting = enabled && count > 0L
+        select(-1L)
+    }
+    fun select(index: Long) {
+        history
+            .amend(
+                state.{
+                    shape: if (editable && index >= 0L && index < current.shapes.size)
+                        index
+                    else
+                        -1L
+                }
+            )
+    }
+    fun undo() {
+        if (editable && history.undo()) changed()
+    }
+    fun redo() {
+        if (editable && history.redo()) changed()
+    }
+    fun insertPage(copy: Boolean = false) {
+        if (!editable) return
+        val pages = deck.slides
+        val at = if (count == 0L) 0L else page + 1L
+        val added = if (copy) current else PptxSlide([])
+        commit(
+            Array<PptxSlide>(count + 1L) { i ->
+                if (i == at) added else pages[if (i < at) i else i - 1L]
+            },
+            at,
+            -1L
+        )
+    }
+    fun removePage() {
+        if (!editable || count <= 1L) return
+        val pages = deck.slides
+        val at = page
+        commit(
+            Array<PptxSlide>(count - 1L) { i -> pages[if (i < at) i else i + 1L] },
+            if (page == count - 1L) page - 1L else page, -1L
+        )
+    }
+    fun hidePage() {
+        if (editable && count > 0L) replace(current.{hidden: !current.hidden})
+    }
+    fun background(hex: String) {
+        if (editable && current.background != hex) replace(current.{background: hex})
+    }
+    fun notes(value: String) {
+        if (editable && current.notes != value) replace(current.{notes: value})
+    }
+    fun add(item: PptxShape) {
+        if (!editable) return
+        val shapes = current.shapes
+        val at = shapes.size
+        replace(
+            current.{shapes: Array<PptxShape>(at + 1L) { i -> if (i < at) shapes[i] else item }},
+            at
+        )
+    }
+    fun insert(kind: String) {
+        if (!editable) return
+        val text = kind == "text"
+        val table = kind == "table"
+        val w = deck.width * (if (text || table) 0.4 else 0.22)
+        val h = deck.height * (if (text) 0.12 else 0.25)
+        val label = if (text) "输入文字" else if (table) "项目\t数值\n示例\t100" else ""
+        add(
+            PptxShape(
+                label, (deck.width - w) / 2.0, (deck.height - h) / 2.0, w, h, kind,
+                font = PptxFont(if (text) 24.0 else 18.0),
+                fill = if (text || table || kind == "line") "" else "E9A67B",
+                stroke = if (kind == "line") "C55234" else ""
+            )
+        )
+    }
+    fun remove() {
+        if (!editable || selected < 0L) return
+        val shapes = current.shapes
+        val at = selected
+        replace(
+            current.{
+                shapes: Array<PptxShape>(shapes.size - 1L) { i ->
+                    shapes[if (i < at) i else i + 1L]
+                }
+            },
+            -1L
+        )
+    }
+    private fun duplicate(source: PptxShape) {
+        add(source.{x: source.x + 12.0, y: source.y + 12.0})
+    }
+    fun duplicate() {
+        if (editable) {
+            when (shape) {
+                case Some(val value) -> duplicate(value)
+                case None -> insertPage(true)
+            }
+        }
+    }
+    val canPaste: Boolean get() = clipboard?.kind != None
+    fun shiftPage(delta: Long) {
+        val from = page
+        val to = from + delta
+        if (!editable || to < 0L || to >= count || from == to) return
+        val slides = deck.slides
+        commit(
+            Array<PptxSlide>(count) { i ->
+                if (i == to) slides[from] else if (i == from) slides[to] else slides[i]
+            },
+            to,
+            selected
+        )
+    }
+    fun arrange(id: String) {
+        val item = shape ?: return
+        if (!editable) return
+        val next = when (id) {
+            case "rotateLeft" -> item.{rotation: item.rotation - 90.0}
+            case "rotateRight" -> item.{rotation: item.rotation + 90.0}
+            case "centerX" -> item.{x: (deck.width - item.width) * 0.5}
+            case "centerY" -> item.{y: (deck.height - item.height) * 0.5}
+            else -> return
+        }
+        if (next.rotation != item.rotation || next.x != item.x || next.y != item.y)
+            updateShape(next)
+    }
+    fun layer(top: Boolean) {
+        val at = selected
+        val shapes = current.shapes
+        val to = if (top) shapes.size - 1L else 0L
+        if (!editable || at < 0L || at == to) return
+        val next = Array<PptxShape>(shapes.size) { i ->
+            if (i == to)
+                shapes[at]
+            else if (top && i >= at)
+                shapes[i + 1L]
+            else if (!top && i <= at) shapes[i - 1L] else shapes[i]
+        }
+        replace(current.{shapes: next}, to)
+    }
+    fun copy() {
+        if (selected >= 0L) clipboard = shape
+    }
+    fun paste() {
+        if (editable) duplicate(clipboard ?: return)
+    }
+    fun updateShape(item: PptxShape) {
+        if (!editable || selected < 0L) return
+        val shapes = current.shapes
+        val at = selected
+        replace(
+            current.{
+                shapes: Array<PptxShape>(shapes.size) { i -> if (i == at) item else shapes[i] }
+            }
+        )
+    }
+    fun offset(dx: Double, dy: Double, resize: Boolean = false): PptxShape? {
+        val item = shape ?: return None
+        if (!editable) return None
+        if (resize)
+            return Some(
+                item.{
+                    width: deckClamp(item.width + dx, 6.0, deck.width * 2.0),
+                    height: deckClamp(item.height + dy, 6.0, deck.height * 2.0)
+                }
+            )
+        return Some(
+            item.{
+                x: deckClamp(item.x + dx, 8.0 - item.width, deck.width - 8.0),
+                y: deckClamp(item.y + dy, 8.0 - item.height, deck.height - 8.0)
+            }
+        )
+    }
+    fun move(dx: Double, dy: Double) {
+        val item = offset(dx, dy) ?: return
+        if (item.x != shape!!.x || item.y != shape!!.y) updateShape(item)
+    }
+    fun fill(hex: String) {
+        val item = shape ?: return
+        if (item.fill != hex) updateShape(item.{fill: hex})
+    }
+    fun color(target: String): String = when (target) {
+        case "fill" -> shape?.fill ?: ""
+        case "color" -> shape?.font?.color ?: ""
+        case "background" -> current.background
+        else -> ""
+    }
+    fun color(target: String, hex: String) {
+        when (target) {
+            case "fill" -> fill(hex)
+            case "color" -> font { f -> f.{color: hex} }
+            case "background" -> background(hex)
+            else -> Unit
+        }
+    }
+    fun align(value: String) {
+        val item = shape ?: return
+        if (!canEditLabel(item)) return
+        var changed = item.align != value
+        for (p in item.paragraphs)
+            if (p.align != value) changed = true
+        if (changed)
+            updateShape(
+                item.{
+                    align: value,
+                    paragraphs:
+                    Array<PptxParagraph>(item.paragraphs.size) { i ->
+                        item.paragraphs[i].{align: value}
+                    }
+                }
+            )
+    }
+    fun font(modify: (PptxFont) -> PptxFont) {
+        val item = shape ?: return
+        if (!editable || !canEditLabel(item)) return
+        val result = restyledLabel(item, modify)
+        var different = result.font != item.font
+        for (i in 0L..<item.paragraphs.size) {
+            val old = item.paragraphs[i].runs
+            val next = result.paragraphs[i].runs
+            for (j in 0L..<old.size)
+                if (old[j].font != next[j].font) different = true
+        }
+        if (different) updateShape(result)
+    }
+}

@@ -1,21 +1,22 @@
 import { chromium } from "playwright-core";
 import assert from "node:assert/strict";
 import { tmpdir } from "node:os";
-import { join, resolve, extname } from "node:path";
+import { join, resolve, extname, sep } from "node:path";
 import { createServer } from "node:http";
 import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { gunzipSync } from "node:zlib";
-import { asset } from "../desktop/files.cjs";
 import typing from "./typing.mjs";
 import workspace from "../app/web/tests/workspace.mjs";
 import paging from "../app/web/tests/browser.mjs";
 
-const root = resolve("build/web");
+const root = resolve(process.env.OFFICE_WEB_ROOT || "build/web");
 const types = { ".mjs":"text/javascript", ".wasm":"application/wasm", ".css":"text/css",
-  ".svg":"image/svg+xml", ".html":"text/html", ".otf":"font/otf", ".json":"application/json" };
+  ".svg":"image/svg+xml", ".html":"text/html", ".otf":"font/otf", ".ttf":"font/ttf", ".json":"application/json" };
 const server = createServer(async (req, res) => {
   try {
-    const file = asset(root, "scoop-office://app" + req.url);
+    const name = decodeURIComponent(new URL(req.url, "http://localhost").pathname);
+    const file = resolve(root, "." + name);
+    if (!file.startsWith(root + sep)) throw Error("outside site");
     const bytes = await readFile(file);
     res.writeHead(200, { "Content-Type":types[extname(file)] ?? "application/octet-stream" });
     res.end(bytes);

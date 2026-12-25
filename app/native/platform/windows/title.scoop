@@ -1,0 +1,17 @@
+package scoop.examples.wordlite
+
+import scoop.window.*
+
+internal fun officeTitle(window: Window): TitleMode {
+    if (!window.frameCapabilities.extendedContent) return TitleMode.Standard
+    if (window.setFrame(WindowFrame.System(WindowContentMode.Extended)) == RequestStatus.Unsupported
+    )
+        return TitleMode.Standard
+    // DWM owns the caption buttons and handles hit testing, including Snap.
+    // Do not cover the caption when the window manager reports no safe bounds.
+    if ((window.frameMetrics?.systemButtons?.size ?: 0L) == 0L) {
+        window.setFrame(WindowFrame.System(WindowContentMode.Standard))
+        return TitleMode.Standard
+    }
+    return TitleMode.Trailing
+}

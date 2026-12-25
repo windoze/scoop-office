@@ -1,0 +1,86 @@
+package scoop.examples.wordlite
+
+import scoop.collections.HashMap
+import scoop.graphics.*
+import scoop.text.*
+
+/** Each component owns its paths. No SVG engine or file I/O is needed in a paint pass. */
+internal class OfficeIcons : Closeable {
+    private val paths = HashMap<String, Path>()
+    private fun build(data: String): Path {
+        val steps = data.split(' ')
+        return path {
+            var i = 0L
+            while (i < steps.size) {
+                val op = steps[i]
+                i += 1L
+                if (op == "Z") {
+                    closeContour()
+                    continue
+                }
+                val a = Point(steps[i].toDoubleOrNone()!!, steps[i + 1L].toDoubleOrNone()!!)
+                i += 2L
+                if (op == "M")
+                    moveTo(a)
+                else if (op == "L")
+                    lineTo(a)
+                else {
+                    val b = Point(steps[i].toDoubleOrNone()!!, steps[i + 1L].toDoubleOrNone()!!)
+                    i += 2L
+                    if (op == "Q")
+                        quadraticTo(a, b)
+                    else {
+                        val end = Point(
+                            steps[i].toDoubleOrNone()!!,
+                            steps[i + 1L].toDoubleOrNone()!!
+                        )
+                        i += 2L
+                        cubicTo(a, b, end)
+                    }
+                }
+            }
+        }
+    }
+    fun draw(
+        c: Canvas,
+        name: String,
+        x: Double,
+        y: Double,
+        side: Double,
+        tone: Color,
+        weight: Double = 1.95
+    ) {
+        val asset = when (paths[name]) {
+            case Some(val value) -> value
+
+            case None -> {
+                val data = lucidePath(name)
+                if (data == "") return
+                val value = build(data)
+                paths[name] = value
+                value
+            }
+        }
+        c
+            .withState { layer ->
+                layer.translate(x - side * 0.5, y - side * 0.5)
+                layer.scale(side / 24.0, side / 24.0)
+                layer
+                    .drawPath(
+                        asset,
+                        Paint(
+                            tone,
+                            PaintingStyle.Stroke,
+                            weight,
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round
+                        )
+                    )
+            }
+    }
+    public override fun close() {
+        for (item in paths.values)
+            item.close()
+        paths.clear()
+    }
+}

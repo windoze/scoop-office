@@ -98,6 +98,8 @@ def notices(work, bundle, sdk, dependencies):
             )
 
         add("Cone.lock", work / "project/Cone.lock")
+        add("Lucide-LICENSE.txt", HERE.parent.parent / "packaging/Lucide-LICENSE.txt")
+        add("DejaVu-LICENSE.txt", HERE / "fonts/LICENSE")
         add("Noto-LICENSE.txt", work / "Noto-LICENSE.txt")
         add("scoop/VERSION", sdk / "VERSION")
         for license_file in sorted(ROOT.glob("LICENSE-*")):
@@ -127,7 +129,11 @@ def notices(work, bundle, sdk, dependencies):
 
 def office_members():
     workspace = tomllib.loads((ROOT / "Cone.toml").read_text())["workspace"]
-    return [Path(d).name for d in workspace["members"] if d == "src/scoop.office" or d.startswith("src/scoop.office.")]
+    return [
+        Path(d).name for d in workspace["members"]
+        if d in ("src/scoop.office", "src/scoop.document.editing")
+        or (d.startswith("src/scoop.office.") and d != "src/scoop.office.editing")
+    ]
 
 
 def prepare_project(project):
@@ -139,6 +145,12 @@ def prepare_project(project):
         shutil.copytree(source / "src", folder / "src", dirs_exist_ok=True)
         for file in ("Cone.toml", "README.md"):
             shutil.copyfile(source / file, folder / file)
+    # Use the editor history from this checkout with the same registry text
+    # dependency as the Wasm layout engine. Stage only the manifest in the build tree.
+    editing = project.parent / "scoop.document.editing" / "Cone.toml"
+    version = tomllib.loads(editing.read_text())["dependencies"]["scoop:scoop.text"]["version"]
+    editing.write_text(editing.read_text().replace(
+        '{ path = "../scoop.text", version = "' + version + '" }', '"' + version + '"'))
     for subdir in ("src", "native"):
         shutil.copytree(HERE / subdir, project / subdir)
     # Reuse the desktop application's model, commands and renderer verbatim.
@@ -156,8 +168,8 @@ def prepare_project(project):
         (shared / path.parent).mkdir(parents=True, exist_ok=True)
         shutil.copyfile(desktop / path, shared / path)
     # Keep the upstream editor's sample branding off users' own documents.
-    subprocess.run(["git", "apply", HERE / "stationery.patch"], cwd=shared, check=True)
-    manifest = (HERE / "Cone.toml").read_text().replace('"../../vendor/scoop-text/src/scoop.office', '"../scoop.office')
+    subprocess.run(["git", "apply", HERE.parent / "stationery.patch"], cwd=shared, check=True)
+    manifest = (HERE / "Cone.toml").read_text().replace('"../../vendor/scoop-text/src/', '"../')
     (project / "Cone.toml").write_text(manifest)
 
 
@@ -186,6 +198,9 @@ def compile_office(work, bundle, offline):
             "--release",
             "--web-resource",
             work / FONT,
+            "--web-resource", HERE / "fonts/DejaVuSans.ttf",
+            "--web-resource", HERE / "fonts/DejaVuSerif.ttf",
+            "--web-resource", HERE / "fonts/DejaVuSansMono.ttf",
             "-o",
             work / "engine.web",
         ],

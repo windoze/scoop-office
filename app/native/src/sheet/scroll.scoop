@@ -1,0 +1,103 @@
+package scoop.examples.wordlite
+
+import scoop.graphics.*
+import scoop.ui.*
+import scoop.ui.component.*
+
+/** Own the scroll state in the pane so detaching and presenting it again
+ * preserves the position. Only the grid and headings participate in scrolling. */
+internal class SheetScrolling {
+    val position = ScrollState()
+    private var active: SheetPage? = None
+    var drawing: SheetGridDrawing? = None
+    private val theme = sheetScrollTheme()
+    private val overlay = ViewportScrollbarOptions(theme)
+    private val gutter = ViewportScrollbarOptions(
+        theme,
+        scrollbarBehavior = scrollbarBehavior { placement = ScrollbarPlacement.Gutter }
+    )
+    fun options(autoHide: Boolean): ViewportScrollbarOptions = if (autoHide) overlay else gutter
+
+    fun move(f: SheetFrame, x: Double, y: Double, reveal: Boolean = false) {
+        val page = f.p
+        val before = Point(page.left, page.top)
+        if (reveal) f.reveal() else f.scroll(x, y)
+        val next = Point(page.left, page.top)
+        if (active?.cursor == None || active!! !== page || next != before)
+            position.scrollTo(next, if (reveal) ScrollOrigin.Programmatic else ScrollOrigin.User)
+        active = Some(page)
+    }
+}
+
+internal struct SheetGridDrawing(
+    val frame: SheetFrame,
+    val painter: SheetPainter,
+    val field: SheetField?,
+    val resize: SheetResize?
+)
+
+/** Keep the ribbon, formula input and sheet tabs outside both scrollbar
+ * tracks. The same sampled offset drives the header, cells and hit testing. */
+internal class SheetViewport(private val props: Props<SheetPane>, scope: ComponentScope) :
+    Element<Unit>(scope) {
+    private val state: SheetScrolling get() = props.value.scrolling
+    private val area = scope.createArea()
+    private val viewport = scope.scrollViewport(state.position)
+    private val bars = ViewportScrollbars(scope, viewport, area) {
+        state.options(scope.interactionPreferences.autoHideScrollbars ?: false)
+    }
+
+    init {
+        // Keep the viewport in the hover path even when the bars have faded.
+        // Ordinary input bubbles to the sheet, while the bars consume drags.
+        scope
+            .observeInteractionPreferences { _ ->
+                bars.update()
+                scope.requestLayout()
+            }
+    }
+
+    public override fun update(): UiInvalidation {
+        if (viewport.state !== state.position) viewport.state = state.position
+        bars.update()
+        return UiInvalidation.Layout
+    }
+
+    public override fun measure(context: MeasureContext, constraints: Constraints): LayoutResult<
+        Unit
+    > {
+        val size = constraints.constrain(Size(0.0, 0.0))
+        props.value.scrollInset = bars.gutter.width
+        return LayoutResult(LayoutMetrics(size), Unit)
+    }
+
+    public override fun scene(context: SceneContext, value: Unit) {
+        val grid = state.drawing ?: return
+        val f = grid.frame
+        val p = f.p
+        val bounds = bars.contentViewport(context.size, context.layoutDirection)
+        val w = p.width(f.grid.width)
+        val h = p.height(f.grid.height)
+        // Account for the frozen row and column labels on both sides of
+        // the extent calculation. Overlay bars must not add empty rows.
+        val layout = viewport
+            .layout(Size(bounds.width, bounds.height), Size(f.grid.x + w, 29.0 + h))
+        viewport.present(context, layout)
+        p.left = layout.snapshot.offset.x
+        p.top = layout.snapshot.offset.y
+        context.place(area, Rect(0.0, 0.0, context.size.width, context.size.height))
+        context
+            .draw { paint ->
+                paint
+                    .canvas
+                    .withState { c ->
+                        c.clipRect(bounds)
+                        c.translate(0.0, 29.0 - f.grid.y)
+                        grid
+                            .painter
+                            .paintGrid(c, props.value.bridge.studio, f, grid.field, grid.resize)
+                    }
+            }
+        bars.scene(context, layout)
+    }
+}

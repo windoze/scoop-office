@@ -1,0 +1,167 @@
+package scoop.examples.wordlite
+
+import scoop.office.xlsx.*
+import scoop.test.*
+import scoop.text.toLong
+
+@Test
+private class SheetNativeTest {
+    @Test
+    fun rowFormulaFollowsEditSaveUndoAndRedo() {
+        val book = SheetBook(sheetExample())
+        val s = book.page
+        assertTrue(s.go("C3"))
+        val total = s.cell(8L, 4L)!!.value.toLong()
+        assertEquals("20160", s.cell(2L, 4L)!!.value)
+        book.edit("20")
+        assertEquals("33600", s.cell(2L, 4L)!!.value)
+        assertEquals(total + 13440L, s.cell(8L, 4L)!!.value.toLong())
+        assertTrue(book.history.isDirty)
+        book.undo()
+        assertFalse(book.history.isDirty)
+        assertEquals("20160", s.cell(2L, 4L)!!.value)
+        book.redo()
+        book.history.markSaved()
+        book.undo()
+        assertTrue(book.history.isDirty)
+        book.redo()
+        assertFalse(book.history.isDirty)
+        val before = book.snapshot()
+        book.edit("18")
+        assertEquals("33600", SheetBook(before).page.cell(2L, 4L)!!.value)
+        book.undo()
+        book.edit("7")
+        assertFalse(book.history.canRedo)
+        assertTrue(book.history.isDirty)
+    }
+
+    @Test
+    fun formulasPreserveUnknownCachesAndHandleCycles() {
+        val sheet = XlsxSheet(
+            "数据 表",
+            [
+                XlsxCell(0L, 0L, "100", kind = "number"),
+                XlsxCell(1L, 0L, "200", kind = "number"),
+                XlsxCell(1048575L, 16383L, "6", kind = "number")
+            ]
+        )
+        val results = XlsxSheet(
+            "结果",
+            [
+                XlsxCell(0L, 0L, formula = "SUM('数据 表'!A1:A2) * 50%"),
+                XlsxCell(1L, 0L, formula = "AVERAGE(1; 2;3)^2+MIN(8,3)-MAX(4,5)"),
+                XlsxCell(2L, 0L, formula = "SUM('数据 表'!XFD1048576:XFD1048576)"),
+                XlsxCell(3L, 0L, "42", "number", "UNKNOWN(A1)"),
+                XlsxCell(4L, 0L, formula = "1/0"),
+                XlsxCell(5L, 0L, formula = "A7"),
+                XlsxCell(6L, 0L, formula = "A6"),
+                XlsxCell(7L, 0L, formula = "COUNT(A1:A5)"),
+                XlsxCell(8L, 0L, formula = "SUM(数据表!A1)"),
+                XlsxCell(9L, 0L, formula = "A1+2*(1+1)")
+            ]
+        )
+        val book = SheetBook(XlsxWorkbook([sheet, results]))
+        val expected = ["150", "2", "6", "42", "#DIV/0!", "#CIRC!", "#CIRC!", "4", "#REF!", "154"]
+        for (i in 0L..<expected.size)
+            assertEquals(expected[i], book.pages[1L].cell(i, 0L)!!.value)
+        book.edit("30")
+        assertEquals("115", book.pages[1L].cell(0L, 0L)!!.value)
+    }
+
+    @Test
+    fun sparseRowSizesAndFarCell() {
+        val b = SheetBook(
+            XlsxWorkbook(
+                [
+                    XlsxSheet(
+                        "表",
+                        rows = [XlsxRow(0L, 60.0), XlsxRow(1L, hidden = true)],
+                        columns = [XlsxColumn(1L, 3L, 20.0), XlsxColumn(4L, 6L, hidden = true)]
+                    )
+                ]
+            )
+        )
+        val p = b.page
+        assertEquals(80.0, p.y.offset(2L))
+        assertEquals(2L, p.y.index(80.0))
+        assertEquals(7L, p.x.index(p.x.offset(4L)))
+        b.resize(true, 2L, 220.0)
+        assertEquals(220.0, p.x.length(2L))
+        assertEquals(174.0, p.x.length(1L))
+        assertEquals(174.0, p.x.length(3L))
+        b.undo()
+        assertEquals(174.0, p.x.length(2L))
+        assertTrue(p.go("XFD1048576"))
+        b.edit("00123")
+        assertEquals("text", p.selected!!.kind)
+        assertEquals(1L, p.count)
+        assertEquals(1048575L, p.y.index(p.y.offset(1048575L)))
+        assertFalse(p.go("XFE1048576"))
+        assertFailsWith<IllegalArgumentException> { b.paste("0\t1") }
+        assertEquals("00123", p.selected!!.value)
+    }
+
+    @Test
+    fun rangeClipboardAndStylesAreSingleUndoSteps() {
+        val b = SheetBook(sheetExample(true))
+        val p = b.page
+        b.paste("'=9\t2\r\n3\t=B1*2\r\n")
+        assertTrue(p.go("A1:B2"))
+        assertEquals("=9\t2\n3\t4", b.copyText())
+        assertEquals("", p.cell(0L, 0L)!!.formula)
+        b.format("bold")
+        b.format("fill", "99BB00")
+        val current = b.style(p.cell(0L, 0L)!!.style)
+        assertTrue(current.bold)
+        assertEquals("99BB00", current.background)
+        b.undo()
+        assertEquals("", b.style(p.cell(1L, 1L)!!.style).background)
+        b.undo()
+        assertEquals(0L, p.cell(1L, 1L)!!.style)
+        assertFailsWith<IllegalArgumentException> { b.toggleMerge() }
+        b.undo()
+        assertFalse(b.history.isDirty)
+        assertEquals(0L, p.count)
+        b.redo()
+        assertTrue(p.go("B1:B2"))
+        assertEquals("=SUM(B1:B2)", b.sumSuggestion())
+        assertEquals("B3", p.selection.address())
+        b.edit("=SUM(B1:B2)")
+        assertEquals("6", p.selected!!.value)
+    }
+
+    @Test
+    fun sheetsMergesAndReadOnly() {
+        val b = SheetBook(sheetExample(true))
+        val p = b.page
+        b.edit("标题")
+        assertTrue(p.go("A1:B2"))
+        b.toggleMerge()
+        assertTrue(p.go("B2"))
+        assertEquals("A1", p.selection.address())
+        p.step(1L, 0L)
+        assertEquals("A3", p.selection.address())
+        b.addSheet()
+        assertEquals(1L, b.active)
+        b.undo()
+        assertEquals(1L, b.pages.size)
+        b.undo()
+        assertEquals(0L, p.info.merges.size)
+        b.redo()
+        b.redo()
+        assertEquals(2L, b.pages.size)
+        b.history.markSaved()
+        b.reading = true
+        b.edit("拒绝")
+        b.clear()
+        b.paste("拒绝")
+        b.format("bold")
+        b.addSheet()
+        b.resize(false, 0L, 88.0)
+        b.undo()
+        assertEquals(0L, b.page.count)
+        assertEquals(2L, b.pages.size)
+        assertEquals(30.0, b.page.y.length(0L))
+        assertFalse(b.history.isDirty)
+    }
+}

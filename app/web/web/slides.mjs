@@ -1,3 +1,4 @@
+import { fontPicker, syncFont, fontCSS } from "./type-controls.mjs";
 import { icon } from "./icons.mjs";
 
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
@@ -70,10 +71,9 @@ function el(tag, className, text) {
   return node;
 }
 
-function drawShape(item, index) {
+function renderShape(item, index, mediaUrl) {
   const node = el("div", "sl-object");
   node.dataset.shape = index;
-  const family = String(item.font || "Arial").replace(/[^\p{L}\p{N} ._-]/gu, "").slice(0,120);
   const align = ["left","center","right","justify"].includes(item.align) ? item.align : "left";
   Object.assign(node.style, {
     left:item.x + "px", top:item.y + "px",
@@ -81,19 +81,20 @@ function drawShape(item, index) {
     transform:item.rotation ? "rotate(" + item.rotation + "deg)" : "", backgroundColor:color(item.fill),
     boxShadow:item.stroke ? "inset 0 0 0 1px " + color(item.stroke) : "",
     borderRadius:item.kind === "ellipse" ? "50%" : item.kind === "roundRect" ? "12px" : "",
-    color:color(item.color,"#1d343b"), fontFamily:'"' + family + '", "PingFang SC", "Microsoft YaHei", sans-serif',
+    color:color(item.color,"#1d343b"), fontFamily:fontCSS(item.font || "Arial"), textDecoration:item.underline?"underline":"none",
     fontSize:clamp(item.size || 18,1,1000) + "px", fontWeight:item.bold ? "700" : "400",
     fontStyle:item.italic ? "italic" : "normal", textAlign:align
   });
   if (item.kind === "picture" || item.kind === "object") {
     const placeholder = el("div", "sl-passive", item.label || item.text || (item.kind === "picture" ? "图片" : "嵌入对象"));
     node.append(placeholder);
-    if (item.image && safeImage(item.image)) {
+    const src = mediaUrl || (item.image && safeImage(item.image) ? item.image : "");
+    if (src) {
       const pic = new Image();
       pic.draggable = false;
       pic.alt = item.label || "";
       pic.onload = () => placeholder.replaceWith(pic);
-      pic.src = item.image;
+      pic.src = src;
     }
   } else if (item.kind === "table") {
     const table = el("table", "sl-table");
@@ -113,7 +114,15 @@ function drawShape(item, index) {
   return node;
 }
 
-export function mountSlides({host, toolbar, model, reading, change, notify}) {
+export function mountSlides({host, toolbar, model, media = [], reading, change, notify}) {
+  const links = new Map();
+  function drawShape(item, index) {
+    const id = item.media;
+    if (Number.isInteger(id) && media[id] instanceof Blob && !links.has(id)) {
+      links.set(id, URL.createObjectURL(media[id]));
+    }
+    return renderShape(item, index, links.get(id));
+  }
   const { width, height, slides } = model;
   const abort = new AbortController();
   const { signal } = abort;
@@ -126,6 +135,7 @@ export function mountSlides({host, toolbar, model, reading, change, notify}) {
     b.title = title;
     b.setAttribute("aria-label", title);
     if (symbol) b.prepend(icon(symbol));
+    if (symbol && !text) b.classList.add('icon-only');
     b.onclick = fn;
     return b;
   };
@@ -174,12 +184,14 @@ export function mountSlides({host, toolbar, model, reading, change, notify}) {
   const readonly = () => reading || playing;
   const canText = item => item && !["object","picture","line"].includes(item.kind);
   const controls = [];
-  let removeSlide, copySlide, size, bold, italic, ink, fill, background;
+  let removeSlide, copySlide, size, family, bold, italic, underline, ink, fill, background;
   let clipboard;
   function options() {
     play.disabled = !slide();
     if (reading) return;
     for (const [node, textOnly] of controls) node.disabled = !selected || (textOnly && !canText(selected));
+    syncFont(family,selected?.font || "Arial");
+    underline.setAttribute("aria-pressed",!!selected?.underline);
     size.value = selected ? Math.round(selected.size * 10) / 10 : "";
     bold.setAttribute("aria-pressed",!!selected?.bold);
     italic.setAttribute("aria-pressed",!!selected?.italic);
@@ -272,23 +284,26 @@ export function mountSlides({host, toolbar, model, reading, change, notify}) {
   };
   if (!reading) {
     tool("新建页","新建幻灯片",() => insertSlide(false),"plus");
-    copySlide = tool("复制页","复制当前幻灯片",() => insertSlide(true));
-    removeSlide = tool("删页","删除当前幻灯片",deleteSlide);
+    copySlide = tool("","复制当前幻灯片",() => insertSlide(true),"copyPage");
+    removeSlide = tool("","删除当前幻灯片",deleteSlide,"removePage");
     divider();
-    tool("文本框","插入文本框",() => add("text"));
-    tool("矩形","插入矩形",() => add("rect"));
-    tool("椭圆","插入椭圆",() => add("ellipse"));
-    tool("图片","插入图片",() => file.click(),"image");
+    tool("","插入文本框",() => add("text"),"textbox");
+    tool("","插入矩形",() => add("rect"),"rect");
+    tool("","插入椭圆",() => add("ellipse"),"ellipse");
+    tool("","插入图片",() => file.click(),"image");
     toolbar.append(file);
     divider();
+    family = fontPicker(font=>format({font}));
+    toolbar.append(family);
     size = el("input","sl-size");
     Object.assign(size,{type:"number",min:1,max:400,step:"any",title:"字号（磅）",placeholder:"字号"});
     size.setAttribute("aria-label","字号（磅）");
     size.onchange = () => { if (+size.value>0) format({size:clamp(+size.value,1,400)}); else options(); };
     toolbar.append(size);
-    bold = tool("B","加粗",() => format({bold:!selected.bold}),null,"sl-bold");
-    italic = tool("I","斜体",() => format({italic:!selected.italic}),null,"sl-italic");
-    controls.push([size,true],[bold,true],[italic,true]);
+    bold = tool("","加粗",() => format({bold:!selected.bold}),"加粗","sl-bold");
+    italic = tool("","斜体",() => format({italic:!selected.italic}),"斜体","sl-italic");
+    underline = tool("","下划线",() => format({underline:!selected.underline}),"下划线");
+    controls.push([family,true],[size,true],[bold,true],[italic,true],[underline,true]);
     for (const [label,align] of [["居左","left"],["居中","center"],["居右","right"]]) {
       controls.push([tool("",label,() => format({align}),label),true]);
     }
@@ -303,9 +318,9 @@ export function mountSlides({host, toolbar, model, reading, change, notify}) {
     }
     ink = swatch("字色",color => format({color}));
     fill = swatch("填充",fill => patch(selected,{fill}));
-    controls.push([ink,true],[fill,false],[tool("无填充","清除填充",() => patch(selected,{fill:""})),false]);
+    controls.push([ink,true],[fill,false],[tool("","清除填充",() => patch(selected,{fill:""}),"clear"),false]);
     background = swatch("背景",background => patch(slide(),{background}));
-    controls.push([tool("删除对象","删除所选对象",removeShape),false]);
+    controls.push([tool("","删除所选对象",removeShape,"删除对象"),false]);
   }
 
   function paint(board, current, interactive = false) {
@@ -580,6 +595,8 @@ export function mountSlides({host, toolbar, model, reading, change, notify}) {
       abort.abort();
       resizeObserver.disconnect();
       visibility.disconnect();
+      for (const url of links.values()) URL.revokeObjectURL(url);
+      links.clear();
       if (document.fullscreenElement === root) document.exitFullscreen().catch(() => {});
       root.remove();
       toolbar.replaceChildren();

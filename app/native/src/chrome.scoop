@@ -1,0 +1,586 @@
+package scoop.examples.wordlite
+
+import scoop.graphics.*
+import scoop.surface.*
+import scoop.ui.*
+import scoop.window.*
+
+private struct OfficeFrame(val suite: Suite, val version: Long, val page: Long, val full: Boolean)
+
+internal class SuiteRoot(private val suite: Suite, scope: ComponentScope) : Component(scope) {
+    private var pulse: Long by state(0L)
+    public override fun onMount() {
+        suite.redraw = { pulse += 1L }
+    }
+    public override fun onUnmount() {
+        suite.redraw = {}
+    }
+    public override fun render(): View {
+        val children: Array<View> = when (suite.tab) {
+            case Some(val tab) -> [tab.pane.view()]
+            case None -> []
+        }
+        return element(
+            OfficeFrame(suite, pulse, suite.show, suite.playing),
+            { props, mount -> SuiteChrome(props, mount) }, children
+        )
+    }
+}
+
+private val suiteBlue = Color(0.135, 0.304, 0.704)
+
+private val suiteGreen = Color(0.068, 0.427, 0.315)
+
+private val suiteRed = Color(0.762, 0.285, 0.146)
+
+private val colors = [suiteBlue, suiteGreen, suiteRed]
+
+private val pastel = [Color(0.895, 0.93, 1.0), Color(0.855, 0.956, 0.904), Color(1.0, 0.91, 0.859)]
+
+private val snow = Color(0.963, 0.969, 0.982)
+
+private val slate = Color(0.133, 0.173, 0.25)
+
+private val paleLine = Color(0.875, 0.892, 0.92)
+
+private val ids = ["text", "sheet", "slides"]
+
+private val shortNames = ["文字", "表格", "演示"]
+
+private val examples = ["河岸街区观察笔记", "河岸街区建设清单", "沿河而行"]
+
+private struct ActionRect(val id: String, val box: Rect)
+
+private class SuiteChrome(private val props: Props<OfficeFrame>, scope: ComponentScope) :
+    Element<Unit>(scope) {
+    private val app: Suite get() = props.value.suite
+    private val studio: Studio get() = app.desktop.studio
+    private val actions = ArrayList<ActionRect>()
+    private val icons = scope.resource { OfficeIcons() }
+    private val titleMode: TitleMode get() = app.desktop.titleMode
+    private val integrated: Boolean get() = titleMode != TitleMode.Standard
+    private val headerHeight: Double get() = if (integrated) 48.0 else 54.0
+    private var leading = 0.0
+    private var trailing = 0.0
+    private var hot = ""
+    private val area = scope.createArea(focusable = true)
+    private fun hit(p: Point): String {
+        for (a in actions) {
+            val r = a.box
+            if (p.x >= r.x && p.x < r.x + r.width && p.y >= r.y && p.y < r.y + r.height) return a.id
+        }
+        return ""
+    }
+    private fun margins(value: WindowFrameMetrics?) {
+        var left = if (titleMode == TitleMode.Leading) 82.0 else 0.0
+        var right = if (titleMode == TitleMode.Trailing) 148.0 else 0.0
+        when (value) {
+            case Some(val metrics) ->
+                for (item in metrics.systemButtons) {
+                    val r = item.bounds
+                    val edge = r.origin.x + r.size.width + 10.0
+                    if (titleMode == TitleMode.Leading && edge > left) left = edge
+                    val width = metrics.metrics.logicalSize.width - r.origin.x + 8.0
+                    if (titleMode == TitleMode.Trailing && width > right) right = width
+                }
+            case None -> Unit
+        }
+        leading = left
+        trailing = right
+    }
+    public override fun onMount() {
+        if (integrated) {
+            scope.claimWindowFrame()
+            margins(scope.nativeWindow.frameMetrics)
+            scope
+                .observeFrameMetrics { metrics ->
+                    margins(metrics)
+                    scope.requestFrame()
+                }
+        }
+        area.scope.defaultAction = { ctx, event ->
+            val dest = when (ctx.localPosition) {
+                case Some(val p) -> hit(p)
+                case None -> ""
+            }
+            when (event) {
+                case Pointer(
+                    InputPointerEvent.Button(_, MouseButton.Left, ElementState.Pressed, val count)
+                ) -> {
+                    if (dest != "") {
+                        app.command(dest)
+                        ctx.consume()
+                    } else if (integrated && (ctx.localPosition?.y ?: headerHeight) < headerHeight
+                    ) {
+                        val window = scope.nativeWindow
+                        if (count >= 2)
+                            window.requestMaximized(!(window.isMaximized ?: false))
+                        else if (window.frameCapabilities.beginMove) window.beginMove()
+                        ctx.consume()
+                    }
+                }
+
+                case Pointer(
+                    InputPointerEvent.Button(_, MouseButton.Right, ElementState.Pressed, _)
+                ) -> {
+                    if (integrated &&
+                        dest ==
+                        "" &&
+                        (ctx.localPosition?.y ?: headerHeight) <
+                        headerHeight &&
+                        scope.nativeWindow.frameCapabilities.windowMenu
+                    ) {
+                        scope.nativeWindow.showWindowMenu()
+                        ctx.consume()
+                    }
+                }
+
+                case Pointer(InputPointerEvent.Left(_)) -> {
+                    hot = ""
+                    scope.requestFrame()
+                }
+
+                case Pointer(InputPointerEvent.Moved(_)) -> {
+                    if (dest != hot) {
+                        hot = dest;
+                        scope.requestFrame()
+                    }
+                }
+
+                else -> Unit
+            }
+        }
+    }
+    public override fun measure(context: MeasureContext, constraints: Constraints): LayoutResult<
+        Unit
+    > {
+        val size = constraints.constrain(Size(1280.0, 840.0))
+        if (props.value.page >= 0L) {
+            val top = if (props.value.full) 0.0 else headerHeight
+            val remaining = if (size.height > top) size.height - top else 0.0
+            val _ = context.measureChild(0L, Constraints.tight(Size(size.width, remaining)))
+            context.placeChild(0L, Point(0.0, top))
+        }
+        return LayoutResult(LayoutMetrics(size), Unit)
+    }
+    public override fun scene(context: SceneContext, layout: Unit) {
+        val input = if (props.value.page < 0L)
+            context.size.height
+        else if (props.value.full) 0.0 else headerHeight
+        context.place(area, Rect(0.0, 0.0, context.size.width, input))
+        context.draw { frame -> paint(frame.canvas, frame.size) }
+        context.children()
+        if (app.smoke)
+            context
+                .onFrameComplete { frame ->
+                    if (frame.submission == FrameSubmission.Accepted) app.frames += 1L
+                }
+    }
+    private fun paint(c: Canvas, size: Size) {
+        actions.clear()
+        if (props.value.full) return
+        val w = size.width
+        val h = size.height
+        if (props.value.page < 0L) home(c, w, h) else header(c, w)
+        if (app.prompt != "") {
+            actions.clear()
+            val edge = w - trailing
+            c.drawRect(Rect(0.0, 0.0, w, headerHeight), Paint(Color(1.0, 0.958, 0.88)))
+            caption(c, app.prompt, leading + 18.0, 14.0, edge - leading - 250.0, 14.0, slate, true)
+            button(c, "no", "取消", Rect(edge - 211.0, 7.0, 80.0, 34.0))
+            button(c, "yes", "放弃更改", Rect(edge - 121.0, 7.0, 102.0, 34.0), true, suiteRed)
+        }
+    }
+    private fun caption(
+        c: Canvas,
+        value: String,
+        x: Double,
+        y: Double,
+        w: Double,
+        sz: Double,
+        color: Color,
+        bold: Boolean = false
+    ) {
+        if (w <= 0.0) return
+        c
+            .withState { g ->
+                g.clipRect(Rect(x, y, w, sz * 1.7))
+                studio.label(g, value, x, y, sz, color, bold)
+            }
+    }
+    private fun button(
+        c: Canvas,
+        id: String,
+        text: String,
+        r: Rect,
+        main: Boolean = false,
+        tone: Color = suiteBlue
+    ) {
+        actions.add(ActionRect(id, r))
+        c
+            .drawRoundRect(
+                r,
+                7.0,
+                7.0,
+                Paint(
+                    if (main)
+                        (if (id == hot) slate else tone)
+                    else
+                        (if (id == hot) pastel[0L] else snow)
+                )
+            )
+        val width = text.charLength.toDouble() * 13.0
+        studio
+            .label(
+                c,
+                text,
+                r.x + (r.width - width) * 0.5,
+                r.y + (r.height - 17.0) * 0.5,
+                13.0,
+                if (main) Color.White else slate,
+                true
+            )
+    }
+    private fun mark(c: Canvas, x: Double, y: Double) {
+        for (n in 0L..2L) {
+            val q = n.toDouble()
+            c
+                .drawRoundRect(
+                    Rect(x + q * 5.0, y + q * 6.0, 22.0 - q * 4.0, 6.0),
+                    3.0,
+                    3.0,
+                    Paint(colors[n])
+                )
+        }
+    }
+    private fun compactButton(
+        c: Canvas,
+        id: String,
+        title: String,
+        x: Double,
+        w: Double,
+        tone: Color,
+        main: Boolean = false
+    ) {
+        val r = Rect(x, 8.0, w, 32.0)
+        actions.add(ActionRect(id, r))
+        val color = if (main) Color.White else if (id == hot) tone else slate
+        if (main || id == hot)
+            c
+                .drawRoundRect(
+                    r,
+                    6.0,
+                    6.0,
+                    Paint(if (main) (if (id == hot) slate else tone) else Color.White)
+                )
+        val label = w >= 60.0
+        icons.draw(c, title, x + (if (label) 17.0 else w * 0.5), 24.0, 16.5, color)
+        if (label) studio.label(c, title, x + 31.0, 15.5, 12.5, color, true)
+    }
+    private fun integratedHeader(c: Canvas, w: Double) {
+        val k = props.value.page
+        val current = app.at(k) ?: return
+        val reader = current.bridge.reading
+        val space = w - leading - trailing
+        val roomy = space >= 930.0
+        val wide = space >= 715.0
+        val tone = colors[k]
+        c.drawRect(Rect(0.0, 0.0, w, 48.0), Paint(barBase))
+        var x = leading + 8.0
+        val homeWidth = if (roomy) 68.0 else 35.0
+        compactButton(c, "home", "首页", x, homeWidth, tone)
+        x += homeWidth + 9.0
+        c.drawRect(Rect(x, 14.0, 1.0, 20.0), Paint(paleLine))
+        x += 9.0
+        val width = if (roomy) 72.0 else if (wide) 59.0 else 35.0
+        for (i in 0L..2L) {
+            val r = Rect(x, 7.0, width, 34.0)
+            actions.add(ActionRect(ids[i], r))
+            val name = shortNames[i]
+            val col = if (i == k || hot == ids[i]) colors[i] else faint
+            if (i == k || hot == ids[i])
+                c.drawRoundRect(r, 7.0, 7.0, Paint(if (i == k) Color.White else pastel[i]))
+            if (roomy || !wide) icons.draw(c, name, x + 17.0, 24.0, 17.0, col)
+            if (wide)
+                studio.label(c, name, x + (if (roomy) 32.0 else 16.0), 15.0, 13.0, col, i == k)
+            if (app.at(i)?.dirty == Some(true))
+                c.drawCircle(Point(x + width - 6.0, 12.0), 2.6, Paint(colors[i]))
+            x += width + 3.0
+        }
+        var right = w - trailing - 12.0
+        val mode = if (reader) "返回编辑" else "只读"
+        val mw = if (!wide) 35.0 else if (reader) 96.0 else 66.0
+        right -= mw
+        compactButton(c, "read", mode, right, mw, tone, reader)
+        for (id in ["copy", "save", "open", "new"]) {
+            if (reader && id == "save") continue
+            val label = when (id) {
+                case "copy" -> "另存为"
+                case "save" -> "保存"
+                case "open" -> "打开"
+                else -> "新建"
+            }
+            val span = if (roomy) (if (id == "copy") 81.0 else 67.0) else 36.0
+            if (right - span < x + 35.0) continue
+            right -= span + 4.0
+            compactButton(c, id, label, right, span, tone, id == "save")
+        }
+        val available = right - x - 26.0
+        if (available > 28.0) {
+            val msg = if (app.message != "")
+                app.message
+            else if (current.dirty) "未保存" else if (current.path != None) "已保存" else "本地文档"
+            val status = available >= 256.0
+            val origin = x + 13.0
+            caption(
+                c,
+                current.name,
+                origin,
+                if (status) 5.0 else 14.0,
+                available,
+                14.0,
+                slate,
+                true
+            )
+            if (status) {
+                c
+                    .drawCircle(
+                        Point(origin + 3.5, 34.5),
+                        3.0,
+                        Paint(if (current.dirty) tone else Color(0.48, 0.57, 0.66))
+                    )
+                caption(
+                    c,
+                    msg,
+                    origin + 12.0,
+                    26.0,
+                    available - 12.0,
+                    11.5,
+                    if (current.dirty) tone else faint
+                )
+            }
+        }
+    }
+    private fun header(c: Canvas, w: Double) {
+        if (integrated) {
+            integratedHeader(c, w)
+            return
+        }
+        val k = props.value.page
+        val tab = app.at(k) ?: return
+        c.drawRect(Rect(0.0, 0.0, w, 54.0), Paint(Color.White))
+        c.drawRect(Rect(0.0, 53.0, w, 1.0), Paint(paleLine))
+        mark(c, 18.0, 17.0)
+        actions.add(ActionRect("home", Rect(4.0, 2.0, 86.0, 50.0)))
+        studio.label(c, "首页", 47.0, 18.0, 13.0, if (hot == "home") suiteBlue else slate, true)
+        for (i in 0L..2L) {
+            val x = 94.0 + 62.0 * i.toDouble()
+            val r = Rect(x, 11.0, 59.0, 32.0)
+            actions.add(ActionRect(ids[i], r))
+            if (i == k || hot == ids[i]) c.drawRoundRect(r, 7.0, 7.0, Paint(pastel[i]))
+            studio
+                .label(
+                    c,
+                    shortNames[i],
+                    x + 16.0,
+                    18.0,
+                    13.0,
+                    if (i == k) colors[k] else faint,
+                    true
+                )
+            if (app.at(i)?.dirty == Some(true))
+                c.drawCircle(Point(x + 50.0, 17.0), 2.7, Paint(colors[i]))
+        }
+        val right = w - 18.0
+        val reader = tab.bridge.reading
+        button(
+            c,
+            "read",
+            if (reader) "返回编辑" else "只读",
+            Rect(right - 84.0, 10.0, 84.0, 34.0),
+            reader,
+            colors[k]
+        )
+        if (w >= 528.0) button(c, "copy", "另存为", Rect(right - 166.0, 10.0, 74.0, 34.0))
+        if (!reader && w >= 592.0)
+            button(c, "save", "保存", Rect(right - 238.0, 10.0, 64.0, 34.0), true, colors[k])
+        if (w >= 680.0) button(c, "open", "打开", Rect(right - 310.0, 10.0, 64.0, 34.0))
+        if (w >= 748.0) button(c, "new", "新建", Rect(right - 382.0, 10.0, 64.0, 34.0))
+        val px = 310.0
+        val available = w - px - 420.0
+        if (available > 0.0) {
+            val note = if (app.message != "")
+                app.message
+            else if (tab.dirty) "未保存" else if (tab.path != None) "已保存" else "本地文档"
+            caption(
+                c,
+                tab.name,
+                px,
+                if (available > 112.0) 8.0 else 17.0,
+                available,
+                14.0,
+                ink,
+                true
+            )
+            if (available > 112.0)
+                caption(c, note, px, 28.0, available, 11.5, if (tab.dirty) colors[k] else faint)
+        }
+    }
+
+    private fun thumbnail(c: Canvas, x: Double, y: Double, w: Double, k: Long) {
+        val color = colors[k]
+        val pw = if (k == 0L) 81.0 else 145.0
+        val left = x + (w - pw) * 0.5
+        val top = if (k == 0L) y + 15.0 else y + 29.0
+        val height = if (k == 0L) 109.0 else 81.0
+        c
+            .drawRoundRect(
+                Rect(left + 4.0, top + 5.0, pw, height),
+                5.0,
+                5.0,
+                Paint(Color(0.17, 0.21, 0.32, 0.10))
+            )
+        c.drawRoundRect(Rect(left, top, pw, height), 4.0, 4.0, Paint(Color.White))
+        if (k == 0L) {
+            c.drawRect(Rect(left + 10.0, top + 14.0, 39.0, 5.0), Paint(color))
+            for (i in 0L..<9L) {
+                val len = if (i % 4L == 3L) 38.0 else 60.0
+                c
+                    .drawRect(
+                        Rect(left + 10.0, top + 28.0 + i.toDouble() * 7.5, len, 2.6),
+                        Paint(if (i == 4L) color else paleLine)
+                    )
+            }
+        } else if (k == 1L) {
+            c.drawRect(Rect(left + 9.0, top + 10.0, 127.0, 12.0), Paint(color))
+            for (i in 0L..<4L)
+                for (j in 0L..<4L)
+                    c
+                        .drawRect(
+                            Rect(
+                                left + 9.0 + i.toDouble() * 32.0,
+                                top + 24.0 + j.toDouble() * 12.0,
+                                30.0,
+                                10.0
+                            ),
+                            Paint(if (i == 0L || j == 3L) pastel[k] else snow)
+                        )
+        } else {
+            c.drawRect(Rect(left + 9.0, top + 15.0, 52.0, 5.0), Paint(color))
+            c.drawRect(Rect(left + 9.0, top + 26.0, 37.0, 3.0), Paint(paleLine))
+            c.drawCircle(Point(left + 103.0, top + 39.0), 26.0, Paint(pastel[k]))
+            c.drawCircle(Point(left + 115.0, top + 32.0), 15.0, Paint(color))
+            c.drawRect(Rect(left + 9.0, top + 58.0, 60.0, 6.0), Paint(suiteBlue))
+        }
+    }
+    private fun compactHome(c: Canvas, x: Double, top: Double, w: Double, h: Double) {
+        val step = if (h >= 555.0) 62.0 else if (h >= 448.0) 48.0 else 40.0
+        studio.label(c, "新建", x, top, 18.0, ink, true)
+        val row = top + 34.0 + step * 3.0 + 12.0
+        studio.label(c, "工作区", x, row, 18.0, ink, true)
+        for (i in 0L..2L) {
+            val y = top + 34.0 + i.toDouble() * step
+            val create = "new" + i.toString()
+            val r = Rect(x, y, w, step - 4.0)
+            val dy = y + (step - 4.0) * 0.5
+            actions.add(ActionRect(create, r))
+            c.drawRoundRect(r, 7.0, 7.0, Paint(if (hot == create) pastel[i] else Color.White))
+            icons.draw(c, shortNames[i], x + 24.0, dy, 19.0, colors[i])
+            caption(c, "空白" + officeNames[i], x + 48.0, dy - 10.0, w - 88.0, 14.0, slate, true)
+            icons.draw(c, "新建", x + w - 22.0, dy, 18.0, colors[i])
+            val tab = app.at(i)
+            val open = if (tab?.id == None) "sample" + i.toString() else ids[i]
+            val rect = r.{y: row + 34.0 + i.toDouble() * step}
+            val mid = rect.y + (step - 4.0) * 0.5
+            actions.add(ActionRect(open, rect))
+            c.drawRoundRect(rect, 7.0, 7.0, Paint(if (hot == open) pastel[i] else Color.White))
+            icons.draw(c, shortNames[i], x + 24.0, mid, 19.0, colors[i])
+            caption(c, tab?.name ?: examples[i], x + 48.0, mid - 10.0, w - 88.0, 14.0, slate)
+            icons.draw(c, "继续", x + w - 22.0, mid, 18.0, colors[i])
+        }
+    }
+    private fun home(c: Canvas, w: Double, h: Double) {
+        c.drawRect(Rect(0.0, 0.0, w, h), Paint(snow))
+        c.drawRect(Rect(0.0, 0.0, w, 68.0), Paint(Color.White))
+        c.drawRect(Rect(0.0, 67.0, w, 1.0), Paint(paleLine))
+        val available = if (w >= 1112.0) 1024.0 else if (w > 530.0) w - 80.0 else w - 24.0
+        val x = (w - available) * 0.5
+        val start = if (x < leading + 14.0) leading + 14.0 else x
+        val end = if (x + available > w - trailing - 12.0) w - trailing - 12.0 else x + available
+        mark(c, start, 23.0)
+        if (end - start > 330.0)
+            studio.label(c, "Scoop Office", start + 34.0, 19.0, 20.0, slate, true)
+        caption(c, app.message, start + 205.0, 25.0, end - start - 350.0, 13.0, faint)
+        val open = Rect(end - 128.0, 14.0, 128.0, 38.0)
+        actions.add(ActionRect("open", open))
+        c.drawRoundRect(open, 8.0, 8.0, Paint(if (hot == "open") slate else suiteBlue))
+        icons.draw(c, "打开", open.x + 24.0, 33.0, 18.0, Color.White)
+        studio.label(c, "打开文件", open.x + 44.0, 23.0, 14.0, Color.White, true)
+        val top = if (h > 780.0) 116.0 else 86.0
+        if (available < 630.0 || h < 650.0) {
+            compactHome(c, x, top, available, h)
+            return
+        }
+        studio.label(c, "新建", x, top, 24.0, ink, true)
+        val gap = 18.0
+        val card = (available - 2.0 * gap) / 3.0
+        for (k in 0L..2L) {
+            val left = x + (card + gap) * k.toDouble()
+            val id = "new" + k.toString()
+            val bounds = Rect(left, top + 52.0, card, 205.0)
+            actions.add(ActionRect(id, bounds))
+            c.drawRoundRect(bounds, 13.0, 13.0, Paint(if (hot == id) colors[k] else paleLine))
+            c
+                .drawRoundRect(
+                    Rect(left + 1.0, top + 53.0, card - 2.0, 203.0),
+                    12.0,
+                    12.0,
+                    Paint(Color.White)
+                )
+            c
+                .drawRoundRect(
+                    Rect(left + 6.0, top + 58.0, card - 12.0, 140.0),
+                    9.0,
+                    9.0,
+                    Paint(pastel[k])
+                )
+            thumbnail(c, left, top + 58.0, card, k)
+            studio.label(c, "空白" + officeNames[k], left + 18.0, top + 214.0, 16.0, colors[k], true)
+            icons.draw(c, "新建", left + card - 28.0, top + 224.0, 20.0, colors[k])
+        }
+        val row = top + 312.0
+        studio.label(c, "工作区", x, row - 18.0, 20.0, ink, true)
+        for (k in 0L..2L) {
+            val cy = row + 25.0 + k.toDouble() * 76.0
+            val tab = app.at(k)
+            val id = if (tab?.id == None) "sample" + k.toString() else ids[k]
+            val r = Rect(x, cy, available, 72.0)
+            actions.add(ActionRect(id, r))
+            c.drawRoundRect(r, 9.0, 9.0, Paint(if (id == hot) pastel[k] else Color.White))
+            c.drawRoundRect(Rect(x + 18.0, cy + 16.0, 40.0, 40.0), 8.0, 8.0, Paint(colors[k]))
+            icons.draw(c, shortNames[k], x + 38.0, cy + 36.0, 22.0, Color.White)
+            caption(
+                c,
+                tab?.name ?: examples[k],
+                x + 76.0,
+                cy + 12.0,
+                available - 226.0,
+                15.5,
+                ink,
+                true
+            )
+            val sub = if (tab?.id == None) "示例" else if (tab?.dirty == Some(true)) "未保存" else "本地文件"
+            studio.label(c, sub + "  ·  " + officeNames[k], x + 76.0, cy + 38.0, 12.5, faint)
+            studio
+                .label(
+                    c,
+                    if (tab?.id == None) "打开示例" else "继续编辑",
+                    x + available - 98.0,
+                    cy + 26.0,
+                    14.0,
+                    colors[k],
+                    true
+                )
+        }
+    }
+}

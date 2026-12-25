@@ -1,5 +1,6 @@
+import { fontPicker, syncFont } from "./type-controls.mjs";
 import { createHome, exportFile } from "./home.mjs";
-import { createWorkspace, familyOf } from "./workspace.mjs";
+import { createWorkspace, documentFormat, documentName, familyOf } from "./workspace.mjs";
 import { Session, screenCachePages } from "./session.mjs";
 import { decorate } from "./icons.mjs";
 
@@ -10,6 +11,7 @@ const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 for (const element of document.querySelectorAll("[data-icon]")) decorate(element);
 
+let savedHistoryId = "0";
 let state, changed = false, reading = false, current = 0, scale = 1;
 let fit = small.matches, timer, fileBusy = false, composing = false;
 let stopped = false;
@@ -38,24 +40,8 @@ const workspace = createWorkspace({
   }
 });
 const home = createHome({ workspace, focus:focusEditor, status, notify, onOpen:openFile,
-  history: redo => {
-    if (composing) return;
-    const field = document.activeElement;
-    // Only the hidden IME bridge edits the actual document. Filenames,
-    // search boxes and inline form fields own their native text history.
-    if (field !== ime && (field.matches("input, textarea") || field.isContentEditable)) {
-      document.execCommand(redo ? "redo" : "undo");
-    } else if (!$("prompt").open) workspace.history(redo);
-  },
   reset: key => key === "text" ? replaceDocument("new") : workspace.reset(true, key)
 });
-if (window.officeHost) {
-  for (const el of document.querySelectorAll("#download, [data-file=save], [data-file=png]")) {
-    el.lastChild.textContent = el.lastChild.textContent.replace("下载", "另存为");
-    el.setAttribute("aria-label", el.textContent);
-  }
-  $("formats").setAttribute("aria-label", "保存格式");
-}
 call("state").then(async result => {
   apply(result, true);
   $("loading").hidden = true;
@@ -87,7 +73,9 @@ function status() {
 function apply(next, reset = false, reveal = false) {
   const redraw = next.generation !== state?.generation;
   const wasDirty = changed;
-  changed = !reset && (changed || redraw);
+  // Raster generations are monotonic even when undo returns to the saved node.
+  if (reset || !state) savedHistoryId = next.historyId;
+  changed = next.historyId !== savedHistoryId;
   if (changed) workspace.setSample(false);
   next.count = reset ? 1 : state.count;
   // A new file has no trusted extent. An edit does: retain the last
@@ -655,13 +643,12 @@ document.addEventListener("keydown", event => {
   event.preventDefault();
 });
 const ribbons = {
-  开始: "样式 字号 | 加粗 斜体 下划线 删除线 高亮 字色 | 居左 居中 居右 两端 | 项目符号 编号 行距 段距 | 缩进− 缩进+",
+  开始: "字体 字号 | 加粗 斜体 下划线 删除线 高亮 字色 | 样式 | 居左 居中 居右 两端 | 项目符号 编号 行距 段距 | 缩进− 缩进+",
   插入: "图片 表格 表头 组件 公式 编辑公式 | 文本框 锚定框 目录 | 脚注 尾注 链接 | 分页符 分栏符 | 上标 下标",
   布局: "单栏 双栏 | 横向 纵向 窄边距 常规 | 页眉 页脚 | 多级编号 升级 降级 重新编号 | 段中不分 与下段同页",
   审阅: "批注 下一批注 回复批注 解决批注 | 修订 上一修订 下一修订 接受 拒绝 | 检查文档 下个问题 应用建议 忽略",
 };
-const letters = { 加粗: "𝐁", 斜体: "𝐼", 下划线: "U", 删除线: "S", 高亮: "▰", 字色: "A" };
-const iconsOnly = ["居左", "居中", "居右", "两端", "项目符号", "编号", "行距"];
+const iconsOnly = ["加粗","斜体","下划线","删除线","高亮","字色","居左","居中","居右","两端","项目符号","编号","行距","上标","下标"];
 const questions = {
   批注: "输入批注内容", 回复批注: "输入回复", 文本框: "输入文本框内容", 锚定框: "输入文本",
   页眉: "输入页眉文字", 页脚: "输入页脚文字", 脚注: "输入脚注内容", 尾注: "输入尾注内容",
@@ -702,6 +689,10 @@ function tab(title) {
       const sep = document.createElement("span");
       sep.className = "sep";
       tools.append(sep);
+    } else if (name === "字体") {
+      const fonts = fontPicker(value => { edit("family", value); focusEditor(); }, true);
+      fonts.id = name;
+      tools.append(fonts);
     } else if (name === "样式" || name === "字号") {
       const select = document.createElement("select");
       select.setAttribute("aria-label", name);
@@ -711,8 +702,8 @@ function tab(title) {
         for (const label of ["正文样式", "标题 1", "标题 2", "引用"]) select.add(new Option(label, label));
         select.onchange = () => { if (select.value) action(select.value); select.value = ""; };
       } else {
-        for (const n of [8, 10, 12, 14, 16, 18, 20, 22, 24, 28, 30, 32, 36, 40, 48, 56, 64, 72, 96])
-          select.add(new Option(n + " px", n));
+        for (const pt of [6, 7.5, 8, 9, 10, 10.5, 11, 12, 13.5, 14, 15, 16, 16.5, 18, 20, 21, 22.5, 24, 27, 28, 30, 32, 36, 40, 42, 48, 54, 60, 72])
+          select.add(new Option(pt + " pt", pt / .75));
         select.onchange = () => { edit("size", "", [current, +select.value]); focusEditor(); };
       }
       tools.append(select);
@@ -720,12 +711,7 @@ function tab(title) {
       const button = document.createElement("button");
       button.title = name;
       button.dataset.command = name;
-      if (letters[name]) {
-        button.className = "letter";
-        button.textContent = letters[name];
-        if (name === "高亮") button.style.color = "#e5bb39";
-        if (name === "字色") button.style.textDecoration = "underline 3px #137568";
-      } else if (!iconsOnly.includes(name)) button.textContent = name;
+      if (!iconsOnly.includes(name)) button.textContent = name;
       decorate(button, name === "图片" ? "image" : name);
       button.onclick = () => action(name);
       tools.append(button);
@@ -747,9 +733,10 @@ function updateControls() {
     $("panel-undo").disabled = !state.canUndo || reading;
     $("panel-redo").disabled = !state.canRedo || reading;
   }
+  if ($("字体")) syncFont($("字体"), state.family);
   if ($("字号")) {
-    const select = $("字号"), size = String(Math.round(state.size * 10) / 10);
-    if (![...select.options].some(o => o.value === size)) select.add(new Option(size + " px", size));
+    const select = $("字号"), size = String(state.size);
+    if (![...select.options].some(o => o.value === size)) select.add(new Option((Math.round(+size * 7.5) / 10) + " pt", size));
     if (select.value !== size) select.value = size;
   }
 }
@@ -800,9 +787,10 @@ $("files").onclick = () => menu($("fileMenu").hidden);
 document.addEventListener("pointerdown", e => {
   if (!e.target.closest("#files,#fileMenu")) menu(false);
 });
+const maxFileBytes = 128 * 1024 * 1024;
 async function replaceDocument(kind, file, ext = "") {
   if (!state || fileBusy) return false;
-  if (file && file.size > 64 * 1024 * 1024) { notify("请选择小于 64 MiB 的文件"); return false; }
+  if (file && file.size > maxFileBytes) { notify("请选择不超过 128 MiB 的文件"); return false; }
   if (changed && !confirm("当前文档的更改尚未保存，继续打开会丢失这些更改。继续吗？")) return false;
   fileBusy = true;
   status();
@@ -810,9 +798,9 @@ async function replaceDocument(kind, file, ext = "") {
     const data = file ? new Uint8Array(await file.arrayBuffer()) : "";
     const next = await call(kind, ext, [], data);
     if (workspace.current !== "text") workspace.show("text");
-    $("formats").value = kind === "open" ? ext : "docx";
+    $("formats").value = kind === "open" ? documentFormat(ext) : "docx";
     $("formats").onchange();
-    $("name").value = file ? file.name.slice(0, file.name.lastIndexOf(".")) :
+    $("name").value = file ? documentName(file, ext) :
       kind === "new" ? "未命名文档" : "河岸街区观察笔记";
     workspace.setSample(kind === "example");
     apply(next, true);
@@ -829,13 +817,13 @@ function openFile(file) {
   if (!file) return;
   if (!state || fileBusy || workspace.busy) { notify("请稍等，准备就绪后再打开文件"); return false; }
   if (workspace.current !== "text") document.activeElement.blur();
-  if (file.size > 64 * 1024 * 1024) { notify("请选择小于 64 MiB 的文件"); return false; }
+  if (file.size > maxFileBytes) { notify("请选择不超过 128 MiB 的文件"); return false; }
   const ext = file.name.split(".").pop().toLowerCase();
   if (ext === "json" || ext === "wordlite") return replaceDocument("load", file);
   const family = familyOf(ext);
   if (family === "text") return replaceDocument("open", file, ext);
   if (family) return workspace.open(family, file, ext);
-  notify("支持 DOCX、XLSX、PPTX、DOC、XLS、PPT、ODT、ODS、ODP、WPS、ET、DPS 与 Word Lite 源文件");
+  notify("支持 DOCX、XLSX、PPTX、DOC、XLS、PPT、ODT、ODS、ODP、WPS、ET、DPS、WPT、ETT、DPT 与 Word Lite 源文件");
   return false;
 }
 async function save(kind) {
@@ -854,7 +842,10 @@ async function save(kind) {
     const extension = source ? ".wordlite" : png ? "-" + (current + 1) + ".png" : "." + format;
     const name = ($("name").value.trim() || "未命名文档") + extension;
     const saved = await exportFile(name, new Blob([content], { type }), notify);
-    if (saved && !png && generation === state.generation) changed = false;
+    if (saved && !png) {
+      savedHistoryId = result.historyId;
+      changed = state.historyId !== savedHistoryId;
+    }
   } catch (error) { notify("保存失败，" + error.message); }
   finally { fileBusy = false; status(); focusEditor(); }
 }

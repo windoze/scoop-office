@@ -2,13 +2,15 @@
 
 [![CI](https://github.com/windoze/scoop-office/actions/workflows/ci.yml/badge.svg)](https://github.com/windoze/scoop-office/actions/workflows/ci.yml)
 
-在一个窗口里编辑文档、工作簿和演示文稿。Windows、macOS、Linux 与浏览器使用相同的 Scoop WasmGC 引擎、Skia 渲染器和中文字体。桌面包内含 Electron，安装后可离线使用。
+在一个窗口里编辑文档、工作簿和演示文稿。桌面应用使用 Scoop UI、原生窗口和 Skia，直接编译为机器码，可离线工作。浏览器使用独立的 WasmGC 构建。两者共享文字编辑模型、排版引擎和 Office 格式库。
+
+[在线使用 Scoop Office](https://registry.scoop-lang.org/artifacts/office-lite/index.html) · [下载桌面版](https://github.com/windoze/scoop-office/releases/latest)
 
 ![Scoop Office 起始页](docs/home.png)
 
 ## 打开和保存
 
-可以新建空白文件、打开工作区里的示例，或把本地文件拖入窗口。文字、表格、演示各保留一个会话。从左上角返回起始页可以查看各自的未保存状态。桌面端用系统对话框另存为，网页端下载副本。文件大小上限为 64 MiB。
+可以新建空白文件、打开工作区里的示例，网页端还支持把本地文件拖到起始页。文字、表格、演示各保留一个会话。从左上角返回起始页可以查看各自的未保存状态。桌面端用系统对话框另存为，网页端下载副本。打开文件的大小上限为 128 MiB。WPS 模板 WPT、ETT、DPT 会分别作为 WPS、ET、DPS 副本打开，保存时保留原模板。
 
 | 工作区 | 可打开和生成 | 常用功能 |
 | --- | --- | --- |
@@ -16,70 +18,63 @@
 | [表格](docs/sheet.png) | XLSX、XLS、ODS、ET | 多工作表、单元格编辑、合并、样式、跨表公式和重算 |
 | [演示](docs/slide.png) | PPTX、PPT、ODP、DPS | 幻灯片增删、图形和文字、图片、备注与放映 |
 
-文字还可打开和下载 Word Lite 源文件、导出单页 PNG。工具栏的只读模式作用于三个工作区。编辑和只读都优先渲染可见页，独立 Worker 继续向后分页。网页可用 `?app=text`、`?app=sheet`、`?app=slide` 直达编辑器，附加 `&readonly=1` 进入只读。桌面可传入文件路径及 `--read-only`。
+桌面和网页都支持只读。文字工作区优先排版可见页，其余部分由后台任务继续处理。桌面使用系统字体，网页文字工作区内置 Noto Sans CJK SC、DejaVu Sans、DejaVu Serif 和 DejaVu Sans Mono。字体不同会影响换行和分页。网页还可以导入和下载 Word Lite 源文件、导出单页 PNG。可用 `?app=text`、`?app=sheet`、`?app=slide` 直达网页工作区，附加 `&readonly=1` 进入只读。
 
-当前实现继承 Office Lite 的格式范围。**请保留原件。** 保存会按模型重新生成文件，部分复杂样式、域、修订、嵌入对象和厂商扩展可能丢失。只处理可识别的 WPS 兼容格式，不执行宏或 ActiveX。浏览器显示下载请求并不代表文件已写入磁盘。会话保存在内存中，关闭前请保存。
+**请保留原件。** 保存会按模型重新生成文件，部分复杂样式、域、修订、嵌入对象和厂商扩展可能丢失。只处理可识别的 WPS 兼容格式，不执行宏或 ActiveX。浏览器显示下载请求并不代表文件已写入磁盘。会话保存在内存中，关闭前请保存。
 
-## 从源码构建
+## 使用功能区
 
-需要 Git、Python 3.13、Node.js 26、Scoop 0.1.12 和 Emscripten 7.0.5。请确保 `emcc` 和 Python 3.13 在 PATH 中。首次构建会下载带校验的字体和 Scoop 依赖。已安装的桌面应用无需这些工具。
+在支持扩展标题栏的 macOS 和 Windows 窗口中，工作区切换、文档名、保存和阅读模式与系统窗口按钮共用一行。拖动文档名或空白处移动窗口，双击切换最大化。Linux 保留 GTK 系统标题栏。
+
+- **文字**　选中文字后打开[字体菜单](docs/font-menu.png)更改字体。光标处没有选区时，选择会应用到后续输入。工具栏也提供剪切、复制、粘贴、段落对齐、列表和清除格式。
+- **表格**　先框选区域，再设置字体、字号、颜色、删除线或垂直对齐。每次格式修改都可整批撤销。表格支持横向、纵向滚动，编辑和只读模式均可拖动滑块或点击轨道翻页。滚动条跟随系统或浏览器的显示偏好，滚动不会改变选区。在「公式」里可插入求和、平均值、计数、最大值和最小值。
+- **演示**　选择带文字的对象后，在「开始」中设置文字格式，作用于整个对象。「排列」提供层级、旋转和居中操作。「幻灯片」支持移动、复制和隐藏页面。
+
+原生应用在启动时注册一组可用的常用字体。打开字体菜单可按英文名称筛选，用方向键选择、回车确认、Esc 取消。字号菜单也可直接输入 1 到 400 之间的整数磅值。窗口变窄时从「更多」进入剩余命令。网页端布局和可用命令略有不同。
+
+## 构建原生应用
+
+使用 Scoop 0.1.12、Python 3.11 以上版本、Git 和对应平台的编译环境。Windows 使用 MSVC 开发者终端和 `sco`。Linux 桌面链接依赖和安装包工具见 [CI](.github/workflows/ci.yml)。SDK 缺少 Skia 头文件时，脚本优先读取已解析版本的包缓存，也可以用 `--ui ../scoop-ui` 指定头文件辅助脚本。
 
 ```sh
-git clone --recurse-submodules https://github.com/windoze/scoop-office.git
-cd scoop-office
+git submodule update --init
+python3 scripts/native.py --test
+python3 scripts/native.py --build
+python3 scripts/native.py --sample text
+python3 scripts/native.py --read-only --open report.docx
+python3 scripts/native.py --convert input.xlsx output.ods
+scoop install scoop:scoop-bundle:0.1.1
+python3 scripts/native.py --bundle
+```
+
+`--sample` 和 `--new` 接受 text、sheet、slides。`--convert` 限同类格式，输出文件必须不存在。也可以从 `build/native-<target>` 直接启动程序。`--smoke` 自动切换并渲染三个工作区和只读视图。用 Ctrl 或 Command 加 0 至 3 切换工作区，加 O 打开、S 保存、Shift+S 另存为。
+
+[Bundle 配置](packaging/Bundle.toml) 供 [本机打包脚本](scripts/package.py) 使用。脚本在当前平台检查转换和实际启动，向 artifacts 输出 Apple Silicon 应用压缩包、Windows x64 NSIS 安装程序或 Linux x64 deb 与 AppImage。macOS 本地包只做临时签名。公开分发使用 [Release 签名与公证流程](docs/release.md)。
+
+## Web 构建和验证
+
+使用 Node.js、Chrome、Scoop 的 wasm32-unknown-wasmgc 目标与 Emscripten 7.0.5。
+
+```sh
 npm ci --ignore-scripts
-scoopup target add wasm32-unknown-wasmgc
-python3.13 app/web/build.py build/web
-python3.13 -m http.server 8000 --bind 127.0.0.1 --directory build/web
-```
-
-用支持 WasmGC 的 Chrome 或 Edge 打开 [本地站点](http://127.0.0.1:8000/)。静态部署时上传整个 `build/web`，服务器要按 JavaScript 提供 .mjs，按 application/wasm 提供 .wasm。只改界面时可用 `python3.13 scripts/restage.py` 更新本地站点。完全重编译请给 build.py 指定空目录。已有克隆使用 `git submodule update --init` 获取依赖。
-
-### 桌面
-
-```sh
-node node_modules/electron/install.js
-npm start
-npm run bundle
-```
-
-完整套件的 [bundle 配置](packaging/bundle.yml) 和 [跨平台脚本](scripts/package.mjs) 在目标平台打包。CI 在 Linux 编译一次 Wasm，再把同一个站点装入三个系统的包。Windows 本机构建也可直接解压 CI 的 Wasm ZIP 到 build/web，运行 `npm ci --ignore-scripts` 和 `node scripts/package.mjs`。
-
-| 平台 | 输出 |
-| --- | --- |
-| Windows x64 | NSIS 安装程序 |
-| macOS Intel 和 Apple Silicon | Universal .app，发布时签名、公证并打 ZIP |
-| Linux x64 | AppImage 和 deb |
-| WebAssembly | 独立静态站点 ZIP |
-
-### 命令行和原生工具
-
-```sh
-npm run convert -- input.xlsx output.ods
-python3.13 scripts/native.py --test
-python3.13 scripts/native.py --bundle
-```
-
-完整桌面程序支持 `--convert input.xlsx output.ods`。输入与输出需同类，目标文件必须不存在。可选的原生文字工具直接调用固定版本的 [原生编辑器与性能测试](https://github.com/scoop-lang/scoop-text/tree/247e4792b4e8918b413409da0b4fbefa7600b250/examples/word-lite)。它使用 [Scoop Bundle 配置](packaging/Bundle.toml)，需安装 scoop-bundle 0.1.1，产物位于 dist/native。可使用 `--open`、`--read-only`、`--preview`、`--convert` 及原有基准参数。
-
-## 验证与发布
-
-```sh
+python3 app/web/build.py build/web
 npm test
 npm run check -- --all-pages
 npm run browser
-npm run smoke
+python3 -m http.server --directory build/web
 ```
 
-格式和排版回归包括 10 个 DOCX 样本、12 种格式往返、后台分页暂停时的输入与远跳，以及两份长文档的逐页正文比较。动态页脚不参与预览比较。单表和混合文档在原生字体下分别为 347 页和 144 页，网页及完整桌面包使用 Noto Sans CJK SC，分别为 376 页和 160 页。浏览器测试使用本地 Chrome。桌面测试在临时目录操作，用测试对话框验证取消保存、保存和重新打开。
+格式和排版回归包括 10 份 DOCX、12 种格式往返，以及后台分页暂停时的编辑与远跳。浏览器验证组合输入、连续输入、撤销重做、保存点和多个工作区之间的状态隔离。
 
-[发布说明与签名配置](docs/release.md) · [CI](.github/workflows/ci.yml) · [Release](.github/workflows/release.yml)
+## 界面资源
+
+桌面和网页使用同一组 [Lucide 图标](packaging/Lucide-LICENSE.txt)。源代码已包含生成后的路径，常规构建无需额外下载图标。需要更换图标时见 [生成脚本](scripts/lucide.cjs)。网页内置的 DejaVu 字体与[许可](app/web/fonts/LICENSE)一起存放。
 
 ## 代码分层
 
-- `vendor/scoop-text` 固定上游提交，提供 Office 格式库、共享文字模型与命令。排版框架不包含本应用的菜单、模板或系统对话框。
-- `app/web/src` 为 Scoop 命令和分页适配层。构建只在临时目录组合共享源码，并用 stationery.patch 去掉示例的页眉页脚标识。
-- `app/web/web` 负责工作区、可见页调度、表格和演示交互。每次发布用内容摘要生成新的静态资源目录。
-- `desktop` 负责本地资源协议、受限的文件接口、窗口与菜单。渲染进程没有 Node.js 文件权限。
+- [共享模型与格式](vendor/scoop-text) 提供文档历史、协作接口、排版和导入导出。
+- [原生工作区](app/native/src) 分为文字、表格、演示三个模块，窗口负责调度、系统文件对话框和异步读写。关闭前逐文档核对保存点。
+- [网页工作区](app/web) 独立管理浏览器输入、下载、后台任务和多工作区交互。网页按发起下载的快照设置保存点。
+- [素材声明](NOTICE.md) 和 [发布工作流](.github/workflows/release.yml)。
 
-许可为 MIT 或 Apache-2.0。第三方声明见 [NOTICE](NOTICE.md)。
+许可为 MIT 或 Apache-2.0。

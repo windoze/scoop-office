@@ -1,0 +1,120 @@
+package scoop.examples.wordlite
+
+import scoop.office.pptx.*
+
+private const val harbor = "1C383C"
+
+private const val poppy = "C55234"
+
+private const val mint = "589486"
+
+private const val sand = "D7A55C"
+
+private const val paperTone = "FAF7EF"
+
+private fun slideText(
+    value: String,
+    x: Double,
+    y: Double,
+    w: Double,
+    pt: Double,
+    color: String = harbor,
+    bold: Boolean = false
+): PptxShape = PptxShape(value, x, y, w, pt * 1.55 + 8.0, font = PptxFont(pt, "Arial", color, bold))
+
+private fun tile(x: Double, y: Double, w: Double, h: Double, color: String): PptxShape = PptxShape(
+    x = x,
+    y = y,
+    width = w,
+    height = h,
+    fill = color,
+    kind = "rect"
+)
+
+private fun disc(x: Double, y: Double, d: Double, color: String): PptxShape = tile(
+    x,
+    y,
+    d,
+    d,
+    color
+).{kind: "ellipse"}
+
+private fun riverPage(title: String, notes: String, n: Long, shapes: Array<PptxShape>): PptxSlide {
+    val all = ArrayList<PptxShape>()
+    for (shape in shapes)
+        all.add(shape)
+    all.add(tile(54.0, 470.0, 852.0, 1.0, "C3CAC0"))
+    all.add(slideText("河岸街区研究小组", 48.0, 482.0, 280.0, 13.0))
+    all.add(slideText("0" + n.toString() + "   /   03", 828.0, 482.0, 100.0, 13.0, harbor, true))
+    return PptxSlide(all.toArray(), title, paperTone, notes)
+}
+
+/** Example pages use ordinary model objects, including the editable chart. */
+internal fun slidesExample(blank: Boolean): PptxPresentation {
+    if (blank) return PptxPresentation([PptxSlide([])])
+    val cover = riverPage(
+        "沿河而行",
+        "从一条河岸步道出发，看看日常步行中有哪些值得保留的停留点。",
+        1L,
+        [
+            slideText("FIELD NOTES    /    01", 48.0, 47.0, 310.0, 14.0, poppy, true),
+            slideText("沿河而行", 43.0, 152.0, 450.0, 76.0, harbor, true),
+            slideText("一公里河岸的步行观察", 48.0, 264.0, 434.0, 25.0),
+            tile(55.0, 366.0, 50.0, 5.0, poppy),
+            disc(609.0, 54.0, 238.0, "E86D48"),
+            tile(511.0, 257.0, 69.0, 90.0, sand),
+            tile(580.0, 157.0, 80.0, 190.0, "396860"),
+            tile(660.0, 230.0, 46.0, 117.0, harbor),
+            tile(706.0, 193.0, 124.0, 154.0, "EDCC90"),
+            tile(830.0, 260.0, 70.0, 87.0, "8FBCAF"),
+            tile(601.0, 180.0, 9.0, 98.0, paperTone),
+            tile(629.0, 180.0, 9.0, 98.0, paperTone),
+            tile(511.0, 347.0, 389.0, 17.0, harbor),
+            tile(544.0, 376.0, 306.0, 8.0, mint),
+            tile(600.0, 399.0, 244.0, 7.0, "8FBCAF"),
+            tile(714.0, 421.0, 94.0, 4.0, mint)
+        ]
+    )
+    val route = ArrayList<PptxShape>()
+    val stats = ArrayList<PptxShape>()
+    route.add(slideText("WALKING ROUTE    /    02", 48.0, 44.0, 345.0, 14.0, poppy, true))
+    route.add(slideText("三处值得停留的地方", 45.0, 91.0, 850.0, 44.0, harbor, true))
+    route.add(tile(78.0, 246.0, 774.0, 3.0, "BBC8C1"))
+    stats.add(slideText("OBSERVATIONS    /    03", 48.0, 44.0, 320.0, 14.0, poppy, true))
+    stats.add(slideText("哪里更适合坐下来？", 45.0, 91.0, 850.0, 44.0, harbor, true))
+    stats.add(slideText("有遮阴的座位占比", 48.0, 178.0, 372.0, 19.0))
+    val names = ["桥下广场", "林荫步道", "老码头"]
+    val labels = ["宽阔的平台，适合等人。", "树荫下，步速慢了下来。", "临水的长椅可以看日落。"]
+    val colors = [poppy, mint, harbor]
+    val percentages = [84L, 72L, 35L]
+    for (i in 0L..<3L) {
+        val x = 54.0 + 296.0 * i.toDouble()
+        val y = 243.0 + 64.0 * i.toDouble()
+        route.add(disc(x, 221.0, 52.0, colors[i]))
+        route.add(slideText("0" + (i + 1L).toString(), x + 8.0, 230.0, 52.0, 17.0, "FFFFFF", true))
+        route.add(slideText(names[i], x - 6.0, 275.0, 255.0, 26.0, harbor, true))
+        route.add(slideText(labels[i], x - 6.0, 323.0, 270.0, 17.0))
+        stats.add(slideText(names[i], 48.0, y - 6.0, 145.0, 19.0))
+        stats.add(tile(204.0, y, 562.0, 24.0, "E6E6DB"))
+        stats.add(tile(204.0, y, percentages[i].toDouble() * 5.62, 24.0, colors[i]))
+        stats
+            .add(
+                slideText(
+                    percentages[i].toString() + "%",
+                    784.0,
+                    y - 6.0,
+                    120.0,
+                    19.0,
+                    harbor,
+                    true
+                )
+            )
+    }
+    return PptxPresentation(
+        [
+            cover,
+            riverPage("三处停留点", "分别介绍桥下、林荫道和码头的步行体验。", 2L, route.toArray()),
+            riverPage("观察记录", "示例记录来自三段步道，在演示前可双击修改。", 3L, stats.toArray())
+        ]
+    )
+}

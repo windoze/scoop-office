@@ -8,13 +8,17 @@ const families = {
   sheet: { formats: ["xlsx", "xls", "ods", "et"], label: "工作簿", mount: mountSheet, example: sheetExample, title: "河岸街区 · 建设清单" },
   slide: { formats: ["pptx", "ppt", "odp", "dps"], label: "演示文稿", mount: mountSlides, example: slideExample, title: "河岸街区 · 提案" }
 };
-export const familyOf = ext => Object.keys(families).find(k => families[k].formats.includes(ext));
+const templates = new Map([["wpt", "wps"], ["ett", "et"], ["dpt", "dps"]]);
+export const documentFormat = ext => templates.get(ext) ?? ext;
+export const documentName = (file, ext) =>
+  file.name.slice(0, file.name.lastIndexOf(".")) + (templates.has(ext) ? " - 副本" : "");
+export const familyOf = ext => Object.keys(families).find(k => families[k].formats.includes(documentFormat(ext)));
 
 export function createWorkspace({ notify, call, status, focus, reading, wordChanged, wordHistory, onSwitch }) {
   const host = $("surface"), toolbar = $("panel-tools");
   const documents = { text: { name: $("name").value, sample: true } };
   let current = "text", view, busy = false;
-  const dirty = k => k === "text" ? wordChanged() : !!documents[k]?.dirty;
+  const dirty = k => k === "text" ? wordChanged() : documents[k]?.point !== documents[k]?.savedPoint;
   function refresh() {
     const doc = documents[current];
     if (current !== "text") {
@@ -33,15 +37,16 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
     const change = (apply, undo) => {
       if (reading() || busy || doc !== documents[current]) return;
       apply();
-      doc.undo.push({ apply, undo });
+      const before = doc.point;
+      doc.point = Symbol();
+      doc.undo.push({ apply, undo, before, after:doc.point });
       if (doc.undo.length > 80) doc.undo.shift();
       doc.redo.length = 0;
       doc.sample = false;
-      doc.dirty = true;
       view?.refresh();
       refresh();
     };
-    view = families[current].mount({ host, toolbar, model: doc.model, reading: reading(), change, notify });
+    view = families[current].mount({ host, toolbar, model: doc.model, media: doc.media, reading: reading(), change, notify });
     refresh();
   }
   function history(redo) {
@@ -54,7 +59,7 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
     if (redo) item.apply();
     else item.undo();
     to.push(item);
-    doc.dirty = true;
+    doc.point = redo ? item.after : item.before;
     view.refresh();
     refresh();
   }
@@ -70,7 +75,7 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
     $("formats").replaceChildren(...families[k].formats.map(ext => new Option(ext.toUpperCase(), ext)));
     $("formats").value = doc.format || families[k].formats[0];
     $("file-new").lastChild.textContent = "新建" + families[k].label;
-    $("file-export").lastChild.textContent = (window.officeHost ? "另存为 " : "下载 ") + $("formats").value.toUpperCase();
+    $("file-export").lastChild.textContent = "下载 " + $("formats").value.toUpperCase();
     for (const button of $("switches").children) button.setAttribute("aria-pressed", k === button.dataset.app);
     $("fileMenu").hidden = true;
     $("find").hidden = true;
@@ -91,13 +96,13 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
     try {
       const value = await call("panelOpen", ext, [], new Uint8Array(await file.arrayBuffer()));
       const model = JSON.parse(value.source);
-      show(k, { name: file.name.slice(0, -ext.length - 1), format: ext, model, undo: [], redo: [] });
+      show(k, { name: documentName(file, ext), format: documentFormat(ext), model, media: value.media, undo: [], redo: [] });
     } catch (error) { notify("无法打开文件。" + error.message); return false; }
     finally { busy = false; status(); }
   }
   async function download() {
     if (busy) return;
-    const doc = documents[current], ext = $("formats").value;
+    const doc = documents[current], ext = $("formats").value, point = doc.point;
     busy = true;
     status();
     try {
@@ -105,13 +110,13 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
       if (!bytes?.length) throw new Error("没有可下载的内容");
       const name = ($("name").value.trim() || "Scoop Office") + "." + ext;
       const saved = await exportFile(name, new Blob([bytes], { type:"application/octet-stream" }), notify);
-      if (saved) doc.dirty = false;
+      if (saved) doc.savedPoint = point;
     } catch (error) { notify("保存失败。" + error.message); }
     finally { busy = false; status(); }
   }
   $("formats").onchange = () => {
     documents[current].format = $("formats").value;
-    $("file-export").lastChild.textContent = (window.officeHost ? "另存为 " : "下载 ") + $("formats").value.toUpperCase();
+    $("file-export").lastChild.textContent = "下载 " + $("formats").value.toUpperCase();
   };
   const mac = /Mac|iPhone|iPad/.test(navigator.platform);
   $("panel-undo").title = mac ? "撤销 (⌘Z)" : "撤销 (Ctrl+Z)";

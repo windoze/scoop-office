@@ -1,0 +1,106 @@
+package scoop.examples.wordlite
+
+import scoop.office.*
+import scoop.platform.concurrent.Thread
+import scoop.platform.fs.*
+import scoop.text.*
+
+internal const val officeImportLimit = 134217728L
+
+internal val officeExtensions = [
+    "docx",
+    "doc",
+    "odt",
+    "wps",
+    "xlsx",
+    "xls",
+    "ods",
+    "et",
+    "pptx",
+    "ppt",
+    "odp",
+    "dps"
+]
+
+// Input-only templates create independent documents in the corresponding
+// editable format. Do not include them in the Save As filters.
+private val templateExtensions = ["wpt", "ett", "dpt"]
+
+internal val officeOpenExtensions = Array<String>(officeExtensions.size + templateExtensions.size) {
+    i
+    ->
+    if (i < officeExtensions.size)
+        officeExtensions[i]
+    else
+        templateExtensions[i - officeExtensions.size]
+}
+
+internal val officeNames = ["文档", "工作簿", "演示文稿"]
+
+internal fun officeSuffix(path: Path): String {
+    val name = path.fileName?.decodeUtf8Lossy() ?: ""
+    val dot = name.lastIndexOf('.')
+    return if (dot < 0L) "" else name.substring(dot + 1L).lowercaseAscii()
+}
+
+internal fun officeKind(ext: String): Long {
+    val format = officeDocumentFormat(ext)
+    for (i in 0L..<officeExtensions.size)
+        if (officeExtensions[i] == format) return i / 4L
+    return -1L
+}
+
+internal fun officeCopyName(name: String, ext: String): String = name
+    .substring(0L, name.lastIndexOf('.')) +
+    " - 副本." +
+    officeDocumentFormat(ext)
+
+internal fun officeRead(path: Path, limit: Long): Array<Byte> {
+    if (path.metadata().size > limit) throw IllegalArgumentException(Some("file too large"))
+    val data = path.readAllBytes()
+    if (data.size > limit) throw IllegalArgumentException(Some("file too large"))
+    return data
+}
+
+/** Serialization and the write must both succeed before the user's file changes. */
+internal fun saveOfficeFile(file: OfficeFile, path: Path, replace: Boolean) {
+    val bytes = writeOffice(file, officeSuffix(path))
+    if (bytes.size == 0L) throw IllegalStateException(Some("empty output"))
+    val temporary = createTempFile(Some(path.parent ?: Path.fromString(".")), ".scoop-office-")
+    try {
+        temporary.writeAllBytes(bytes)
+        temporary.moveTo(path, replace)
+    } finally {
+        if (temporary.exists()) temporary.delete()
+    }
+}
+
+internal enum OfficeResult {
+    Opened(OfficeFile), Written, Picture(Array<Byte>), Failed
+}
+
+/** Only immutable file data crosses the worker boundary. Apply results on the UI owner. */
+internal class OfficeIO(
+    val finish: (OfficeResult) -> Unit,
+    run: () -> OfficeResult,
+    wake: () -> Unit
+) {
+    private var value: OfficeResult = OfficeResult.Failed
+    private val finished = AtomicBoolean(false)
+    val ready: Boolean get() = finished.load()
+    private val worker = Thread
+        .start {
+            try {
+                value = run()
+            } catch (_: Throwable) {
+                value = OfficeResult.Failed
+            } finally {
+                finished.store(true)
+                wake()
+            }
+        }
+    fun join(): OfficeResult {
+        worker.join()
+        return value
+    }
+}

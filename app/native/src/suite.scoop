@@ -1,0 +1,512 @@
+package scoop.examples.wordlite
+
+import scoop.office.*
+import scoop.platform.fs.Path
+import scoop.platform.fs.exists
+import scoop.platform.system.OsString
+import scoop.text.*
+import scoop.ui.*
+import scoop.window.*
+import scoop.platform.time.MonotonicTimeSource
+import scoop.time.Duration
+import scoop.window.LogicalSize as WindowSize
+
+internal class OfficeTab(
+    val kind: Long,
+    val bridge: OfficeBridge,
+    val pane: OfficePane,
+    var name: String,
+    var path: Path?,
+    val id: Long
+) {
+    val dirty: Boolean get() = pane.history.isDirty
+}
+
+private class Request(val label: String, val action: () -> Unit)
+
+internal class Suite(
+    val desktop: Desktop,
+    val smoke: Boolean,
+    private val initiallyReading: Boolean
+) {
+    private var word: OfficeTab? = None
+    private var sheet: OfficeTab? = None
+    private var slides: OfficeTab? = None
+    private var textEvents: WordPane? = None
+    private var slideEvents: SlidesPane? = None
+    val playing: Boolean get() = show == 2L && slideEvents?.playing == Some(true)
+    private fun slidePane(
+        link: OfficeBridge,
+        deck: scoop.office.pptx.PptxPresentation
+    ): OfficePane {
+        val pane = SlidesPane(link, deck)
+        slideEvents = Some(pane)
+        return pane
+    }
+    var show: Long = -1L
+    private var nextId = 0L
+    var redraw: () -> Unit = {}
+    var message = ""
+    private var dialog: FileDialogSession<Path>? = None
+    private var picked: (Path) -> Unit = { _ -> Unit }
+    private var request: ((ActiveApplication) -> Unit)? = None
+    private var pending: Request? = None
+    val prompt: String get() = pending?.label ?: ""
+    private var job: OfficeIO? = None
+    private var exiting = false
+    val busy: Boolean get() = hasRequest() || dialog?.id != None || job?.ready != None
+    private fun hasRequest(): Boolean = when (request) {
+        case Some(_) -> true;
+        case None -> false
+    }
+    var frames = 0L
+    private var tick = 0L
+    private var lastFrame = 0L
+    private val deadline = MonotonicTimeSource.now() + Duration.seconds(95L)
+    val tab: OfficeTab? get() = at(show)
+
+    fun at(k: Long): OfficeTab? = when (k) {
+        case 0L -> word
+        case 1L -> sheet
+        case 2L -> slides
+        case _ -> None
+    }
+    fun title() {
+        val doc = tab
+        desktop
+            .window
+            .setTitle(
+                when (doc) {
+                    case Some(val d) -> (if (d.dirty) "• " else "") + d.name + "   ·   Scoop Office"
+                    case None -> "Scoop Office"
+                }
+            )
+        redraw()
+    }
+    fun announce(text: String) {
+        message = text
+        redraw()
+    }
+    fun navigate(k: Long) {
+        if (pending?.label != None || busy) return
+        if (k >= 0L && at(k)?.id == None) {
+            fresh(k, true)
+            return
+        }
+        show = k
+        message = ""
+        title()
+    }
+    private fun confirm(question: String, act: () -> Unit) {
+        pending = Some(Request(question, act))
+        redraw()
+    }
+    fun answer(discard: Boolean) {
+        val question = pending ?: return
+        pending = None
+        if (discard) question.action()
+        redraw()
+    }
+    private fun protect(k: Long, task: () -> Unit) {
+        if (at(k)?.dirty == Some(true))
+            confirm("“" + at(k)!!.name + "”有未保存的更改。要放弃更改吗？", task)
+        else
+            task()
+    }
+    private fun install(k: Long, name: String, path: Path?, make: (OfficeBridge) -> OfficePane) {
+        val link = OfficeBridge(
+            desktop, {
+                message = "";
+                title()
+            }, { redraw() }, { s -> announce(s) },
+            { chooseOpen() }, { asCopy -> save(asCopy) }, { navigate(-1L) }, { done ->
+                chooseImage(done)
+            }
+        )
+        link.reading = initiallyReading
+        val pane = make(link)
+        val previous = at(k)
+        nextId += 1L
+        val active = OfficeTab(k, link, pane, name, path, nextId)
+        when (k) {
+            case 0L -> word = Some(active)
+            case 1L -> sheet = Some(active)
+            case _ -> slides = Some(active)
+        }
+        previous?.pane?.close()
+        show = k
+        message = ""
+        title()
+    }
+    private fun textPane(link: OfficeBridge, story: Story): OfficePane {
+        textEvents?.close()
+        val pane = WordPane(link, story)
+        textEvents = Some(pane)
+        return pane
+    }
+    fun fresh(k: Long, blank: Boolean) {
+        if (busy) return
+        protect(k) {
+            val examples = ["河岸街区观察笔记", "河岸街区建设清单", "沿河而行"]
+            val name = (if (blank) "未命名" + officeNames[k] else examples[k]) +
+                "." +
+                officeExtensions[k * 4L]
+            install(k, name, None) { link ->
+                when (k) {
+                    case 0L -> textPane(link, wordExample(blank))
+                    case 1L -> SheetPane(link, sheetExample(blank))
+                    case _ -> slidePane(link, slidesExample(blank))
+                }
+            }
+        }
+    }
+    fun changeMode() {
+        val current = tab ?: return
+        current.bridge.reading = !current.bridge.reading
+        current.pane.modeChanged()
+        announce("")
+    }
+    private fun askDialog(
+        make: (ActiveApplication) -> FileDialogSession<Path>,
+        done: (Path) -> Unit
+    ) {
+        if (busy) return
+        request = Some(
+            { active ->
+                try {
+                    picked = done
+                    dialog = Some(make(active))
+                } catch (_: Throwable) {
+                    announce("无法打开系统文件对话框")
+                }
+            }
+        )
+        desktop.wake()
+    }
+    fun chooseOpen() {
+        askDialog(
+            { a ->
+                a
+                    .openFile(
+                        DialogTarget.Owner(desktop.window),
+                        OpenFileOptions(types = FileTypes.Extensions(officeOpenExtensions))
+                    )
+            },
+            { path -> open(path) }
+        )
+    }
+    private fun chooseImage(done: (Array<Byte>) -> Unit) {
+        val current = tab ?: return
+        if (current.bridge.reading) return
+        askDialog(
+            { a ->
+                a
+                    .openFile(
+                        DialogTarget.Owner(desktop.window),
+                        OpenFileOptions(
+                            types = FileTypes.Extensions(["jpg", "jpeg", "png", "webp"])
+                        )
+                    )
+            }
+        ) { path ->
+            job = Some(
+                OfficeIO(
+                    { result ->
+                        when (result) {
+                            case Picture(val bytes) ->
+                                if (tab?.id == Some(current.id) && !current.bridge.reading)
+                                    done(bytes)
+                            case _ -> announce("图片读取失败，支持 16 MiB 以内的图片")
+                        }
+                    },
+                    { OfficeResult.Picture(officeRead(path, 16777216L)) },
+                    desktop.wake
+                )
+            )
+        }
+    }
+    fun open(path: Path) {
+        if (busy) return
+        val suffix = officeSuffix(path)
+        val k = officeKind(suffix)
+        if (k < 0L) {
+            announce("不支持的文件格式");
+            return
+        }
+        announce("正在打开文件…")
+        job = Some(
+            OfficeIO(
+                { result ->
+                    when (result) {
+                        case Opened(val model) ->
+                            protect(k) {
+                                val name = path.fileName?.decodeUtf8Lossy() ?: officeNames[k]
+                                val template = officeDocumentFormat(suffix) != suffix
+                                val title = if (template) officeCopyName(name, suffix) else name
+                                install(k, title, if (template) None else Some(path)) { link ->
+                                    when (model) {
+                                        case Document(val doc) ->
+                                            textPane(
+                                                link,
+                                                importDocument(doc, Some(desktop.studio.layout))
+                                            )
+                                        case Workbook(val book) -> SheetPane(link, book)
+                                        case Presentation(val deck) -> slidePane(link, deck)
+                                    }
+                                }
+                            }
+                        case _ -> announce("文件打开失败，请检查格式和大小（最大 128 MiB）")
+                    }
+                },
+                { OfficeResult.Opened(readOffice(officeRead(path, officeImportLimit), suffix)) },
+                desktop.wake
+            )
+        )
+    }
+    fun save(asCopy: Boolean) {
+        finishDraft()
+        val current = tab ?: return
+        if (busy) return
+        if (!asCopy && !current.bridge.reading) {
+            when (current.path) {
+                case Some(val path) -> {
+                    write(current, path);
+                    return
+                }
+
+                case None -> Unit
+            }
+        }
+        val k = current.kind
+        askDialog(
+            { app ->
+                app
+                    .saveFile(
+                        DialogTarget.Owner(desktop.window),
+                        SaveFileOptions(
+                            suggestedName = Some(OsString.fromString(current.name)),
+                            types = FileTypes
+                                .Extensions(Array<String>(4L) { i -> officeExtensions[k * 4L + i] })
+                        )
+                    )
+            }
+        ) { path ->
+            if (current.bridge.reading && current.path == Some(path))
+                announce("只读模式请另选文件")
+            else
+                write(current, path)
+        }
+    }
+    private fun write(doc: OfficeTab, path: Path) {
+        val ext = officeSuffix(path)
+        if (officeDocumentFormat(ext) != ext || officeKind(ext) != doc.kind) {
+            announce("请选择与当前文档类型匹配的扩展名");
+            return
+        }
+        try {
+            val snapshot = doc.pane.snapshot()
+            val history = doc.pane.history
+            val ticket = history.beginSave()
+            announce("正在保存…")
+            job = Some(
+                OfficeIO(
+                    { result ->
+                        val ok = when (result) {
+                            case Written -> true;
+                            case _ -> false
+                        }
+                        if (history.finishSave(ticket, ok)) {
+                            doc.path = Some(path)
+                            doc.name = path.fileName?.decodeUtf8Lossy() ?: doc.name
+                            message = if (doc.dirty) "已保存较早版本" else "已保存"
+                            title()
+                        } else
+                            announce("保存失败，原文件未修改")
+                    },
+                    {
+                        saveOfficeFile(snapshot, path, true)
+                        OfficeResult.Written
+                    },
+                    desktop.wake
+                )
+            )
+        } catch (_: Throwable) {
+            announce("无法保存当前文件")
+        }
+    }
+    private fun completeDialog() {
+        val d = dialog ?: return
+        val result = d.result ?: return
+        dialog = None
+        val finish = picked
+        picked = { _ -> Unit }
+        when (result) {
+            case Accepted(val path) -> finish(path)
+            case Failed(_) -> announce("文件对话框失败")
+            case Cancelled(_) -> Unit
+        }
+    }
+    private fun quit() {
+        finishDraft()
+        if (busy) {
+            announce("请等待当前操作完成");
+            return
+        }
+        var count = 0L
+        for (k in 0L..2L)
+            if (at(k)?.dirty == Some(true)) count += 1L
+        if (count > 0L)
+            confirm(count.toString() + " 个文件尚未保存。放弃更改并退出？") {
+                exiting = true;
+                desktop.wake()
+            }
+        else {
+            exiting = true;
+            desktop.wake()
+        }
+    }
+    private fun finishDraft() {
+        when (tab) {
+            case Some(val d) -> d.bridge.commitDraft()
+            case None -> Unit
+        }
+    }
+    fun command(id: String) {
+        if (pending?.label == None) finishDraft()
+        when (id) {
+            case "yes" -> answer(true)
+            case "no" -> answer(false)
+
+            case _ -> {
+                if (pending?.label != None) return
+                when (id) {
+                    case "home" -> navigate(-1L)
+                    case "open" -> chooseOpen()
+                    case "save" -> save(false)
+                    case "copy" -> save(true)
+                    case "read" -> changeMode()
+                    case "new" -> fresh(if (show < 0L) 0L else show, true)
+                    case "text" -> navigate(0L)
+                    case "sheet" -> navigate(1L)
+                    case "slides" -> navigate(2L)
+                    case "new0" -> fresh(0L, true)
+                    case "new1" -> fresh(1L, true)
+                    case "new2" -> fresh(2L, true)
+                    case "sample0" -> fresh(0L, false)
+                    case "sample1" -> fresh(1L, false)
+                    case "sample2" -> fresh(2L, false)
+                    case _ -> Unit
+                }
+            }
+        }
+    }
+    private fun probe(active: ActiveApplication) {
+        if (MonotonicTimeSource.now() >= deadline) {
+            println(
+                "Native smoke timeout at step " +
+                    tick.toString() +
+                    ", frames " +
+                    frames.toString() +
+                    ", occluded " +
+                    desktop.window.isOccluded.toString()
+            )
+            throw IllegalStateException(Some("native UI smoke timeout"))
+        }
+        if (frames > lastFrame) {
+            lastFrame = frames
+            tick += 1L
+            println("Native smoke step " + tick.toString() + ", workspace " + show.toString())
+            when (tick) {
+                case 1L -> fresh(0L, false)
+                case 2L -> changeMode()
+                case 3L -> fresh(1L, false)
+                case 4L -> changeMode()
+                case 5L -> fresh(2L, false)
+                case 6L -> changeMode()
+                case 7L -> navigate(0L)
+                case 8L -> navigate(-1L)
+
+                case _ -> {
+                    println(
+                        "Scoop Office native smoke passed: home, text, workbook, presentation, read-only"
+                    )
+                    active.requestExit()
+                    return
+                }
+            }
+        }
+        active
+            .setControlFlow(
+                ControlFlow.WaitUntil(MonotonicTimeSource.now() + Duration.milliseconds(180L))
+            )
+    }
+    fun event(active: ActiveApplication, event: ApplicationEvent) {
+        if (exiting) {
+            active.requestExit();
+            return
+        }
+        when (event) {
+            case ExitRequested(_) -> quit()
+            case Window(_, WindowEvent.CloseRequested) -> quit()
+
+            case Window(_, WindowEvent.Keyboard(val key)) -> {
+                if (key.state == ElementState.Pressed && !key.synthetic && !key.isRepeat) {
+                    if (key.logicalKey ==
+                        LogicalKey.Named(NamedKey.Escape) &&
+                        pending?.label !=
+                        None
+                    )
+                        answer(false)
+                    else if (key.modifiers.superKey || key.modifiers.control) {
+                        when (key.logicalKey) {
+                            case Character("w") -> quit()
+                            case Character("q") -> if (key.modifiers.superKey) quit()
+                            case Character("o") -> command("open")
+                            case Character("s") ->
+                                command(if (key.modifiers.shift) "copy" else "save")
+                            case Character("n") -> command("new")
+                            case Character("1") -> command("text")
+                            case Character("2") -> command("sheet")
+                            case Character("3") -> command("slides")
+                            case Character("0") -> command("home")
+                            case _ -> Unit
+                        }
+                    }
+                }
+            }
+
+            case FileDialogCompleted(_) -> completeDialog()
+
+            case AboutToWait -> {
+                val make = request
+                request = None
+                when (make) {
+                    case Some(val f) -> f(active);
+                    case None -> Unit
+                }
+                when (job) {
+                    case Some(val j) ->
+                        if (j.ready) {
+                            job = None
+                            try {
+                                j.finish(j.join())
+                            } catch (_: Throwable) {
+                                announce("无法完成文件操作")
+                            }
+                        }
+                    case None -> Unit
+                }
+                if (smoke) probe(active)
+            }
+
+            case _ -> Unit
+        }
+        textEvents?.event(active, event)
+    }
+    fun close() {
+        redraw = {}
+        job?.join()
+        for (i in 0L..2L)
+            at(i)?.pane?.close()
+    }
+}

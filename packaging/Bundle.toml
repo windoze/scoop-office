@@ -1,14 +1,18 @@
-# Optional native text editor and diagnostic CLI. The full suite uses bundle.yml.
 [bundle]
 schema = 1
-identifier = "org.scooplang.office.native"
-name = "scoop-office-native"
-display-name = "Scoop Office Native"
-version = "0.1.0"
-description = "Native Scoop text editor, page inspector and document converter"
+identifier = "org.scooplang.office"
+name = "scoop-office"
+display-name = "Scoop Office"
+version = "0.2.0"
+description = "Edit documents, workbooks and presentations with Scoop Office"
 license = "MIT OR Apache-2.0"
 publisher = "Scoop Office contributors"
-icons = ["../build/icons/512x512.png"]
+icons = ["icon.png"]
+
+[[bundle.files]]
+from = "Lucide-LICENSE.txt"
+to = "licenses/Lucide-LICENSE.txt"
+kind = "resource"
 
 [bundle.macos]
 formats = ["app"]
@@ -18,7 +22,7 @@ formats = ["nsis"]
 vc-runtime = "system"
 
 [bundle.linux]
-formats = ["deb"]
+formats = ["deb", "appimage"]
 categories = ["Office"]
 
 [bundle.linux.deb]

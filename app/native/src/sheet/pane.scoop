@@ -1,0 +1,699 @@
+package scoop.examples.wordlite
+
+import scoop.document.editing.*
+import scoop.graphics.*
+import scoop.office.*
+import scoop.office.xlsx.*
+import scoop.surface.*
+import scoop.text.*
+import scoop.text.layout.*
+import scoop.ui.*
+import scoop.window.*
+import scoop.window.LogicalSize as WindowSize
+
+/** A fresh replacement session starts with an empty buffer. Cancelling an
+ * input method or undoing the first keystroke must not clear the old cell. */
+internal fun acceptedSheetDraft(input: Editor): String? {
+    if (input.marked != None) input.cancelPreedit()
+    if (input.doc.length == 0L && !input.canUndo) return None
+    return Some(input.doc.input.text)
+}
+
+// A draft can exist without an IME preedit. Unwrap it first because safe
+// access on the nullable marked range otherwise produces a nested option.
+internal fun sheetComposing(draft: FormulaPad?): Boolean {
+    val pad = draft ?: return false
+    return pad.input.marked != None
+}
+
+internal enum SheetInput {
+    Cell, Address, Fill
+}
+
+internal fun sheetFill(raw: String): String? {
+    val text = raw.trim().uppercaseAscii()
+    val rgb = if (text.startsWith('#')) text.substring(1L) else text
+    if (rgb.charLength != 3L && rgb.charLength != 6L) return None
+    val color = StringBuilder()
+    for (ch in rgb.toMutableCharArray()) {
+        if (!(ch >= '0' && ch <= '9') && !(ch >= 'A' && ch <= 'F')) return None
+        color.append(ch)
+        if (rgb.charLength == 3L) color.append(ch)
+    }
+    return Some(color.toString())
+}
+
+/** Sheet views are disposable. The workbook, the draft and each sheet's own
+ * cursor and scroll position outlive tab switches. */
+internal class SheetPane(val bridge: OfficeBridge, initial: XlsxWorkbook) : OfficePane {
+    val book = SheetBook(initial)
+    val scrolling = SheetScrolling()
+    var scrollInset = 0.0
+    public override val history: SaveHistory get() = book.history
+    val p: SheetPage get() = book.page
+    var draft: FormulaPad? = None
+    var target = SheetInput.Cell
+    val addressing: Boolean get() = target == SheetInput.Address
+    var firstTab = 0L
+    var revision = 0L
+    var redraw: () -> Unit = {}
+    init {
+        book.reading = bridge.reading
+        bridge.commitDraft = {
+            if (draft?.range != None) {
+                finish()
+                redraw()
+            }
+        }
+    }
+    public override fun view(): View = element(
+        this, { props, scope -> SheetElement(props, scope) },
+        [element(this, { props, scope -> SheetViewport(props, scope) })]
+    )
+    public override fun snapshot(): OfficeFile {
+        finish()
+        return OfficeFile.Workbook(book.snapshot())
+    }
+    public override fun modeChanged() {
+        finish()
+        book.reading = bridge.reading
+        revision += 1L
+        redraw()
+    }
+    public override fun close() {
+        draft = None
+        bridge.commitDraft = {}
+        redraw = {}
+    }
+    fun change(command: () -> Unit) {
+        val before = history.currentPoint
+        try {
+            command()
+        } catch (error: IllegalArgumentException) {
+            bridge.notify(error.message ?: "无法完成此操作")
+        }
+        if (before !== history.currentPoint) bridge.changed()
+    }
+    fun begin(kind: SheetInput, text: String, select: Boolean = false) {
+        if (kind != SheetInput.Address && book.reading) return
+        val source = plainParagraph(SourceStamp(0L, 0L), "", body)
+        val next = FormulaPad(source, ByteRange(0L, 0L), text)
+        if (!select) next.input.move(Position(next.input.doc.length))
+        target = kind
+        draft = Some(next)
+    }
+    fun finish(cancel: Boolean = false) {
+        val pad = draft ?: return
+        val operation = target
+        target = SheetInput.Cell
+        draft = None
+        revision += 1L
+        if (cancel) return
+        val value = acceptedSheetDraft(pad.input) ?: return
+        when (operation) {
+            case Address -> if (!p.go(value)) bridge.notify("请输入单元格地址或区域，如 C3 或 A1:B4")
+            case Fill ->
+                when (sheetFill(value)) {
+                    case Some(val color) -> change { book.format("fill", color) }
+                    case None -> bridge.notify("请输入十六进制填充色，如 #D5F1E4")
+                }
+            case Cell -> change { book.edit(value) }
+        }
+    }
+}
+
+private class SheetElement(private val props: Props<SheetPane>, scope: ComponentScope) :
+    Element<Unit>(scope) {
+    private val state: SheetPane get() = props.value
+    private val book: SheetBook get() = state.book
+    private val p: SheetPage get() = state.p
+    private var area: InputArea? = None
+    private var connection: TextInputConnection? = None
+    private var frame: SheetFrame? = None
+    private var selecting = false
+    private var fieldDrag = false
+    private var resizing: SheetResize? = None
+    private var line: SheetField? = None
+    private val painter = SheetPainter()
+    private val ribbon = OfficeRibbon(scope)
+    private var hovered = ""
+
+    public override fun onMount() {
+        ribbon.mount()
+        val target = scope
+            .createArea(focusable = true, textInput = true) { context, event ->
+                if (context.phase == RoutedPhase.Notification) {
+                    when (event) {
+                        case TextInput(val edit) -> native(edit)
+
+                        case FocusChanged(val focus) -> {
+                            if (!focus) {
+                                state.finish()
+                                cancelDrag()
+                            }
+                            if (scope.isMounted) scope.requestLayout()
+                        }
+
+                        case Pointer(InputPointerEvent.Cancelled(_, _)) -> cancelDrag()
+                        case _ -> Unit
+                    }
+                }
+            }
+        area = Some(target)
+        scope.routeChildren(target)
+        target.scope.defaultAction = { ctx, event -> if (handle(ctx, event)) ctx.consume() }
+        state.redraw = { update() }
+    }
+    public override fun onUnmount() {
+        state.redraw = {}
+        connection = None
+        frame = None
+        state.scrolling.drawing = None
+        line = None
+        area = None
+        cancelDrag()
+        painter.clear()
+    }
+
+    private fun cancelDrag() {
+        selecting = false
+        resizing = None
+        fieldDrag = false
+    }
+
+    private fun update(origin: TextInputOrigin? = None, reveal: Boolean = true) {
+        if (reveal && frame?.size != None) state.scrolling.move(frame!!, 0.0, 0.0, true)
+        state.revision += 1L
+        if (scope.isMounted) scope.requestLayout()
+        publish(origin)
+    }
+
+    private fun publish(origin: TextInputOrigin? = None) {
+        val link = connection ?: return
+        val input = state.draft?.input?.nativeState(state.revision) ?:
+            TextInputState("", Utf8Selection(0L, 0L), revision = state.revision)
+        val _ = scope.nativeWindow.publishTextInputState(link, input, origin)
+    }
+
+    private fun native(event: TextInputEvent) {
+        when (event) {
+            case Enabled(val link) -> {
+                connection = link
+                publish()
+            }
+
+            case Disabled(val link) ->
+                if (connection == link) {
+                    connection = None
+                    state.draft?.input?.cancelPreedit()
+                }
+
+            case Edit(val batch) -> {
+                when (batch.origin) {
+                    case Some(val origin) -> if (Some(origin.connection) != connection) return
+                    case None -> Unit
+                }
+                if ((batch.baseRevision ?: state.revision) !=
+                    state.revision ||
+                    (book.reading && !state.addressing)
+                ) {
+                    publish(batch.origin)
+                    return
+                }
+                if (state.draft?.range == None) {
+                    var typing = false
+                    for (op in batch.operations)
+                        when (op) {
+                            case Commit(_, _) -> typing = true
+                            case Preedit(_, _, _) -> typing = true
+                            case _ -> Unit
+                        }
+                    if (!typing) {
+                        publish(batch.origin)
+                        return
+                    }
+                    state.begin(SheetInput.Cell, "")
+                }
+                val e = state.draft!!.input
+                e.native(batch, state.revision)
+                if (e.doc.length > 131072L || (state.addressing && e.doc.length > 64L)) {
+                    if (e.marked != None) e.cancelPreedit() else e.undo()
+                    state.bridge.notify("输入内容过长")
+                }
+                update(batch.origin)
+            }
+        }
+    }
+
+    private fun navigate(move: TextMovement, extend: Boolean) {
+        val cursor = p.cursor
+        val page = sheetLimit(((frame?.grid?.height ?: 450.0) / 30.0).toLong() - 1L, 1L, sheetRows)
+        when (move) {
+            case Left -> p.step(0L, -1L, extend)
+            case Backward -> p.step(0L, -1L, extend)
+            case Right -> p.step(0L, 1L, extend)
+            case Forward -> p.step(0L, 1L, extend)
+            case Up -> p.step(-1L, 0L, extend)
+            case Down -> p.step(1L, 0L, extend)
+            case PageUp -> p.step(-page, 0L, extend)
+            case PageDown -> p.step(page, 0L, extend)
+            case DocumentStart -> p.select(0L, 0L, extend)
+
+            case DocumentEnd -> {
+                val keys = p.keys()
+                val last = if (keys.size > 0L) keys[keys.size - 1L] else 0L
+                p.select(last / sheetCols, last % sheetCols, extend)
+            }
+
+            case LineEnd -> p.select(cursor.row, sheetCols - 1L, extend)
+            case LineRight -> p.select(cursor.row, sheetCols - 1L, extend)
+            case WordForward -> p.select(cursor.row, sheetCols - 1L, extend)
+            case WordRight -> p.select(cursor.row, sheetCols - 1L, extend)
+            case _ -> p.select(cursor.row, 0L, extend)
+        }
+    }
+
+    private fun selectUsed() {
+        var bottom = 0L
+        var right = 0L
+        for (k in p.keys()) {
+            if (k / sheetCols > bottom) bottom = k / sheetCols
+            if (k % sheetCols > right) right = k % sheetCols
+        }
+        p.select(0L, 0L)
+        p.select(bottom, right, true)
+    }
+
+    private fun accept(rows: Long, columns: Long) {
+        val go = state.target != SheetInput.Cell
+        if (sheetComposing(state.draft)) return
+        state.finish()
+        if (!go) p.step(rows, columns)
+    }
+    private fun command(cmd: TextEditCommand) {
+        val clipboard = scope.nativeWindow.clipboard
+        when (state.draft) {
+            case Some(val field) -> {
+                val input = field.input
+                when (cmd) {
+                    case Move(val direction, val extend) -> field.move(direction, extend)
+                    case Delete(val how) -> field.delete(how)
+                    case DeleteSelection -> input.type("")
+                    case SelectAll -> input.select(ByteRange(0L, input.doc.length))
+                    case Copy -> clipboard.writeText(input.doc.text(input.range))
+
+                    case Cut -> {
+                        clipboard.writeText(input.doc.text(input.range))
+                        input.finishCut()
+                    }
+
+                    case Paste -> {
+                        val source = clipboard.readText() ?: return
+                        if (source.byteLength <= 131072L)
+                            input.type(source)
+                        else
+                            state.bridge.notify("内容过长，请粘贴到工作表区域")
+                    }
+
+                    case Undo -> input.undo()
+                    case Redo -> input.redo()
+                    case InsertNewline -> accept(1L, 0L)
+                    case InsertTab -> accept(0L, 1L)
+                    case InsertBacktab -> accept(0L, -1L)
+                    case Cancel ->
+                        if (input.marked != None) input.cancelPreedit() else state.finish(true)
+                }
+                return
+            }
+
+            case None -> Unit
+        }
+        state
+            .change {
+                when (cmd) {
+                    case Move(val direction, val extend) -> navigate(direction, extend)
+                    case Delete(_) -> book.clear()
+                    case DeleteSelection -> book.clear()
+                    case SelectAll -> selectUsed()
+                    case Copy -> clipboard.writeText(book.copyText())
+
+                    case Cut -> {
+                        clipboard.writeText(book.copyText())
+                        book.clear()
+                    }
+
+                    case Paste -> {
+                        when (clipboard.readText()) {
+                            case Some(val data) -> book.paste(data)
+                            case None -> Unit
+                        }
+                    }
+
+                    case Undo -> book.undo()
+                    case Redo -> book.redo()
+                    case InsertNewline -> p.step(1L, 0L)
+                    case InsertTab -> p.step(0L, 1L)
+                    case InsertBacktab -> p.step(0L, -1L)
+                    case Cancel -> p.anchor = p.cursor
+                }
+            }
+    }
+
+    private fun choose(item: BarItem) {
+        if (book.reading) return
+        if (item.tab >= 0L) {
+            scope.requestFrame()
+            return
+        }
+        state.finish()
+        when (item.id) {
+            case "cut" -> command(TextEditCommand.Cut)
+            case "copy" -> command(TextEditCommand.Copy)
+            case "paste" -> command(TextEditCommand.Paste)
+            case "select" -> selectUsed()
+            case "address" -> state.begin(SheetInput.Address, p.selection.address(), true)
+            case "edit" -> state.begin(SheetInput.Cell, p.text())
+            case "clear" -> state.change { book.clear() }
+            case "noFill" -> state.change { book.format("fill", "") }
+            else -> activate(SheetTool(item.id, item.title, item.rect, fill = item.value))
+        }
+        if (item.id == "add") state.firstTab = book.active
+        update()
+    }
+    private fun activate(t: SheetTool) {
+        if (t.disabled) return
+        state
+            .change {
+                when (t.id) {
+                    case "prev" -> {
+                        var start = state.firstTab - 1L
+                        while (start > 0L && book.pages[start].info.hidden)
+                            start -= 1L
+                        state.firstTab = start
+                    }
+
+                    case "next" -> state.firstTab = frame!!.visibleEnd
+                    case "sheet" -> book.active = t.tabIndex
+                    case "add" -> book.addSheet()
+                    case "undo" -> book.undo()
+                    case "redo" -> book.redo()
+                    case "merge" -> book.toggleMerge()
+                    case "sum" -> state.begin(SheetInput.Cell, book.sumSuggestion())
+                    case "top" -> book.format("vertical", "top")
+                    case "middle" -> book.format("vertical", "center")
+                    case "bottom" -> book.format("vertical", "bottom")
+                    case "AVERAGE" -> state.begin(SheetInput.Cell, book.sumSuggestion(t.id))
+                    case "COUNT" -> state.begin(SheetInput.Cell, book.sumSuggestion(t.id))
+                    case "MAX" -> state.begin(SheetInput.Cell, book.sumSuggestion(t.id))
+                    case "MIN" -> state.begin(SheetInput.Cell, book.sumSuggestion(t.id))
+
+                    case "custom" -> {
+                        val color = book.style(p.selected?.style ?: 0L).background
+                        state
+                            .begin(
+                                SheetInput.Fill,
+                                "#" + (if (color == "") "D5F1E4" else color),
+                                true
+                            )
+                    }
+
+                    case "fill" -> book.format("fill", t.fill)
+                    case "left" -> book.format("align", t.id)
+                    case "right" -> book.format("align", t.id)
+                    case "center" -> book.format("align", t.id)
+                    case _ -> book.format(t.id, t.fill)
+                }
+            }
+    }
+
+    private fun press(at: Point, f: SheetFrame, clicks: Int, expand: Boolean) {
+        val address = f.nameBox.contains(at)
+        if (address || (f.formula.contains(at) && !book.reading)) {
+            if (state.draft?.range != None && address == state.addressing && clicks < 2) {
+                line?.hit(at, expand)
+                fieldDrag = true
+            } else {
+                state.finish()
+                state
+                    .begin(
+                        if (address) SheetInput.Address else SheetInput.Cell,
+                        if (address) p.selection.address() else p.text(),
+                        true
+                    )
+            }
+            return
+        }
+        state.finish()
+        for (tool in f.tools) {
+            if (tool.bounds.contains(at)) {
+                activate(tool)
+                return
+            }
+        }
+        resizing = f.measureResize(at)
+        if (resizing?.index != None) return
+        if (at.x >= f.gridRight || at.y >= f.gridBottom) return
+        if (f.grid.contains(at)) {
+            p.select(f.row(at.y), f.column(at.x), expand)
+            if (clicks >= 2 && !book.reading)
+                state.begin(SheetInput.Cell, p.text(), true)
+            else
+                selecting = true
+        } else if (at.y >= f.grid.y - 29.0 && at.y < f.grid.y && at.x >= f.grid.x) {
+            val col = f.column(at.x)
+            p.select(0L, col)
+            var last = 0L
+            for (k in p.keys())
+                if (k % sheetCols == col) last = k / sheetCols
+            p.select(last, col, true)
+        } else if (at.x < f.grid.x && at.y >= f.grid.y && at.y < f.bottom) {
+            val row = f.row(at.y)
+            var last = 0L
+            for (k in p.keys())
+                if (k / sheetCols == row) last = k % sheetCols
+            p.select(row, 0L)
+            p.select(row, last, true)
+        }
+    }
+
+    private fun handle(ctx: RoutedEventContext, event: InputEvent): Boolean {
+        val f = frame ?: return false
+        val was = book.active
+        when (event) {
+            case Pointer(
+                InputPointerEvent.Button(val ptr, MouseButton.Left, val button, val count)
+            ) -> {
+                if (button == ElementState.Released) {
+                    if (!selecting && !fieldDrag && resizing?.index == None) return false
+                    when (resizing) {
+                        case Some(val target) ->
+                            state
+                                .change {
+                                    book
+                                        .resize(
+                                            target.column,
+                                            target.index,
+                                            target.previous + target.delta
+                                        )
+                                }
+                        case None -> Unit
+                    }
+                    cancelDrag()
+                } else {
+                    cancelDrag()
+                    area!!.requestFocus()
+                    press(ctx.localPosition ?: return false, f, count, ptr.state.modifiers.shift)
+                }
+            }
+
+            case Pointer(InputPointerEvent.Moved(_)) -> {
+                val at = ctx.localPosition ?: return false
+                if (selecting)
+                    p.select(f.row(at.y), f.column(at.x), true)
+                else if (fieldDrag)
+                    line?.hit(at, true)
+                else if (resizing?.index != None) {
+                    val drag = resizing!!
+                    resizing = Some(drag.{delta: (if (drag.column) at.x else at.y) - drag.origin})
+                } else {
+                    var id = ""
+                    for (tool in f.tools)
+                        if (tool.bounds.contains(at) && !tool.disabled) id = tool.id
+                    if (hovered != id) {
+                        hovered = id
+                        scope.requestLayout()
+                    }
+                    return false
+                }
+            }
+
+            case Pointer(InputPointerEvent.Wheel(val ptr, val delta, _, _)) -> {
+                val dx = when (delta) {
+                    case Lines(val x, _) -> x * 46.0
+                    case Pixels(val x, _) -> x
+                }
+                val dy = when (delta) {
+                    case Lines(_, val y) -> y * 38.0
+                    case Pixels(_, val y) -> y
+                }
+                if (ptr.state.modifiers.shift && dx == 0.0)
+                    state.scrolling.move(f, -dy, 0.0)
+                else
+                    state.scrolling.move(f, -dx, -dy)
+                return true
+            }
+
+            case TextCommand(val cmd) -> command(cmd)
+
+            case Keyboard(val key) -> {
+                if (key.state != ElementState.Pressed || key.synthetic) return false
+                val ctrl = key.modifiers.control || key.modifiers.superKey
+                if (ctrl && state.draft?.range == None) {
+                    when (key.logicalKey) {
+                        case Character("b") -> state.change { book.format("bold") }
+                        case Character("i") -> state.change { book.format("italic") }
+                        case Character("u") -> state.change { book.format("underline") }
+                        case Character("g") ->
+                            state.begin(SheetInput.Address, p.selection.address(), true)
+                        case Character("z") ->
+                            command(
+                                if (key.modifiers.shift)
+                                    TextEditCommand.Redo
+                                else
+                                    TextEditCommand.Undo
+                            )
+                        case Character("y") -> command(TextEditCommand.Redo)
+
+                        case _ -> {
+                            if (key.textCommands.size == 0L) return false
+                            for (task in key.textCommands)
+                                command(task)
+                        }
+                    }
+                } else if (sheetComposing(state.draft))
+                    return false
+                else if (key.logicalKey == LogicalKey.Named(NamedKey.Enter))
+                    accept(if (key.modifiers.shift) -1L else 1L, 0L)
+                else if (key.logicalKey == LogicalKey.Named(NamedKey.Tab))
+                    accept(0L, if (key.modifiers.shift) -1L else 1L)
+                else if (key.logicalKey ==
+                    LogicalKey.Named(NamedKey.F2) &&
+                    state.draft?.range ==
+                    None
+                )
+                    state.begin(SheetInput.Cell, p.text())
+                else if (key.logicalKey == LogicalKey.Named(NamedKey.Escape))
+                    command(TextEditCommand.Cancel)
+                else if (key.textCommands.size > 0L) {
+                    for (task in key.textCommands)
+                        command(task)
+                } else if (state.draft?.range == None) {
+                    when (key.logicalKey) {
+                        case Named(NamedKey.ArrowDown) -> p.step(1L, 0L, key.modifiers.shift)
+                        case Named(NamedKey.ArrowUp) -> p.step(-1L, 0L, key.modifiers.shift)
+                        case Named(NamedKey.ArrowLeft) -> p.step(0L, -1L, key.modifiers.shift)
+                        case Named(NamedKey.ArrowRight) -> p.step(0L, 1L, key.modifiers.shift)
+                        case Named(NamedKey.Delete) -> state.change { book.clear() }
+                        case Named(NamedKey.Backspace) -> state.change { book.clear() }
+                        case _ -> return false
+                    }
+                } else
+                    return false
+            }
+
+            case _ -> return false
+        }
+        if (was != book.active || state.firstTab >= book.pages.size) {
+            if (book.active < state.firstTab || book.active >= f.visibleEnd)
+                state.firstTab = book.active
+        }
+        update(reveal = resizing?.index == None && !fieldDrag)
+        return true
+    }
+
+    public override fun measure(context: MeasureContext, constraints: Constraints): LayoutResult<
+        Unit
+    > {
+        val size = constraints.constrain(Size(1180.0, 780.0))
+        val top = (if (book.reading) 40.0 else 83.0) + 41.0
+        val height = sheetClamp(size.height - top - 37.0, 0.0, size.height)
+        val _ = context.measureChild(0L, Constraints.tight(Size(size.width, height)))
+        context.placeChild(0L, Point(0.0, top))
+        return LayoutResult(LayoutMetrics(size), Unit)
+    }
+
+    public override fun scene(context: SceneContext, value: Unit) {
+        val initial = SheetFrame(context.size, book, state.firstTab, state.scrollInset)
+        val layout = if (frame?.size == None && book.active >= initial.visibleEnd) {
+            state.firstTab = book.active
+            SheetFrame(context.size, book, state.firstTab, state.scrollInset)
+        } else
+            initial
+        frame = Some(layout)
+        val field = when (state.draft) {
+            case Some(val pad) ->
+                Some(
+                    SheetField(
+                        pad, state.bridge.studio,
+                        if (state.addressing) layout.nameBox else layout.formula, state.target
+                    )
+                )
+            case None -> None
+        }
+        line = field
+        context.place(area!!, Rect(0.0, 0.0, context.size.width, context.size.height))
+        val stamp = state.revision
+        context
+            .draw { paint ->
+                painter
+                    .paint(
+                        paint.canvas,
+                        state.bridge.studio,
+                        layout,
+                        field,
+                        resizing,
+                        hovered,
+                        false
+                    )
+            }
+        state.scrolling.drawing = Some(SheetGridDrawing(layout, painter, field, resizing))
+        context.children()
+        if (book.reading) ribbon.reset()
+        if (!book.reading)
+            ribbon
+                .scene(context, layout.band(ribbon.tab), state.bridge.studio, area!!) { item ->
+                    choose(item)
+                }
+        context
+            .onFrameComplete { done ->
+                if (done.submission ==
+                    FrameSubmission.Accepted &&
+                    scope.isMounted &&
+                    stamp ==
+                    state.revision
+                ) {
+                    when (connection) {
+                        case Some(val link) -> {
+                            val r = field?.caret ?: layout.box(p.currentBox())
+                            val _ = scope
+                                .nativeWindow
+                                .publishTextInputCaret(
+                                    link,
+                                    stamp,
+                                    Some(
+                                        LogicalRect(
+                                            LogicalPosition(r.x, r.y + 54.0), WindowSize(
+                                                1.0,
+                                                r.height
+                                            )
+                                        )
+                                    )
+                                )
+                        }
+
+                        case None -> Unit
+                    }
+                }
+            }
+    }
+}

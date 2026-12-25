@@ -1,6 +1,10 @@
 # 发布 Scoop Office
 
-从 main 分支的 [Release](https://github.com/windoze/scoop-office/actions/workflows/release.yml) 手动运行。版本取自 package.json。首次构建会先执行完整 CI，macOS 发布任务读取已验证的双架构包。只有签名和公证均成功才会创建版本标签并发布五个文件和 SHA256SUMS。
+从 main 分支的 [Release](https://github.com/windoze/scoop-office/actions/workflows/release.yml) 手动运行。版本取自 package.json，必须与 app/native/Cone.toml 和 packaging/Bundle.toml 一致。首次构建会先执行完整 CI，macOS 发布任务读取已验证的 Apple Silicon 原生包。只有签名和公证均成功才会创建版本标签并发布五个文件和 SHA256SUMS。
+
+## 更新线上 WASM
+
+发布成功后，从 `scoop-lang/scoop-text` 的 main 分支运行 [Publish Office Lite](https://github.com/scoop-lang/scoop-text/actions/workflows/publish-word-lite.yml)。填写与本次 Release 一致的 `office_version`，使用不带 v 的版本号。此流程校验正式版的 SHA256SUMS 和静态资源，再更新[在线应用](https://registry.scoop-lang.org/artifacts/office-lite/index.html)及[旧版入口](https://registry.scoop-lang.org/artifacts/word-lite/index.html)。历史资源目录会保留，已打开的标签页可继续工作。
 
 ## 一次性配置
 

@@ -59,8 +59,12 @@ private class SuiteChrome(private val props: Props<OfficeFrame>, scope: Componen
     private val studio: Studio get() = app.desktop.studio
     private val actions = ArrayList<ActionRect>()
     private val icons = scope.resource { OfficeIcons() }
-    private val titleMode: TitleMode get() = app.desktop.titleMode
-    private val integrated: Boolean get() = titleMode != TitleMode.Standard
+    private val controls = officeControls(scope.nativeWindow)
+    private val integrated: Boolean
+        get() = when (controls) {
+            case Some(_) -> true
+            case None -> false
+        }
     private val headerHeight: Double get() = if (integrated) 48.0 else 54.0
     private var leading = 0.0
     private var trailing = 0.0
@@ -73,33 +77,12 @@ private class SuiteChrome(private val props: Props<OfficeFrame>, scope: Componen
         }
         return ""
     }
-    private fun margins(value: WindowFrameMetrics?) {
-        var left = if (titleMode == TitleMode.Leading) 82.0 else 0.0
-        var right = if (titleMode == TitleMode.Trailing) 148.0 else 0.0
-        when (value) {
-            case Some(val metrics) ->
-                for (item in metrics.systemButtons) {
-                    val r = item.bounds
-                    val edge = r.origin.x + r.size.width + 10.0
-                    if (titleMode == TitleMode.Leading && edge > left) left = edge
-                    val width = metrics.metrics.logicalSize.width - r.origin.x + 8.0
-                    if (titleMode == TitleMode.Trailing && width > right) right = width
-                }
-            case None -> Unit
-        }
-        leading = left
-        trailing = right
-    }
     public override fun onMount() {
-        if (integrated) {
-            scope.claimWindowFrame()
-            margins(scope.nativeWindow.frameMetrics)
-            scope
-                .observeFrameMetrics { metrics ->
-                    margins(metrics)
-                    scope.requestFrame()
-                }
-        }
+        controls
+            ?.observe(scope) { left, right ->
+                leading = left
+                trailing = right
+            }
         area.scope.defaultAction = { ctx, event ->
             val dest = when (ctx.localPosition) {
                 case Some(val p) -> hit(p)
@@ -118,10 +101,7 @@ private class SuiteChrome(private val props: Props<OfficeFrame>, scope: Componen
                         ctx.consume()
                     } else if (integrated && (ctx.localPosition?.y ?: headerHeight) < headerHeight
                     ) {
-                        val window = scope.nativeWindow
-                        if (count >= 2)
-                            window.requestMaximized(!(window.isMaximized ?: false))
-                        else if (window.frameCapabilities.beginMove) window.beginMove()
+                        controls?.drag(scope.nativeWindow, count >= 2)
                         ctx.consume()
                     }
                 }
@@ -134,9 +114,9 @@ private class SuiteChrome(private val props: Props<OfficeFrame>, scope: Componen
                         "" &&
                         (ctx.localPosition?.y ?: headerHeight) <
                         headerHeight &&
-                        scope.nativeWindow.frameCapabilities.windowMenu
+                        controls?.menu(scope.nativeWindow) ==
+                        Some(true)
                     ) {
-                        scope.nativeWindow.showWindowMenu()
                         ctx.consume()
                     }
                 }

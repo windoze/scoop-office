@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 
 // Exercise the public Wasm transport and archive, not a JavaScript model.
 export async function checkCollaboration(run, base) {
@@ -28,17 +29,30 @@ export async function checkCollaboration(run, base) {
     assert.equal(show("C0"), text);
   }
 
+  const { textConnections } = await import(new URL("text-sources.mjs", base));
+  const ports = textConnections({
+    call: (kind, text, args, data) => run(kind, text, args, data),
+    blocked: () => false, apply: () => ports.committed(),
+  });
   open("魏延下令撤军。\n桥上还有人。");
+  const initial = view("state");
+  assert.equal(initial.active, "local");
+  assert.equal(initial.name, "我");
+  assert.deepEqual(initial.authors.map(a => a.id), ["local"]);
+  assert(!("offline" in initial));
+  for (const actionName of ["source", "offline", "join", "discard", "resolve"]) {
+    assert.equal(JSON.parse(action(actionName, "b").source).ok, false);
+  }
+  const ai = await ports.connect({ actor: "assistant-demo" }, { document:true, write:true });
   edit(6, 6, "立刻");
-  assert.equal(action("source", "b").position[2], 0);
-  edit(40, 43, "三百名车夫");
-  assert.equal(action("source", "a").position[2], 12);
+  assert.equal((await ai.submit(1, [{ ref:await ai.find("人"), text:"三百名车夫" }])).code, "Applied");
+  assert.equal(run("state").position[2], 12);
   edit(6, 12, "随即");
-  view("source", "b");
-  edit(18, 24, "过桥");
-  view("source", "a");
+  assert.equal((await ai.submit(2, [{ ref:await ai.find("撤军"), text:"过桥" }])).code, "Applied");
+  await ai.cancel();
+  ports.revoke(true);
   const live = edit(18, 24, "护送车夫过桥");
-  const c1 = action("commit", "b", "桥上的人数");
+  const c1 = action("commit", "ai", "桥上的人数");
   assert.equal(c1.generation, live.generation);
   assert.equal(c1.revision, live.revision);
   assert.notEqual(c1.collaborationVersion, live.collaborationVersion);
@@ -47,64 +61,59 @@ export async function checkCollaboration(run, base) {
   const data = save();
   assert.equal(JSON.parse(data).text, combined);
   load(data);
+  assert.deepEqual(view("state").authors.map(a => [a.id, a.name]), [["local", "我"], ["ai", "AI 助手"]]);
   const url = view("show", "C1").ref + "/p2#bytes=12,27";
   assert.equal(view("cue", url).preview, "三百名车夫");
-  assert.equal(JSON.parse(action("commit", "a", "", url + "0").source).ok, false);
+  assert.equal(JSON.parse(action("commit", "", "", url + "0").source).ok, false);
   assert.equal(view("state").head, "C1");
-  const c2 = view("commit", "a", "护送车夫", url);
-  assert.deepEqual(c2.commits.slice(0, 2).map(c => c.actor), ["a", "b"]);
+  const c2 = view("commit", "", "护送车夫", url);
+  assert.deepEqual(c2.commits.slice(0, 2).map(c => c.actor), ["local", "ai"]);
   assert.equal(c2.commits[0].cues[0].ref, url);
   assert.equal(show("C2"), combined);
   assert.equal(view("all").head, "C2");
 
-  open("桥上还有三百名车夫。");
-  view("source", "b");
-  view("offline");
-  edit(12, 21, "四百名");
-  edit(12, 21, "二百名");
-  view("source", "a");
-  edit(0, 0, "天亮时，");
-  assert.equal(view("all").head, "C1");
-  load(save());
-  assert.equal(view("source", "b").offline, true);
-  assert.equal(view("join").head, "C2");
-  assert.equal(show("C2"), "天亮时，桥上还有二百名车夫。");
-  assert.equal(view("all").head, "C2");
-
-  open("三百名");
-  view("offline");
-  edit(0, 9, "二百名");
-  view("source", "b");
-  edit(0, 9, "五百名");
-  view("all");
-  view("source", "a");
-  const conflict = JSON.parse(action("join").source);
-  assert.equal(conflict.ok, false);
-  assert.deepEqual([conflict.base, conflict.current, conflict.draft], ["三百名", "五百名", "二百名"]);
-  assert.equal(view("resolve", "五百名中尚有二百名").head, "C2");
-  assert.equal(show("C2"), "五百名中尚有二百名");
   const corrupt = JSON.parse(save());
   corrupt.collaboration.schema = -1;
   assert.throws(() => load(JSON.stringify(corrupt)));
-  assert.equal(show("C2"), "五百名中尚有二百名");
+  assert.equal(show("C2"), combined);
   view("restore", "C1");
   assert.equal(view("state").head, "C2");
-  assert.equal(JSON.parse(save()).text, "五百名");
+  assert.equal(JSON.parse(save()).text, show("C1"));
   run("command", "撤销");
-  assert.equal(JSON.parse(save()).text, "五百名中尚有二百名");
+  assert.equal(JSON.parse(save()).text, combined);
+
+  // A v1 draft remains recoverable after upgrading the archive. It never
+  // replaces the working document or becomes a citable version on load.
+  open("三百名");
+  const legacy = JSON.parse(save());
+  const { collaboration: meta, ...original } = legacy;
+  edit(0, 9, "二百名");
+  const { collaboration: changes, ...draft } = JSON.parse(save());
+  meta.schema = 1;
+  meta.active = "b";
+  meta.authors = [{ id:"a", name:"甲" }, { id:"b", name:"乙", local:{
+    start:0, base:JSON.stringify(original), doc:JSON.stringify(draft), history:changes.history,
+  }}];
+  load(JSON.stringify(legacy));
+  assert.equal(view("state").name, "我");
+  assert.deepEqual(view("state").authors.map(a => a.id), ["local"]);
+  load(save());
+  assert.equal(JSON.parse(save()).text, "三百名");
+  assert.equal(view("state").head, "C0");
+  assert.equal(view("show", "D1").ref, "");
+  assert.equal(show("D1"), "二百名");
+  view("restore", "D1");
+  assert.equal(JSON.parse(save()).text, "二百名");
+  assert.equal(view("commit").head, "C1");
+  assert.equal(show("C1"), "二百名");
 
   // Review acceptance retains the writing source.
   open("建议");
-  const { textConnections } = await import(new URL("text-sources.mjs", base));
-  const ports = textConnections({
-    call: (kind, text, args, data) => run(kind, text, args, data),
-    blocked: () => false, apply: () => ports.committed(),
-  });
-  const ai = await ports.connect({ actor: "assistant-demo" }, { document: true, suggest: true, review: true });
-  assert.equal((await ai.suggest(1, [{ ref: await ai.find("建议"), text: "正文" }])).code, "PendingReview");
-  assert.equal((await ai.accept(1)).code, "Accepted");
+  const review = await ports.connect({ actor: "assistant-demo" }, { document: true, suggest: true, review: true });
+  assert.equal((await review.suggest(1, [{ ref: await review.find("建议"), text: "正文" }])).code, "PendingReview");
+  assert.equal((await review.accept(1)).code, "Accepted");
   assert.equal(view("all").commits[0].name, "AI 助手");
-  await ai.cancel();
+  await review.cancel();
   ports.revoke(true);
 
   // Exercise the same structured tool payloads the desktop editor receives,
@@ -175,9 +184,32 @@ export async function checkCollaborationPanel(page, url) {
   page.on("pageerror", onError);
   const click = id => page.locator("#" + id).click();
   const visible = id => page.locator("#" + id).waitFor();
-  const switchTo = async actor => {
-    await page.locator('#co-sources [data-source="' + actor + '"]').click();
-    await page.locator('#co-sources [data-source="' + actor + '"][aria-pressed="true"]').waitFor();
+  const checkAuthor = async name => {
+    assert.equal(await page.locator("#co-name").textContent(), name);
+    assert.equal(await page.locator("#collab-open").textContent(), "协作");
+    await visible("co-invite");
+    assert.equal(await page.locator(
+      "#co-sources,#co-offline,#co-discard,#co-join,#co-resolution,#collab-pill,[data-source]"
+    ).count(), 0);
+    assert.doesNotMatch(await page.locator("#collaboration").textContent(), /切换|视角|离线|上线|甲|乙/);
+  };
+  const aiEdit = async text => {
+    const code = await page.evaluate(async text => {
+      const { connectText } = await import(document.querySelector('script[src$="/editor.mjs"]').src);
+      const ai = await connectText({ actor:"assistant-test" }, { document:true, write:true });
+      try {
+        return (await ai.submit(1, [{ ref:await ai.find("三百名"), text }])).code;
+      } finally { await ai.cancel(); }
+    }, text);
+    assert.equal(code, "Applied");
+    await visible("co-ai-commit");
+    await page.locator(".peer-name").filter({hasText:"AI 助手"}).waitFor();
+    await page.locator(".peer-ink").first().waitFor();
+  };
+  const reopen = async (name, buffer) => {
+    await page.waitForFunction(() => !document.querySelector("#download").disabled);
+    await page.locator("#source").setInputFiles({ name:name + ".wordlite", mimeType:"application/json", buffer });
+    await page.waitForFunction(name => document.getElementById("name").value === name, name);
   };
   const waitHead = id => page.locator('#co-history [data-commit="' + id + '"]').waitFor();
   const version = async id => {
@@ -199,10 +231,16 @@ export async function checkCollaborationPanel(page, url) {
       !document.querySelector("header").inert);
     await click("collab-open");
     await waitHead("C0");
+    await checkAuthor("我");
+    assert.equal(await page.isDisabled("#co-commit"), true);
     page.once("dialog", prompt => prompt.accept("执笔人"));
     await click("co-rename");
-    await page.locator('#co-sources [data-source="a"]').getByText("执笔人").waitFor();
+    await page.locator("#co-name").filter({ hasText:"执笔人" }).waitFor();
     await type("桥上还有三百名车夫。");
+    await click("co-take");
+    await page.locator("#co-area-label").filter({ hasText:"执笔人 第1段" }).waitFor();
+    await click("co-return");
+    await page.locator("#co-area-label").filter({ hasText:"当前段落分工" }).waitFor();
     await page.locator("#co-note").fill("初稿");
     await click("co-commit");
     await waitHead("C1");
@@ -214,20 +252,18 @@ export async function checkCollaborationPanel(page, url) {
     await click("co-cite");
     const ref = await page.locator("#co-ref").inputValue();
     assert.match(ref, /^word:\/\/r[\w-]+\/C1#bytes=0,30$/);
-    await switchTo("b");
-    await page.locator(".peer-name").filter({hasText:"执笔人"}).waitFor();
-    await page.locator(".peer-ink").first().waitFor();
-    assert.equal(await page.locator("#co-ref").inputValue(), "");
-    await type("桥上还有二百名车夫。", true);
-    await click("co-all");
+    await aiEdit("二百名");
+    assert.equal(await page.locator("#co-ref").inputValue(), ref);
+    assert.equal(await page.isDisabled("#co-commit"), true);
+    await click("co-ai-commit");
     await waitHead("C2");
+    assert.equal(await page.locator("#co-ref").inputValue(), "");
+    assert.match(await page.locator("#co-history [data-commit=C2]").textContent(), /AI 助手/);
     assert.equal(await version("C2"), "桥上还有二百名车夫。");
     await click("co-compare");
     assert.equal(await page.locator("#co-text del").textContent(), "三");
     assert.equal(await page.locator("#co-text ins").textContent(), "二");
     await click("co-preview-close");
-    await switchTo("a");
-    assert.equal(await page.locator("#co-ref").inputValue(), ref);
     await type("天亮时，桥上还有二百名车夫。", true);
     await click("co-commit");
     await waitHead("C3");
@@ -235,46 +271,53 @@ export async function checkCollaborationPanel(page, url) {
     await click("co-save");
     const archive = await download;
     assert.match(archive.suggestedFilename(), /\.wordlite$/);
-    await page.waitForFunction(() => !document.querySelector("#download").disabled);
-    await page.locator("#source").setInputFiles({
-      name: "源稿.wordlite", mimeType: "application/json",
-      buffer: await (await import("node:fs/promises")).readFile(await archive.path()),
-    });
-    await page.waitForFunction(() => document.getElementById("name").value === "源稿");
+    const saved = await readFile(await archive.path());
+    await reopen("源稿", saved);
     assert.equal(await version("C3"), "天亮时，桥上还有二百名车夫。");
+    await click("co-preview-close");
+    await checkAuthor("执笔人");
+    const size = page.viewportSize();
+    await page.setViewportSize({ width:390, height:700 });
+    try {
+      await click("co-top");
+      for (const id of ["collab-open", "co-name", "co-rename", "co-commit", "co-invite", "co-all", "co-close"]) {
+        const bounds = await page.locator("#" + id).boundingBox();
+        assert(bounds && bounds.x >= 0 && bounds.x + bounds.width <= 390 && bounds.y + bounds.height <= 700, id);
+      }
+    } finally { await page.setViewportSize(size); }
+    assert.equal(await version("C2"), "桥上还有二百名车夫。");
     await page.locator("#co-links button").click();
     await page.waitForFunction(() => document.querySelector("#co-preview-title").textContent === "引用预览");
     assert.equal(await page.locator("#co-text").textContent(), "桥上还有三百名车夫。");
     await click("co-preview-close");
-    await click("co-offline");
-    await visible("collab-pill");
-    await type("两百人", true);
-    await switchTo("b");
-    await type("三百人", true);
-    await click("co-commit");
-    await waitHead("C4");
-    await switchTo("a");
-    await click("co-join");
-    await visible("co-resolution");
-    assert.equal(await page.locator("#co-draft").inputValue(), "两百人");
-    assert.equal(await page.locator("#co-current").inputValue(), "三百人");
-    await page.locator("#co-merged").fill("三百人已有两百人过桥");
-    await click("co-later");
-    await click("co-join");
-    await visible("co-resolution");
-    assert.equal(await page.locator("#co-merged").inputValue(), "三百人已有两百人过桥");
-    await click("co-resolve");
+    await version("C1");
+    page.once("dialog", prompt => prompt.accept());
+    await click("co-restore");
+    await page.locator("#co-preview").waitFor({ state:"hidden" });
+    await aiEdit("四百名");
+    await click("co-all");
     await waitHead("C5");
-    assert.equal(await version("C5"), "三百人已有两百人过桥");
+    assert.equal(await version("C4"), "桥上还有三百名车夫。");
+    await click("co-preview-close");
+    assert.equal(await version("C5"), "桥上还有四百名车夫。");
     await click("co-preview-close");
     const shortcut = page.waitForEvent("download");
     await page.locator("#ime").focus();
     await page.keyboard.press("Control+s");
-    assert.equal((await shortcut).suggestedFilename(), "源稿.wordlite");
-    await page.waitForFunction(() => !document.querySelector("#download").disabled);
+    const latest = await shortcut;
+    assert.equal(latest.suggestedFilename(), "源稿.wordlite");
+    const current = JSON.parse(await readFile(await latest.path()));
+    const { collaboration, ...oldStory } = JSON.parse(saved);
+    current.collaboration.recovered = [JSON.stringify(oldStory)];
+    await reopen("含旧稿的文档", Buffer.from(JSON.stringify(current)));
+    assert.equal(await version("D1"), oldStory.text);
+    for (const id of ["co-address", "co-copy", "co-cite"]) assert.equal(await page.isVisible("#" + id), false);
+    assert.equal(await page.isEnabled("#co-restore"), true);
+    await click("co-preview-close");
     await click("mode");
-    assert.equal(await page.isVisible("#co-commit"), false);
+    for (const id of ["co-commit", "co-invite", "co-rename", "co-take"]) assert.equal(await page.isVisible("#" + id), false);
     await version("C1");
+    assert.equal(await page.isVisible("#co-address"), true);
     assert.equal(await page.isDisabled("#co-restore"), true);
     await click("co-preview-close");
     await click("mode");
@@ -286,7 +329,7 @@ export async function checkCollaborationPanel(page, url) {
     await page.evaluate(() => { window.onbeforeunload = null; });
     await checkCoauthor(page, url);
     assert.deepEqual(errors, []);
-    console.log("Verified collaboration views, history, fixed references, reopen and offline resolution");
+    console.log("Verified local and AI authors, version history, fixed references, reopen and draft recovery");
   } finally {
     page.off("pageerror", onError);
     await page.evaluate(() => { window.onbeforeunload = null; });

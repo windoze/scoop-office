@@ -1,0 +1,66 @@
+package scoop.examples.wordlite
+
+import scoop.document.view.PrintDocument
+import scoop.ui.*
+import scoop.ui.style.fluent.fluentTheme
+import scoop.window.*
+
+internal fun sheetScrollTheme(): scoop.ui.style.Theme = fluentTheme()
+
+/** ArkUI owns drag, double-click, resize and the three title buttons. */
+private class SystemFrame : OfficeFrameControls {
+    public override fun observe(scope: ComponentScope, changed: (Double, Double) -> Unit) {
+        scope.claimWindowFrame()
+        scope
+            .observeFrameMetrics { metrics ->
+                val area = metrics?.systemButtonArea ?: None
+                val right = when (area) {
+                    case Some(val box) -> metrics!!.metrics.logicalSize.width - box.origin.x + 8.0
+                    case None -> 0.0
+                }
+                changed(0.0, right)
+                scope.requestFrame()
+            }
+    }
+
+    public override fun drag(window: Window, twice: Boolean) {}
+    public override fun menu(window: Window): Boolean = false
+}
+
+internal fun officeControls(window: Window): OfficeFrameControls? = Some(SystemFrame())
+
+internal class OfficePrinter(private val window: Window) {
+    private var session: PrintSession? = None
+    private var finish: (String) -> Unit = { _ -> Unit }
+    val pending: Boolean get() = session?.id != None
+
+    fun start(pages: PrintDocument, done: (String) -> Unit) {
+        session = Some(window.printPdf(pages.pdf()))
+        finish = done
+    }
+
+    fun event(event: ApplicationEvent) {
+        when (event) {
+            case PrintCompleted(val id, val result) -> {
+                if (session?.id != Some(id)) return
+                val done = finish
+                close()
+                done(
+                    when (result) {
+                        case Presented -> "已打开系统打印预览"
+                        case Cancelled -> "已取消打印"
+                        case Failed(_) -> "无法完成打印，请尝试另存为 PDF"
+                    }
+                )
+            }
+
+            else -> Unit
+        }
+    }
+
+    fun close() {
+        session?.close()
+        session = None
+        finish = { _ -> Unit }
+    }
+}

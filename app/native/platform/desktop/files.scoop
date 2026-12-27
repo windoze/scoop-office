@@ -1,0 +1,7 @@
+package scoop.examples.wordlite
+
+import scoop.platform.fs.*
+
+internal fun writeOfficeTarget(bytes: Array<Byte>, path: Path, replace: Boolean) {
+    path.writeAtomically(bytes, replaceExisting = replace)
+}

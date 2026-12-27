@@ -1,0 +1,30 @@
+package scoop.examples.wordlite
+
+import scoop.ui.*
+import scoop.window.*
+
+/** The generated desktop host connects one scene per native window. */
+internal class AppScene : Closeable {
+    private val state = WindowStart(wordExample(true))
+    val content = UiHost(onRootError = { _, error -> throw error }) { ui, active, event ->
+        when (event) {
+            case SceneConnected(val target) ->
+                state
+                    .connect(ui, active, target, OfficeShell(target), None) { desktop, _ ->
+                        val _ = mountSuite(desktop, false, false)
+                    }
+
+            else -> state.dispatch(active, event)
+        }
+    }
+
+    fun configure(language: String, dark: Boolean, rtl: Boolean) {}
+
+    public override fun close() {
+        try {
+            content.close()
+        } finally {
+            state.close()
+        }
+    }
+}

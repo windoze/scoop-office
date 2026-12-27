@@ -5,11 +5,10 @@ import scoop.platform.concurrent.Mutex
 import scoop.text.layout.skia.SkiaFonts
 import scoop.ui.*
 import scoop.window.*
-import scoop.window.LogicalSize as WindowSize
 
 /** Discover and decode system faces while the platform creates the window.
  * Only the immutable font template moves to the UI thread. */
-private class WindowStart(doc: Story) : Closeable {
+internal class WindowStart(doc: Story) : Closeable {
     private var fonts: SkiaFonts? = None
     private val lock = Mutex()
     private var completed = false
@@ -34,31 +33,25 @@ private class WindowStart(doc: Story) : Closeable {
     private var pager: BackgroundPages? = None
     private var desktop: Desktop? = None
 
-    fun start(
+    val connected: Boolean
+        get() = when (pending) {
+            case Some(_) -> true
+            case None -> desktop?.window?.id != None
+        }
+
+    // On HarmonyOS the scene already owns the window when the host connects.
+    fun connect(
         host: UiHost,
         active: ActiveApplication,
-        caption: String,
+        window: Window,
+        shell: OfficeShell,
         opening: OpenProbe?,
         mount: (Desktop, ActiveApplication) -> Unit
     ) {
-        if (desktop?.window?.id != None) return
-        when (pending) {
-            case Some(_) -> return
-            case None -> Unit
-        }
-        // createWindow presents the window before fonts finish loading.
-        val window = active
-            .createWindow(
-                windowAttributes {
-                    title = caption
-                    size = WindowSize(1280.0, 840.0)
-                    if (active.desktopCapabilities().frame.extendedContent) officeFrame()
-                }
-            )
         opening?.mark("window")
         val proxy = active.proxy()
         val wake: () -> Unit = { val _ = proxy.post { _ -> Unit } }
-        pending = Some({ app -> attach(app, host, window, wake, opening, mount) })
+        pending = Some({ app -> attach(app, host, window, shell, wake, opening, mount) })
         lock.withLock { signal = wake }
         tryAttach(active)
     }
@@ -78,6 +71,7 @@ private class WindowStart(doc: Story) : Closeable {
         active: ActiveApplication,
         host: UiHost,
         window: Window,
+        shell: OfficeShell,
         wake: () -> Unit,
         opening: OpenProbe?,
         mount: (Desktop, ActiveApplication) -> Unit
@@ -103,7 +97,7 @@ private class WindowStart(doc: Story) : Closeable {
             case Some(val watch) -> watch.wake = wake
             case None -> Unit
         }
-        val owner = Desktop(view, pages, host, window, wake, officeTitle(window))
+        val owner = Desktop(view, pages, host, window, wake, shell)
         desktop = Some(owner)
         mount(owner, active)
     }
@@ -146,27 +140,14 @@ internal class Desktop(
     val host: UiHost,
     val window: Window,
     val wake: () -> Unit,
-    val titleMode: TitleMode
+    val shell: OfficeShell
 ) {
     var event: (ActiveApplication, ApplicationEvent) -> Unit = { _, _ -> Unit }
     var release: () -> Unit = {}
 }
 
-internal fun runDesktop(
-    caption: String,
-    opening: OpenProbe?,
-    initialStory: Story,
-    mount: (Desktop, ActiveApplication) -> Unit
-) {
-    WindowStart(initialStory)
-        .use { state ->
-            val app = Application(applicationOptions { lastWindowPolicy = LastWindowPolicy.Exit })
-            UiHost { host, active, event ->
-                when (event) {
-                    case Resumed -> state.start(host, active, caption, opening, mount)
-                    case _ -> state.dispatch(active, event)
-                }
-            }
-                .use { host -> app.run(host) }
-        }
+internal interface OfficeFrameControls {
+    public fun observe(scope: ComponentScope, changed: (Double, Double) -> Unit)
+    public fun drag(window: Window, twice: Boolean)
+    public fun menu(window: Window): Boolean
 }

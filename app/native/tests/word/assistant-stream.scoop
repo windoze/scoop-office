@@ -13,9 +13,9 @@ import scoop.test.*
 import scoop.text.*
 import scoop.time.Duration
 
-private const val passage = "甲方同意，乙方同意。"
+private const val passage = "初稿通过，终稿通过。"
 
-private const val original = "未共享|甲方同意，乙方同意。|私密"
+private const val original = "未共享|初稿通过，终稿通过。|私密"
 
 private const val testKey = "office-loopback-test"
 
@@ -204,7 +204,7 @@ private fun wireTool(name: String, args: String): String = event(
                         assertFalse(result.containsKey("paragraphs"))
                         val args = "{\"version\":" +
                             result.aiLong("version").toString() +
-                            ",\"summary\":\"修改用词\",\"operations\":[{\"op\":\"replace_text\",\"paragraph\":1,\"quote\":\"乙方同意\",\"text\":\"乙方赞成\"}]}"
+                            ",\"summary\":\"修改用词\",\"operations\":[{\"op\":\"replace_text\",\"paragraph\":1,\"quote\":\"终稿通过\",\"text\":\"终稿获批\"}]}"
                         sendEvents(peer, wireTool("doc_edit", args) + toolEnd)
                     }
                 listener
@@ -220,7 +220,7 @@ private fun wireTool(name: String, args: String): String = event(
             }
         ) { host, editor ->
             pollUntil(host) { !host.busy }
-            assertEquals("未共享|甲方同意，乙方赞成。|私密", editor.doc.text())
+            assertEquals("未共享|初稿通过，终稿获批。|私密", editor.doc.text())
             assertEquals("note", host.rows[1L].role)
             assertTrue(host.rows[1L].id.startsWith("C"))
             assertEquals("等待确认", host.rows[2L].text)

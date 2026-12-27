@@ -1,9 +1,6 @@
 // One working document is owned by the editing worker. This view keeps only
-// presentation state and unpublished form inputs, including one note per author.
+// presentation state and unpublished form inputs.
 const $ = id => document.getElementById(id);
-const personal = id => id === "a" || id === "b";
-const initial = name => Array.from(name || "?")[0];
-const hint = "协作稿保留版本和草稿。下载 DOCX 可分享正文。";
 const inspecting = new Set(["state", "show", "cue"]);
 const timestamp = new Intl.DateTimeFormat("zh-CN", {
   month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit",
@@ -21,20 +18,12 @@ function displayTime(value) {
   return Number.isFinite(time) ? timestamp.format(time) : value || "";
 }
 
-function avatar(name, actor) {
-  const el = node("span", initial(name), "co-icon");
-  el.dataset.actor = actor;
-  el.setAttribute("aria-hidden", "true");
-  return el;
-}
-
-export function createCollaboration({ call, apply, save, editor, focus, updateAssistant, pauseSources, invite }) {
+export function createCollaboration({ call, apply, save, editor, focus, updateAssistant, invite }) {
   const toggle = $("collab-open"), panel = $("collaboration");
   const note = $("co-note"), ref = $("co-ref"), status = $("co-status");
-  const preview = $("co-preview"), resolution = $("co-resolution");
-  const notes = new Map(), drafts = new Map();
+  const preview = $("co-preview"), hint = status.textContent;
   let repo, snapshot, loading = false, reading = false, refreshTimer, serial = 0;
-  let previousLog, conflict, previewItem;
+  let previousLog, previewItem;
 
   function setStatus(text, error = false) {
     status.textContent = text || hint;
@@ -48,88 +37,28 @@ export function createCollaboration({ call, apply, save, editor, focus, updateAs
     toggle.disabled = locked;
     $("co-compose").hidden = ctx.reading;
     $("co-rename").hidden = ctx.reading;
-    $("co-division").hidden = ctx.reading || !snapshot || snapshot.offline;
+    $("co-division").hidden = ctx.reading || !snapshot;
     $("co-return").disabled = !snapshot?.taken;
-    for (const b of $("co-sources").children) b.disabled = ctx.reading;
-    for (const b of $("co-remote").querySelectorAll("button")) b.hidden = ctx.reading || !!snapshot?.offline;
-    $("co-discard").hidden = ctx.reading || !snapshot?.offline;
-    $("co-offline").hidden = ctx.reading || !!snapshot?.offline;
+    $("co-rename").disabled = !snapshot;
     $("co-verify").disabled = !ref.value.trim();
-    if (!snapshot) return;
-    $("co-commit").hidden = $("co-all").hidden = $("co-cue").hidden = snapshot.offline;
-    $("co-join").hidden = !snapshot.offline;
-    $("co-join").textContent = snapshot.conflict ? "对照并合并" : "重新上线并提交";
-    $("co-commit").disabled = !snapshot.authors.some(a => a.id === snapshot.active && a.pending > 0);
-    $("co-all").disabled = !snapshot.authors.some(a => (a.published ?? a.pending) > 0);
-    $("co-restore").disabled = ctx.reading || snapshot.offline || locked;
-    $("co-cite").disabled = ctx.reading || snapshot.offline || locked;
-    $("co-resolve").disabled = ctx.reading || locked;
-  }
-
-  function setAuthor(view) {
-    if (snapshot && snapshot.active !== view.active) {
-      notes.set(snapshot.active, { note: note.value, ref: ref.value });
-      const form = notes.get(view.active);
-      note.value = form?.note ?? "";
-      ref.value = form?.ref ?? "";
-      $("co-cue").open = !!ref.value;
-    }
-    snapshot = view;
-    const badge = $("collab-avatar");
-    badge.textContent = initial(view.name);
-    badge.dataset.actor = view.active;
-    $("collab-pill").hidden = !view.offline;
-    toggle.title = "协作与版本历史 · " + view.name + (view.offline ? "（离线）" : "");
-    document.body.classList.toggle("co-offline", view.offline);
-    $("co-area-label").textContent = view.division || "当前段落分工";
-    updateAssistant();
+    $("co-restore").disabled = ctx.reading || locked;
+    $("co-cite").disabled = ctx.reading || locked;
   }
 
   function render(view) {
-    setAuthor(view);
-    const sources = $("co-sources"), others = $("co-remote");
-    sources.replaceChildren();
-    others.replaceChildren();
-    for (const { id, name, offline, pending } of view.authors) {
-      const local = personal(id);
-      const row = node(local ? "button" : "div", "", "co-row co-source");
-      row.dataset.source = id;
-      const label = node("span", "", "co-author");
-      label.append(node("strong", name), node("small",
-        offline ? "离线草稿" : pending ? "待提交 " + pending : "已同步"));
-      row.append(avatar(name, id), label);
-      if (local) {
-        row.setAttribute("aria-pressed", id === view.active);
-        row.title = id === view.active ? "正在以" + name + "的身份编辑" : "切换到" + name;
-        row.onclick = () => {
-          if (id !== view.active) perform("source", id);
-          else focus();
-        };
-        sources.append(row);
-      } else if (pending) {
-        const b = node("button", "提交修改", "co-link");
-        b.title = "保留" + name + "的署名，提交这位作者的修改";
-        b.onclick = () => perform("commit", id);
-        row.append(b);
-        others.append(row);
-      }
-    }
-    $("co-mode").textContent = view.offline ? "仅此视角可见" : "共同工作稿";
-    $("co-hint").textContent = view.offline
-      ? "可切换到另一位作者继续改共同稿。重新上线后，离线修改将一次提交。"
-      : "切换署名后可继续编辑同一份正文。每位作者保留自己的光标。";
+    snapshot = view;
+    $("co-name").textContent = $("co-name").title = view.name;
+    const mine = view.authors.find(a => a.id === view.active).pending;
+    const ai = view.authors.find(a => a.id === "ai")?.pending ?? 0;
+    $("co-pending").textContent = ai ? `待提交 ${mine} 项 · AI ${ai} 项`
+      : mine ? `待提交 ${mine} 项` : "暂无待提交的修改";
+    $("co-commit").disabled = !mine;
+    $("co-all").disabled = !mine && !ai;
+    $("co-ai-commit").hidden = !ai;
+    $("co-invite").hidden = !!ai;
+    $("co-area-label").textContent = view.division || "当前段落分工";
+    updateAssistant();
     const log = JSON.stringify(view.commits);
-    if (!view.offline && !editor().reading && !view.authors.some(a => a.id === "ai" && a.pending)) {
-      const row = node("div","","co-row co-source");
-      const author = node("span","","co-author");
-      const last = view.commits.find(c => c.actor === "ai");
-      author.append(node("strong","AI 助手"),node("small", last ? "最近提交 " + last.id : "可以加入共同稿"));
-      const join = node("button","协作编辑","co-link");
-      join.id = "co-invite";
-      join.onclick = () => invite();
-      row.append(avatar("AI","ai"), author,join);
-      others.append(row);
-    }
     if (previousLog !== log) {
       previousLog = log;
       $("co-head").textContent = "最新 " + view.head;
@@ -178,14 +107,10 @@ export function createCollaboration({ call, apply, save, editor, focus, updateAs
   function changed(reset, content) {
     if (reset) {
       repo = "r" + crypto.randomUUID();
-      snapshot = previousLog = conflict = previewItem = undefined;
-      notes.clear();
-      drafts.clear();
+      snapshot = previousLog = previewItem = undefined;
       note.value = ref.value = "";
       $("co-cue").open = false;
-      document.body.classList.remove("co-offline");
       if (preview.open) preview.close();
-      if (resolution.open) resolution.close();
       setStatus();
       refresh();
     } else if (content && (!panel.hidden || snapshot?.division)) {
@@ -205,7 +130,7 @@ export function createCollaboration({ call, apply, save, editor, focus, updateAs
   $("co-close").onclick = () => show(false);
   $("co-top").onclick = () => {
     panel.querySelector(".co-scroll").scrollTop = 0;
-    $("co-sources").querySelector("[aria-pressed=true]")?.focus({ preventScroll:true });
+    $("co-rename").focus({ preventScroll:true });
   };
   $("co-log").onclick = () => {
     $("co-history").parentElement.scrollIntoView({ block:"start" });
@@ -218,9 +143,9 @@ export function createCollaboration({ call, apply, save, editor, focus, updateAs
     }
   });
   async function handoff(action) {
-    const owner = repo, actor = snapshot?.active;
+    const owner = repo;
     const response = await request(action);
-    if (repo !== owner || snapshot?.active !== actor) return;
+    if (repo !== owner) return;
     const result = JSON.parse(response.source);
     if (!result.ok) throw Error(result.message || "请重新选择段落");
     await refresh();
@@ -232,61 +157,49 @@ export function createCollaboration({ call, apply, save, editor, focus, updateAs
   };
   $("co-save").onclick = save;
   $("co-rename").onclick = () => {
-    const name = prompt("修改当前视角的署名，已提交的署名保持不变", snapshot.name)?.trim();
+    const name = prompt("修改我的署名，已提交的署名保持不变", snapshot.name)?.trim();
     if (name && name !== snapshot.name) perform("rename", name);
   };
-  $("co-commit").onclick = () => perform("commit", snapshot.active);
+  $("co-invite").onclick = invite;
+  $("co-commit").onclick = () => perform("commit");
+  $("co-ai-commit").onclick = () => perform("commit", "ai");
   $("co-all").onclick = () => perform("all");
-  $("co-offline").onclick = () => perform("offline");
-  // Recheck the live side even after a previously reported conflict. Another
-  // source may have edited it while this participant was considering a draft.
-  $("co-join").onclick = () => perform("join");
-  $("co-discard").onclick = () => {
-    if (confirm("放弃这个视角的离线草稿，重新显示共同稿？")) perform("discard");
-  };
   $("co-verify").onclick = () => inspect("cue", ref.value.trim());
   ref.oninput = controls;
 
   async function perform(action, value = "") {
     if (loading || !snapshot) return;
     const owner = repo;
-    const withNote = ["all", "commit", "join", "resolve"].includes(action);
+    const withNote = action === "commit" || action === "all";
     loading = true;
     ++serial;
     clearTimeout(refreshTimer);
     controls();
     try {
-      const leaving = action === "offline" || action === "source" &&
-        (snapshot.offline || snapshot.authors.find(a => a.id === value)?.offline);
-      if (leaving) pauseSources();
       const result = await request(action, value, withNote ? note.value.trim() : "",
-        action === "commit" || action === "all" ? ref.value.trim() : "");
+        withNote ? ref.value.trim() : "");
       if (owner !== repo) return;
       const next = JSON.parse(result.source);
       if (!result.generation) throw Error("请在可编辑的工作稿上重试。");
       // The editor remains authoritative for both caret and history. A commit
       // with no visible edit still advances its metadata save point.
       render(next);
-      apply(result, false, ["source", "restore", "join", "resolve", "discard"].includes(action));
+      apply(result, false, action === "restore");
       setStatus(next.message, !next.ok);
       if (!next.ok) {
-        if (next.conflict && action === "join") merge(next);
-        if (resolution.open) $("co-resolution-status").textContent = next.message;
         if (preview.open) $("co-preview-status").textContent = next.message;
         return;
       }
-      if (action === "restore") preview.close();
-      if (action === "resolve") resolution.close();
-      if (["resolve", "join", "discard"].includes(action)) drafts.delete(next.active);
-      if (withNote || action === "discard") {
+      if (action === "restore") {
+        preview.close();
+        focus();
+      }
+      if (withNote) {
         note.value = ref.value = "";
         $("co-cue").open = false;
       }
-      if (action === "source" && matchMedia("(max-width:880px)").matches) show(false);
-      if (action === "source" || action === "restore") focus();
     } catch (error) {
-      const out = preview.open ? $("co-preview-status") : resolution.open ? $("co-resolution-status") : null;
-      if (out) out.textContent = error.message;
+      if (preview.open) previewStatus.textContent = error.message;
       else setStatus(error.message, true);
     } finally {
       loading = false;
@@ -308,7 +221,7 @@ export function createCollaboration({ call, apply, save, editor, focus, updateAs
       const data = JSON.parse(result.source);
       if (!data.ok) throw Error(data.message || "无法读取该版本。");
       const item = action === "show" ? data.commits.find(c => c.id === value) : undefined;
-      previewItem = { item, text: data.preview, ref: data.ref || value, plain: data.plain !== false };
+      previewItem = { item, text: data.preview, ref: data.ref, plain: data.plain !== false };
       const title = item ? item.id + " · " + (item.name || "初稿") : "引用预览";
       $("co-preview-title").textContent = title;
       $("co-description").textContent = item?.note || (item?.parent
@@ -322,6 +235,8 @@ export function createCollaboration({ call, apply, save, editor, focus, updateAs
         $("co-links").append(link);
       }
       $("co-restore").hidden = !item;
+      // Recovered snapshots have no stable address for a citation.
+      address.parentElement.hidden = $("co-cite").hidden = !data.ref;
       compare.hidden = !item?.parent;
       compare.setAttribute("aria-pressed", false);
       compare.textContent = "对比上一版";
@@ -336,13 +251,13 @@ export function createCollaboration({ call, apply, save, editor, focus, updateAs
   function showOriginal() {
     address.value = previewItem.ref;
     text.textContent = previewItem.text || "（此版本没有正文）";
-    previewStatus.textContent = previewItem.plain && previewItem.item && previewItem.text
+    previewStatus.textContent = previewItem.ref && previewItem.plain && previewItem.item && previewItem.text
       ? "只读 · 选中文字可引用片段" : "只读预览";
     text.scrollTop = 0;
   }
 
   document.addEventListener("selectionchange", () => {
-    if (!preview.open || !previewItem?.item || !previewItem.plain || !previewItem.text ||
+    if (!preview.open || !previewItem?.item || !previewItem.ref || !previewItem.plain || !previewItem.text ||
         compare.getAttribute("aria-pressed") === "true") return;
     const selection = window.getSelection();
     if (!selection?.rangeCount || selection.isCollapsed) return;
@@ -424,35 +339,12 @@ export function createCollaboration({ call, apply, save, editor, focus, updateAs
       perform("restore", id);
   };
 
-  function merge(view) {
-    conflict = view;
-    $("co-base").value = view.base;
-    $("co-current").value = view.current;
-    $("co-draft").value = view.draft;
-    const pending = drafts.get(view.active);
-    const same = pending && pending.current === view.current && pending.draft === view.draft;
-    $("co-merged").value = same ? pending.text : view.current;
-    $("co-resolution-status").textContent = "";
-    resolution.showModal();
-    $("co-merged").focus();
-  }
-  $("co-merged").oninput = () => drafts.set(conflict.active, {
-    current: conflict.current, draft: conflict.draft, text: $("co-merged").value,
-  });
-  $("co-conflict-close").onclick = $("co-later").onclick = () => resolution.close();
-  $("co-resolve").onclick = () => {
-    const merged = $("co-merged").value;
-    if (merged === conflict.current &&
-        !confirm("采用共同稿，放弃本次离线修改？")) return;
-    perform("resolve", merged);
-  };
   return {
     controls, changed, refresh, handoff,
     inspectVersion(id) { show(true); if (id) inspect("show",id); },
     close: () => { if (!panel.hidden) show(false); },
     get taken() { return snapshot?.taken || 0; },
     get division() { return snapshot?.division || ""; },
-    get offline() { return !!snapshot?.offline; },
   };
 }
 

@@ -64,7 +64,7 @@ internal fun WordLog.assign(owner: Contributor, selection: ByteRange, action: St
     return jsonObject {
         add("ok", aiFlag(true))
         add("taken", aiNumber(owner.activity.areas.size))
-        add("message", aiText(if (take) "已标记由你负责，其他协作者可以看到分工" else "已交回所选段落"))
+        add("message", aiText(if (take) "已标记由你负责，分工已更新" else "已交回所选段落"))
     }
 }
 
@@ -83,7 +83,6 @@ internal fun WordLog.activity(selection: ByteRange, since: Long): JsonValue {
             "contributors",
             jsonArray {
                 for (person in work.authors) {
-                    if (person.local?.start != None) continue
                     val info = person.activity
                     if (person !== work.active && info.revision < 0L && info.areas.size == 0L)
                         continue
@@ -152,7 +151,7 @@ internal fun WordLog.division(): String {
     var text = ""
     for (person in authors) {
         val areas = person.activity.areas
-        if (person.local?.start != None || areas.size == 0L) continue
+        if (areas.size == 0L) continue
         val rows = paragraphs(live.input)
         val first = areas[0L]
         val a = blockAt(rows, first.start) + 1L

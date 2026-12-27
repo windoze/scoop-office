@@ -57,48 +57,34 @@ internal fun Contributor.observe(offset: Long) {
 internal fun WordLog.portCursor(source: String, port: String, offset: Long) {
     if (offset < 0L) {
         for (a in authors) {
-            val external = a.id.startsWith("external-")
-            val actor = if (source.startsWith("assistant-")) "ai" else "external-" + source
-            if (source ==
-                "" &&
-                (external || a.port != "") ||
-                a.id ==
-                actor &&
-                (a.port == port || external && a.port == "")
-            ) {
+            if (a.id != "ai" || a.port == "") continue
+            if (source == "" || source.startsWith("assistant-") && a.port == port) {
                 a.activity.present = false
                 a.port = ""
             }
         }
         return
     }
-    requireWork(
-        active.local?.start == None && offset <= live.length && live.input.index.isGrapheme(offset),
-        "InvalidRange"
-    )
-    requireWork(
-        source != "" && source != "local",
-        "InvalidSource"
-    )
+    requireWork(offset <= live.length && live.input.index.isGrapheme(offset), "InvalidRange")
+    requireWork(source.startsWith("assistant-"), "InvalidSource")
     val person = byline(source)
     person.observe(offset)
     person.port = port
 }
 
 // Both platforms use the same shaped glyphs and page coordinates. Only paint
-// other participants in this working copy, never an offline draft or a proof.
+// the assistant in the current working copy, never in a proof.
 internal fun WordLog.presence(
     book: Book,
     first: Long,
     limit: Long,
     show: (Int, String, Boolean, Long, LayoutRect) -> Unit
 ) {
-    if (active.local?.start != None || book.waiting || book.story.input.stamp != live.input.stamp)
-        return
+    if (book.waiting || book.story.input.stamp != live.input.stamp) return
     var tone = -1
     for (person in authors) {
         tone = (tone + 1) % 5
-        if (person === active || person.local?.start != None) continue
+        if (person === active) continue
         val marks = person.activity.ink.visible
         if (marks.size > 0L) {
             for (page in first..<minSize(limit, book.count)) {

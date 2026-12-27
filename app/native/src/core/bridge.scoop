@@ -4,7 +4,9 @@ import scoop.document.editing.SaveHistory
 import scoop.document.view.PrintDocument
 import scoop.graphics.text.FontCollection
 import scoop.office.OfficeFile
+import scoop.platform.fs.Path
 import scoop.ui.View
+import scoop.ui.ViewKey
 
 /** One pane keeps its document alive when another workspace owns the window. */
 internal interface OfficePane {
@@ -18,6 +20,7 @@ internal interface OfficePane {
 
 internal class OfficeBridge(
     val desktop: Desktop,
+    val documentId: Long,
     private val modified: () -> Unit,
     private val redraw: () -> Unit,
     private val message: (String) -> Unit,
@@ -26,9 +29,13 @@ internal class OfficeBridge(
     private val start: () -> Unit,
     private val image: ((Array<Byte>) -> Unit) -> Unit
 ) {
+    // Replacing an open file must also replace the editor and its native IME
+    // connection. A different document may restart its revisions at zero.
+    val viewKey = ViewKey.Number(documentId)
     val studio: Studio get() = desktop.studio
     var reading = false
     var commitDraft: () -> Unit = {}
+    var exportFile: (String, String, (Path) -> Unit) -> Unit = { _, _, _ -> Unit }
     var saveWorkingCopy: () -> Unit = {}
     fun changed() {
         modified()

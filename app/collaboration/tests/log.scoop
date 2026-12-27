@@ -36,21 +36,30 @@ private fun Editor.overwrite(start: Long, end: Long, value: String) {
     @Test fun bridgeSceneRealEditsAndReopen() {
         val e = authorEditor("魏延下令撤军。\n桥上还有人。")
         e.overwrite(6L, 6L, "立刻")
-        val _ = e.act("source", "b")
-        assertEquals(0L, e.range.start)
-        e.overwrite(40L, 43L, "三百名车夫")
-        val _ = e.act("source", "a")
+        val assistant = StoryTask(
+            e,
+            "t",
+            "assistant-write",
+            ByteRange(0L, e.doc.length),
+            EditAccess(write = true)
+        )
+        val plan = StoryPlan(
+            1L,
+            [
+                StoryRequest(assistant.target(ByteRange(40L, 43L)), "三百名车夫"),
+                StoryRequest(assistant.target(ByteRange(18L, 24L)), "过桥")
+            ],
+            []
+        )
+        assertEquals("Applied", assistant.submit(plan, false).status)
         assertEquals(12L, e.range.start)
         e.overwrite(6L, 12L, "随即")
-        val _ = e.act("source", "b")
-        e.overwrite(18L, 24L, "过桥")
-        val _ = e.act("source", "a")
         e.overwrite(18L, 24L, "护送车夫过桥")
         val combined = "魏延随即下令护送车夫过桥。\n桥上还有三百名车夫。"
         assertEquals(combined, e.doc.text())
         val before = e.documentVersion
-        val b = e.act("commit", "b", "写清人数")
-        assertEquals("C1", b.aiString("head"))
+        val batch = e.act("commit", "ai", "写清人数")
+        assertEquals("C1", batch.aiString("head"))
         assertEquals(before, e.documentVersion)
         assertEquals(combined, e.doc.text())
         val first = "魏延下令过桥。\n桥上还有三百名车夫。"
@@ -59,13 +68,13 @@ private fun Editor.overwrite(start: Long, end: Long, value: String) {
         val address = c1.aiString("ref") + "/p2#bytes=12,27"
         val copy = reopenLog(e.saveCollaboration())
         assertEquals("三百名车夫", copy.act("cue", address).aiString("preview"))
-        val bad = copy.cooperate("commit", "a", "错误引用", c1.aiString("ref") + "/p99")
+        val bad = copy.cooperate("commit", "", "错误引用", c1.aiString("ref") + "/p99")
         assertFalse(bad.aiBool("ok"))
         assertEquals("C1", bad.aiString("head"))
-        val c2 = copy.act("commit", "a", "补全去向", address)
+        val c2 = copy.act("commit", "", "补全去向", address)
         assertEquals("C2", c2.aiString("head"))
-        assertEquals("b", c2["commits"]!![1L].aiString("actor"))
-        assertEquals("a", c2["commits"]!![0L].aiString("actor"))
+        assertEquals("ai", c2["commits"]!![1L].aiString("actor"))
+        assertEquals("local", c2["commits"]!![0L].aiString("actor"))
         val ready = reopenLog(copy.saveCollaboration())
         assertEquals(combined, ready.doc.text())
         assertEquals(first, ready.act("show", "C1").aiString("preview"))
@@ -77,63 +86,100 @@ private fun Editor.overwrite(start: Long, end: Long, value: String) {
         assertEquals(combined, ready.doc.text())
     }
 
-    @Test fun disconnectEditAndReconnectOnce() {
-        val e = authorEditor("桥上还有三百名车夫。")
-        val _ = e.act("source", "b")
-        val _ = e.act("offline")
-        e.overwrite(12L, 21L, "四百名")
-        e.overwrite(12L, 21L, "二百名")
-        val _ = e.act("source", "a")
-        assertEquals("桥上还有三百名车夫。", e.doc.text())
-        e.overwrite(0L, 0L, "天亮时，")
-        val _ = e.act("all")
-        val fresh = reopenLog(e.saveCollaboration())
-        val _ = fresh.act("source", "b")
-        assertEquals("桥上还有二百名车夫。", fresh.doc.text())
-        assertEquals("C2", fresh.act("join").aiString("head"))
-        assertEquals("天亮时，桥上还有二百名车夫。", fresh.doc.text())
-        assertFalse(fresh.cooperate("join").aiBool("ok"))
-        assertEquals("C2", fresh.act("all").aiString("head"))
+    @Test fun onlyLocalAndAssistantCanParticipate() {
+        val e = authorEditor("起笔")
+        val view = e.cooperate()
+        assertEquals("local", view.aiString("active"))
+        assertEquals("我", view.aiString("name"))
+        assertEquals(1L, view["authors"]!!.size)
+        assertFalse(view.containsKey("offline"))
+        val saved = e.saveCollaboration()
+        for (action in ["source", "offline", "join", "discard", "resolve"])
+            assertFalse(e.cooperate(action, "b").aiBool("ok"))
+        assertFalse(e.cooperate("commit", "b").aiBool("ok"))
+        assertEquals(saved, e.saveCollaboration())
+        val _ = e.act("rename", "阿青")
+        e.overwrite(0L, 0L, "桥头")
+        val copy = reopenLog(e.saveCollaboration())
+        assertEquals(1L, copy.cooperate()["authors"]!![0L].aiLong("pending"))
+        val first = copy.act("commit")
+        assertEquals("阿青", first.aiString("name"))
+        assertEquals("阿青", first["commits"]!![0L].aiString("name"))
+        assertEquals(1L, first["authors"]!!.size)
     }
 
-    @Test fun reconnectLeavesUnrelatedLiveTypingPending() {
-        val e = authorEditor("魏延下令撤军。\n桥上还有人。")
-        e.overwrite(6L, 6L, "立刻")
-        val _ = e.act("source", "b")
-        val _ = e.act("offline")
-        e.overwrite(40L, 43L, "三百名车夫")
-        assertEquals("C1", e.act("join").aiString("head"))
-        assertEquals("魏延下令撤军。\n桥上还有三百名车夫。", e.act("show", "C1").aiString("preview"))
-        val fresh = reopenLog(e.saveCollaboration())
-        assertEquals("魏延立刻下令撤军。\n桥上还有三百名车夫。", fresh.doc.text())
-        assertEquals("C2", fresh.act("commit", "a").aiString("head"))
+    @Test fun recoverEarlierPrivateDraftWithoutPublishingOrSwitchingAuthors() {
+        val base = authorEditor("桥上三百人")
+        val other = authorEditor("桥上二百人")
+        val history = LinearHistory(base.doc.input.text)
+        val _ = history.record("b", "小雨", other.doc.input.text, [])
+        val main = base.contributions.line.fork()
+        val _ = main.record("a", "小风", "桥上五百人", [TextSplice(ByteRange(6L, 9L), 3L)])
+        val published = Json.parse(saveStory(authorEditor("桥上五百人").doc))
+        val frame = Json.parse(base.saveCollaboration())["collaboration"]!!["frames"]!!
+        val legacy = jsonObject {
+            for (key in published.keys())
+                add(key, published[key]!!)
+            add(
+                "collaboration",
+                jsonObject {
+                    add("schema", aiNumber(1L))
+                    add("history", Json.parse(main.save()))
+                    add("pending", jsonArray {})
+                    add("frames", frame)
+                    add("active", aiText("b"))
+                    add(
+                        "authors",
+                        jsonArray {
+                            add(
+                                jsonObject {
+                                    add("id", aiText("a"));
+                                    add("name", aiText("小风"))
+                                }
+                            )
+                            add(
+                                jsonObject {
+                                    add("id", aiText("b"))
+                                    add("name", aiText("小雨"))
+                                    add(
+                                        "local",
+                                        jsonObject {
+                                            add("base", aiText(saveStory(base.doc)))
+                                            add("doc", aiText(saveStory(other.doc)))
+                                            add("history", Json.parse(history.save()))
+                                            add("start", aiNumber(0L))
+                                        }
+                                    )
+                                }
+                            )
+                        }
+                    )
+                }
+            )
+        }
+        val reopened = reopenLog(Json.stringify(legacy))
+        val e = reopenLog(reopened.saveCollaboration())
+        val current = e.cooperate()
+        assertEquals("local", current.aiString("active"))
+        assertEquals("小雨", current.aiString("name"))
+        assertEquals(1L, current["authors"]!!.size)
+        assertEquals("桥上五百人", e.doc.text())
+        assertEquals("C0", current.aiString("head"))
+        assertEquals("D1", current["commits"]!![1L].aiString("id"))
+        val draft = e.act("show", "D1")
+        assertEquals("桥上二百人", draft.aiString("preview"))
+        assertEquals("", draft.aiString("ref"))
+        val committed = e.act("commit")
+        assertEquals("小风", committed["commits"]!![0L].aiString("name"))
+        val _ = e.act("restore", "D1")
+        assertEquals("桥上二百人", e.doc.text())
+        assertEquals("C1", e.cooperate().aiString("head"))
+        e.undo()
+        assertEquals("桥上五百人", e.doc.text())
     }
 
-    @Test fun authorDecidesAndNoLostUpdate() {
-        val e = authorEditor("三百名")
-        val _ = e.act("offline")
-        e.overwrite(0L, 9L, "二百名")
-        val _ = e.act("source", "b")
-        e.overwrite(0L, 9L, "五百名")
-        val _ = e.act("commit")
-        val _ = e.act("source", "a")
-        val r = e.cooperate("join")
-        assertFalse(r.aiBool("ok"))
-        assertTrue(r.aiBool("conflict"))
-        assertEquals("五百名", r.aiString("current"))
-        assertEquals("二百名", r.aiString("draft"))
-        assertEquals("三百名", r.aiString("base"))
-        val _ = e.act("source", "b")
-        e.overwrite(9L, 9L, "车夫")
-        val _ = e.act("source", "a")
-        assertFalse(e.cooperate("resolve", "旧的决定").aiBool("ok"))
-        assertFalse(e.cooperate("join").aiBool("ok"))
-        val _ = e.act("resolve", "五百名车夫中两百人还在桥上。")
-        assertEquals("五百名车夫中两百人还在桥上。", e.doc.text())
-        assertEquals("五百名", e.act("show", "C1").aiString("preview"))
-    }
     @Test fun formattingAndUndoSurviveCheckpoint() {
-        val e = authorEditor("甲乙")
+        val e = authorEditor("开篇")
         e.select(ByteRange(0L, 3L))
         e.format { s -> s.{font: s.font.{weight: 700}} }
         val bold = saveStory(e.doc)

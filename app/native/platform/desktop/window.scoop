@@ -1,0 +1,82 @@
+package scoop.examples.wordlite
+
+import scoop.ui.*
+import scoop.window.*
+import scoop.window.LogicalSize as WindowSize
+
+private class SystemFrame(private val mode: TitleMode) : OfficeFrameControls {
+    private fun margins(value: WindowFrameMetrics?, changed: (Double, Double) -> Unit) {
+        var left = if (mode == TitleMode.Leading) 82.0 else 0.0
+        var right = if (mode == TitleMode.Trailing) 148.0 else 0.0
+        when (value) {
+            case Some(val metrics) ->
+                for (item in metrics.systemButtons) {
+                    val r = item.bounds
+                    val edge = r.origin.x + r.size.width + 10.0
+                    if (mode == TitleMode.Leading && edge > left) left = edge
+                    val width = metrics.metrics.logicalSize.width - r.origin.x + 8.0
+                    if (mode == TitleMode.Trailing && width > right) right = width
+                }
+            case None -> Unit
+        }
+        changed(left, right)
+    }
+
+    public override fun observe(scope: ComponentScope, changed: (Double, Double) -> Unit) {
+        scope.claimWindowFrame()
+        margins(scope.nativeWindow.frameMetrics, changed)
+        scope
+            .observeFrameMetrics { metrics ->
+                margins(metrics, changed)
+                scope.requestFrame()
+            }
+    }
+
+    public override fun drag(window: Window, twice: Boolean) {
+        if (twice)
+            window.requestMaximized(!(window.isMaximized ?: false))
+        else if (window.frameCapabilities.beginMove) window.beginMove()
+    }
+
+    public override fun menu(window: Window): Boolean {
+        if (!window.frameCapabilities.windowMenu) return false
+        window.showWindowMenu()
+        return true
+    }
+}
+
+internal fun officeControls(window: Window): OfficeFrameControls? {
+    val mode = officeTitle(window)
+    return if (mode == TitleMode.Standard) None else Some(SystemFrame(mode))
+}
+
+internal fun runDesktop(
+    caption: String,
+    opening: OpenProbe?,
+    initialStory: Story,
+    mount: (Desktop, ActiveApplication) -> Unit
+) {
+    WindowStart(initialStory)
+        .use { state ->
+            val app = Application(applicationOptions { lastWindowPolicy = LastWindowPolicy.Exit })
+            UiHost { host, active, event ->
+                when (event) {
+                    case Resumed ->
+                        if (!state.connected) {
+                            val window = active
+                                .createWindow(
+                                    windowAttributes {
+                                        title = caption
+                                        size = WindowSize(1280.0, 840.0)
+                                        if (active.desktopCapabilities().frame.extendedContent)
+                                            officeFrame()
+                                    }
+                                )
+                            state.connect(host, active, window, OfficeShell(window), opening, mount)
+                        }
+                    case _ -> state.dispatch(active, event)
+                }
+            }
+                .use { host -> app.run(host) }
+        }
+}

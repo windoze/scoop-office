@@ -1,13 +1,13 @@
 package scoop.examples.wordlite
 
+import scoop.collections.*
 import scoop.document.editing.*
 import scoop.json.*
 import scoop.text.*
 import scoop.text.layout.*
-import scoop.text.layout.host.EditorSelection
 
-// Version-one Word Lite readers ignore this extra member and open the live
-// document. Private drafts are explicitly separate from the public text.
+// The document remains a regular Word Lite file. The collaboration member
+// stores history, bylines and any recovered snapshots separately.
 internal fun WordLog.save(): String {
     val model = Json.parse(saveStory(live))
     val frames = ArrayList<JsonValue>()
@@ -19,7 +19,7 @@ internal fun WordLog.save(): String {
     }
     val work = this
     val meta = jsonObject {
-        add("schema", aiNumber(1L))
+        add("schema", aiNumber(2L))
         add("history", Json.parse(work.line.save()))
         add(
             "frames",
@@ -55,24 +55,18 @@ internal fun WordLog.save(): String {
                             jsonObject {
                                 add("id", aiText(a.id))
                                 add("name", aiText(a.name))
-                                when (a.local) {
-                                    case None -> Unit
-                                    case Some(val d) ->
-                                        add(
-                                            "local",
-                                            jsonObject {
-                                                add("start", aiNumber(d.start))
-                                                add("base", aiText(saveStory(d.base)))
-                                                add("doc", aiText(saveStory(d.doc)))
-                                                add("conflict", aiNumber(d.conflictAt))
-                                                add("history", Json.parse(d.changes.save()))
-                                            }
-                                        )
-                                }
                             }
                         )
             }
         )
+        if (work.recovered.size > 0L)
+            add(
+                "recovered",
+                jsonArray {
+                    for (draft in work.recovered)
+                        add(aiText(saveStory(draft)))
+                }
+            )
     }
     return Json
         .stringify(
@@ -113,47 +107,64 @@ private fun expandFrame(from: String, delta: JsonValue): String {
 private fun JsonValue.requiredWork(key: String): JsonValue = this[key] ?:
     throw IllegalArgumentException(Some("协作记录缺少字段 " + key))
 
+// Older archives can contain one private draft per simulated author.
+// Keep their content available for recovery without changing the main text
+// or treating any draft as a committed revision.
+private fun recoverDraft(part: JsonValue, revision: Long, host: LayoutEngine?): Story {
+    val start = part.aiLong("start")
+    requireWork(start >= 0L && start <= revision, "旧稿的起始位置无效")
+    val base = readStory(part.aiString("base"), host)
+    val draft = readStory(part.aiString("doc"), host)
+    val changes = restoreLinearHistory(Json.stringify(part.requiredWork("history")))
+    requireWork(
+        changes.text == draft.input.text && changes.materialize(0L) == Some(base.input.text),
+        "旧稿内容与记录不符"
+    )
+    return draft
+}
+
 internal fun readWordLog(doc: Story, data: String, host: LayoutEngine?): WordLog? {
     val meta = Json.parse(data)["collaboration"] ?: return None
-    requireWork(meta.aiLong("schema") == 1L, "无法识别协作稿版本")
+    val schema = meta.aiLong("schema")
+    requireWork(schema == 1L || schema == 2L, "无法识别协作稿版本")
     val work = WordLog(doc)
     val line = restoreLinearHistory(Json.stringify(meta.requiredWork("history")))
     requireWork(line.text == doc.input.text, "共同稿与修订历史不符")
     work.line = line
-    work.authors.clear()
+    val active = meta.aiString("active")
+    val ids = HashMap<String, Boolean>()
     for (v in meta.requiredWork("authors").elements()) {
         val id = v.aiString("id")
         val name = v.aiString("name")
         requireWork(id != "" && name != "", "缺少协作者署名")
-        for (a in work.authors)
-            requireWork(a.id != id, "协作者标识重复")
-        val person = Contributor(id, name)
-        when (v["local"]) {
-            case None -> Unit
-
-            case Some(val part) -> {
-                val base = part.aiLong("start")
-                requireWork(base >= 0L && base <= line.revision, "离线稿的起始位置无效")
-                val d = LocalDraft(readStory(part.aiString("base"), host), base)
-                d.doc = readStory(part.aiString("doc"), host)
-                d.conflictAt = part.aiLong("conflict")
-                d.changes = restoreLinearHistory(Json.stringify(part.requiredWork("history")))
-                requireWork(
-                    d.changes.text ==
-                        d.doc.input.text &&
-                        d.changes.materialize(0L) ==
-                        Some(d.base.input.text),
-                    "离线稿内容与记录不符"
-                )
-                person.local = Some(d)
-            }
+        requireWork(ids[id] == None, "协作者标识重复")
+        ids[id] = true
+        if (id == "ai") {
+            val ai = work.byline("assistant-author")
+            ai.observingOnly = false
         }
-        work.authors.add(person)
+        if (schema == 1L) {
+            if (id == active && name != "甲" && name != "乙") work.active.name = name
+            when (v["local"]) {
+                case None -> Unit
+                case Some(val part) -> work.recovered.add(recoverDraft(part, line.revision, host))
+            }
+        } else {
+            requireWork(id == work.active.id || id == "ai", "未识别的编辑来源")
+            if (id == work.active.id) work.active.name = name
+        }
     }
-    val _ = work.author("a")
-    val _ = work.author("b")
-    work.active = work.author(meta.aiString("active"))
-    requireWork(work.active.id == "a" || work.active.id == "b", "未识别的编辑视角")
+    if (schema == 1L) {
+        requireWork((active == "a" || active == "b") && ids[active] != None, "旧稿缺少原署名")
+    } else {
+        requireWork(active == work.active.id && ids[active] != None, "缺少本地署名")
+        when (meta["recovered"]) {
+            case None -> Unit
+            case Some(val saved) ->
+                for (item in saved.elements())
+                    work.recovered.add(readStory(item.asString(), host))
+        }
+    }
     val frames = meta.requiredWork("frames")
     val commits = line.commits
     requireWork(frames.size == commits.size, "提交和版本数量不符")
@@ -167,7 +178,7 @@ internal fun readWordLog(doc: Story, data: String, host: LayoutEngine?): WordLog
     val pending = meta.requiredWork("pending")
     var at = 0L
     for (e in line.pending) {
-        val _ = work.author(e.actor)
+        if (schema == 1L || e.actor == "ai") requireWork(ids[e.actor] != None, "缺少修改署名")
         if (e.opaque) {
             requireWork(at < pending.size, "缺少待提交的格式或对象")
             val p = pending[at]

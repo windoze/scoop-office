@@ -47,7 +47,9 @@ def stage(project, pane=None):
                 source = APP / name / part
                 if source.is_dir():
                     shutil.copytree(source, dest / part)
-    shutil.copytree(APP / "platform", project / "platform", dirs_exist_ok=True)
+    if (project / "platform").exists():
+        shutil.rmtree(project / "platform")
+    shutil.copytree(APP / "platform", project / "platform")
     (project / "headers/gtk").mkdir(parents=True, exist_ok=True)
     shared = project / "src/shared"
     shutil.copyfile(ROOT / "app/assistant/client.scoop", project / "src/assistant-client.scoop")
@@ -97,6 +99,8 @@ def prepare_sdk(root, host, cache, work, ui, offline, project):
     # scoop.graphics can share one set of Skia headers across several targets
     # (e.g. MSVC and MinGW). Resolve this from the selected package manifest.
     arch, _, os_name, *env = host.split("-", 3)
+    if env == ["ohos"]:
+        os_name = "hmos"
     facts = {"arch": arch, "os": os_name, "env": env[0] if env else "none"}
     for manifest in cache.glob(f"registry-v6/*/src/scoop/scoop.graphics/{version}/Cone.toml"):
         includes = tomllib.loads(manifest.read_text("utf-8"))["native"]["include"]

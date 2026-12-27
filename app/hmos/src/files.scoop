@@ -1,0 +1,12 @@
+package scoop.examples.wordlite
+
+import scoop.platform.fs.*
+
+// DocumentViewPicker returns a file grant, including an empty file on Save As.
+// Only exclusive creation in an app-owned directory may rely on sibling access.
+internal fun writeOfficeTarget(bytes: Array<Byte>, path: Path, replace: Boolean) {
+    if (replace)
+        path.replaceInPlace(bytes, maxBackupBytes = officeImportLimit)
+    else
+        path.writeAtomically(bytes)
+}

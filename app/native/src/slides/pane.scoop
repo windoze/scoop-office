@@ -38,7 +38,11 @@ internal class SlidesPane(val bridge: OfficeBridge, initial: PptxPresentation) :
             bridge.refresh()
         }
     public override val history: SaveHistory get() = doc.history
-    public override fun view(): View = element(this, { props, scope -> SlidesCanvas(props, scope) })
+    public override fun view(): View = element(
+        this,
+        { props, scope -> SlidesCanvas(props, scope) },
+        key = bridge.viewKey
+    )
     public override fun snapshot(): OfficeFile = OfficeFile.Presentation(doc.deck)
     public override fun printDocument(fonts: FontCollection): PrintDocument =
         officePresentationPrintDocument(fonts, doc.deck)
@@ -51,20 +55,7 @@ internal class SlidesPane(val bridge: OfficeBridge, initial: PptxPresentation) :
     }
     fun show(enabled: Boolean) {
         doc.present(enabled)
-        val window = bridge.desktop.window
-        // Retain windowed presentation when a desktop backend cannot enter fullscreen.
-        if (window.state == WindowState.Open) {
-            try {
-                if (doc.playing && !window.isFullscreen) {
-                    ownFullscreen = window.requestFullscreen(true) != RequestStatus.Unsupported
-                } else if (!doc.playing && ownFullscreen) {
-                    ownFullscreen = false
-                    window.requestFullscreen(false)
-                }
-            } catch (_: WindowException) {
-                ownFullscreen = false
-            }
-        }
+        ownFullscreen = bridge.desktop.shell.present(doc.playing, ownFullscreen)
         bridge.refresh()
     }
     public override fun close() {

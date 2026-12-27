@@ -3,7 +3,6 @@ package scoop.examples.wordlite
 import scoop.graphics.*
 import scoop.platform.fs.Path as FilePath
 import scoop.platform.fs.writeText
-import scoop.platform.system.OsString
 import scoop.graphics.text.InlineKey
 import scoop.graphics.text.FontCollection
 import scoop.document.view.PrintDocument
@@ -92,10 +91,6 @@ private class ReviewBadge(
     }
 }
 
-/** Application-level host of the shared Word editing, layout and export models.
- * The view can unmount at any time. Only replacing the document ends its history. */
-private val wordKeys = AtomicLong(0L)
-
 internal fun wordExample(blank: Boolean): Story {
     if (!blank) return sample()
     val initial = story(plainParagraph(SourceStamp(1L, 1L), "", body))
@@ -129,8 +124,9 @@ internal fun openCollaboration(data: String, studio: Studio): WordEdits {
     return loaded
 }
 
+/** The view can unmount at any time. Only replacing the document ends its history. */
 internal class WordPane(private val bridge: OfficeBridge, initial: WordEdits) : OfficePane {
-    private val key = ViewKey.Number(wordKeys.fetchAdd(1L, MemoryOrder.Relaxed))
+    private val key = bridge.viewKey
     private val session = WordSession(bridge, initial)
     private val background = bridge.desktop.background
     private var reader: Reader? = None
@@ -238,8 +234,6 @@ internal class WordPane(private val bridge: OfficeBridge, initial: WordEdits) : 
     fun event(active: ActiveApplication, event: ApplicationEvent) {
         if (session.closed) return
         when (event) {
-            case FileDialogCompleted(_) -> session.completeFile()
-
             case AboutToWait -> {
                 session.assistant.host.poll(!session.assistant.canAct)
                 session.finishOperation()
@@ -269,8 +263,6 @@ internal class WordPane(private val bridge: OfficeBridge, initial: WordEdits) : 
         background.cancel()
         session.operation?.close()
         session.operation = None
-        session.file?.cancel()
-        session.file = None
         session.navigation.invalidate()
         reader?.close()
         reader = None
@@ -300,8 +292,6 @@ private class WordSession(val bridge: OfficeBridge, val edits: WordEdits) {
     }
     val actions = Actions(editor, Some(studio.layout))
     val find = WordFind(actions)
-    var file: FileDialogSession<FilePath>? = None
-    var fileAction = ""
     var operation: FilePages? = None
     fun finishOperation() {
         val job = operation ?: return
@@ -316,39 +306,30 @@ private class WordSession(val bridge: OfficeBridge, val edits: WordEdits) {
             job.close()
         }
     }
-    fun completeFile() {
-        val dialog = file ?: return
-        val result = dialog.result ?: return
-        file = None
+    fun exportFile(fileAction: String, path: FilePath) {
+        if (closed) return
         try {
-            when (result) {
-                case Accepted(val path) -> {
-                    when (fileAction) {
-                        case "导出 RTF" -> {
-                            path.writeText(rtf(edits.committed))
-                            bridge.notify("已导出 RTF")
-                        }
-
-                        case "导出本页" -> {
-                            operation = Some(
-                                FilePages(
-                                    studio.faces,
-                                    edits.committed,
-                                    path,
-                                    page,
-                                    false,
-                                    bridge.desktop.wake
-                                )
-                            )
-                            bridge.notify("正在导出本页…")
-                        }
-
-                        case _ -> Unit
-                    }
+            when (fileAction) {
+                case "导出 RTF" -> {
+                    path.writeText(rtf(edits.committed))
+                    bridge.notify("已导出 RTF")
                 }
 
-                case Cancelled(_) -> Unit
-                case Failed(_) -> bridge.notify("无法打开文件对话框")
+                case "导出本页" -> {
+                    operation = Some(
+                        FilePages(
+                            studio.faces,
+                            edits.committed,
+                            path,
+                            page,
+                            false,
+                            bridge.desktop.wake
+                        )
+                    )
+                    bridge.notify("正在导出本页…")
+                }
+
+                case _ -> Unit
             }
         } catch (_: Exception) {
             bridge.notify(fileAction + "失败，请检查文件格式和路径")
@@ -715,30 +696,14 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
             return
         }
         if (name == "导出 RTF" || name == "导出本页") {
-            when (session.file) {
-                case Some(_) -> return
-                case None -> Unit
-            }
             if (session.operation?.ready != None) {
                 session.actions.message = "请等待当前文件操作完成"
                 return
             }
-            val target = DialogTarget.Owner(scope.nativeWindow)
-            val suffix = when (name) {
-                case "导出 RTF" -> ".rtf";
-                case _ -> ".png"
-            }
-            session.fileAction = name
-            session.file = Some(
-                scope
-                    .application
-                    .saveFile(
-                        target,
-                        SaveFileOptions(
-                            suggestedName = Some(OsString.fromString("Document" + suffix))
-                        )
-                    )
-            )
+            val ext = if (name == "导出 RTF") "rtf" else "png"
+            session
+                .bridge
+                .exportFile("Document." + ext, ext) { path -> session.exportFile(name, path) }
             return
         }
         if (answer ==

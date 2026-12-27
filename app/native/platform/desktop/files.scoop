@@ -1,0 +1,13 @@
+package scoop.examples.wordlite
+
+import scoop.platform.fs.*
+
+internal fun writeOfficeTarget(bytes: Array<Byte>, path: Path, replace: Boolean) {
+    val temporary = createTempFile(Some(path.parent ?: Path.fromString(".")), ".scoop-office-")
+    try {
+        temporary.writeAllBytes(bytes)
+        temporary.moveTo(path, replace)
+    } finally {
+        if (temporary.exists()) temporary.delete()
+    }
+}

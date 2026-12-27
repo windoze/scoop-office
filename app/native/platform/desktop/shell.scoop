@@ -1,0 +1,153 @@
+package scoop.examples.wordlite
+
+import scoop.document.view.PrintDocument
+import scoop.graphics.Rect
+import scoop.platform.fs.Path
+import scoop.platform.system.OsString
+import scoop.window.*
+import scoop.window.LogicalSize as WindowSize
+
+private class OutputMenu(
+    val menu: Menu,
+    val popup: PopupSession,
+    val print: MenuItemId,
+    val pdf: MenuItemId
+)
+
+internal class OfficeShell(private val window: Window) {
+    private var dialog: FileDialogSession<Path>? = None
+    private var picked: (Path) -> Unit = { _ -> Unit }
+    private var output: OutputMenu? = None
+    val busy: Boolean get() = dialog?.id != None || output?.popup?.id != None
+
+    fun present(playing: Boolean, owned: Boolean): Boolean {
+        var ownFullscreen = owned
+        // Retain windowed presentation when a desktop backend cannot enter fullscreen.
+        if (window.state == WindowState.Open) {
+            try {
+                if (playing && !window.isFullscreen) {
+                    ownFullscreen = window.requestFullscreen(true) != RequestStatus.Unsupported
+                } else if (!playing && ownFullscreen) {
+                    ownFullscreen = false
+                    window.requestFullscreen(false)
+                }
+            } catch (_: WindowException) {
+                ownFullscreen = false
+            }
+        }
+        return ownFullscreen
+    }
+
+    fun title(text: String) {
+        window.setTitle(text)
+    }
+
+    fun pick(
+        active: ActiveApplication,
+        name: String?,
+        extensions: Array<String>,
+        done: (Path) -> Unit
+    ) {
+        val target = DialogTarget.Owner(window)
+        val types = if (extensions.size == 0L) FileTypes.Any else FileTypes.Extensions(extensions)
+        dialog = Some(
+            when (name) {
+                case Some(val value) ->
+                    active
+                        .saveFile(
+                            target,
+                            SaveFileOptions(
+                                suggestedName = Some(OsString.fromString(value)), types = types
+                            )
+                        )
+                case None -> active.openFile(target, OpenFileOptions(types = types))
+            }
+        )
+        picked = done
+    }
+
+    fun menu(app: ActiveApplication, box: Rect) {
+        val menu = app.createMenu()
+        try {
+            val print = menu.insert(MenuItemDescription("打印…"))
+            val pdf = menu.insert(MenuItemDescription("另存为 PDF…"))
+            val rect = LogicalRect(
+                LogicalPosition(box.x, box.y),
+                WindowSize(box.width, box.height)
+            )
+            val popup = window.showPopup(menu, PopupPlacement.Anchor(rect))
+            output = Some(OutputMenu(menu, popup, print, pdf))
+        } catch (error: Throwable) {
+            menu.close()
+            throw error
+        }
+    }
+
+    fun print(pages: PrintDocument, done: (String) -> Unit) {
+        val result = officePrintDialog(window, pages)
+        done(
+            when (result) {
+                case 1 -> "已完成打印操作"
+                case 0 -> "已取消打印"
+                else -> "无法完成打印，请尝试另存为 PDF"
+            }
+        )
+    }
+
+    fun event(
+        event: ApplicationEvent,
+        quit: () -> Unit,
+        command: (String) -> Unit,
+        announce: (String) -> Unit
+    ) {
+        when (event) {
+            case ExitRequested(_) -> quit()
+            case Window(_, WindowEvent.CloseRequested) -> quit()
+            case FileDialogCompleted(_) -> completeDialog(announce)
+            case PopupCompleted(val id, val result) -> outputSelected(id, result, command, announce)
+            else -> Unit
+        }
+    }
+
+    private fun outputSelected(
+        id: PopupSessionId,
+        result: PopupResult,
+        command: (String) -> Unit,
+        announce: (String) -> Unit
+    ) {
+        val active = output ?: return
+        if (id != active.popup.id) return
+        output = None
+        active.menu.close()
+        when (result) {
+            case Selected(val item) -> {
+                if (item == active.print) command("print")
+                if (item == active.pdf) command("pdf")
+            }
+
+            case Failed(_) -> announce("无法打开打印菜单")
+            case Cancelled(_) -> Unit
+        }
+    }
+
+    private fun completeDialog(announce: (String) -> Unit) {
+        val d = dialog ?: return
+        val result = d.result ?: return
+        dialog = None
+        val finish = picked
+        picked = { _ -> Unit }
+        when (result) {
+            case Accepted(val path) -> finish(path)
+            case Failed(_) -> announce("文件对话框失败")
+            case Cancelled(_) -> Unit
+        }
+    }
+
+    fun exit(active: ActiveApplication) {
+        active.requestExit()
+    }
+    fun close() {
+        dialog?.cancel()
+        output?.menu?.close()
+    }
+}

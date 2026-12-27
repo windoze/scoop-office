@@ -7,13 +7,17 @@ import scoop.graphics.Rect
 import scoop.graphics.text.FontCollection
 import scoop.platform.fs.Path
 import scoop.platform.fs.exists
-import scoop.platform.system.OsString
 import scoop.text.*
 import scoop.ui.*
 import scoop.window.*
-import scoop.platform.time.MonotonicTimeSource
-import scoop.time.Duration
-import scoop.window.LogicalSize as WindowSize
+
+internal fun mountSuite(desktop: Desktop, smoke: Boolean, reading: Boolean): Suite {
+    val suite = Suite(desktop, smoke, reading)
+    desktop.release = { suite.close() }
+    desktop.event = { app, event -> suite.event(app, event) }
+    val _ = desktop.host.attach(desktop.window, { mount -> SuiteRoot(suite, mount) })
+    return suite
+}
 
 internal class OfficeTab(
     val kind: Long,
@@ -21,9 +25,9 @@ internal class OfficeTab(
     val pane: OfficePane,
     var name: String,
     var path: Path?,
-    val id: Long,
     val manuscript: WordPane? = None
 ) {
+    val id: Long get() = bridge.documentId
     // A history-only commit must prompt to save even if the text is unchanged.
     val version: Long get() = manuscript?.collaborationVersion ?: 0L
     var savedVersion = version
@@ -39,13 +43,6 @@ internal class OfficeTab(
 
 private class Request(val label: String, val action: () -> Unit)
 
-private class OutputMenu(
-    val menu: Menu,
-    val popup: PopupSession,
-    val print: MenuItemId,
-    val pdf: MenuItemId
-)
-
 internal class Suite(
     val desktop: Desktop,
     val smoke: Boolean,
@@ -54,7 +51,7 @@ internal class Suite(
     private var word: OfficeTab? = None
     private var sheet: OfficeTab? = None
     private var slides: OfficeTab? = None
-    private var textEvents: WordPane? = None
+    var textEvents: WordPane? = None
     private var slideEvents: SlidesPane? = None
     val playing: Boolean get() = show == 2L && slideEvents?.playing == Some(true)
     fun connectPresentation(source: EditSource, access: EditAccess): DeckPort? = slideEvents
@@ -71,33 +68,20 @@ internal class Suite(
     private var nextId = 0L
     var redraw: () -> Unit = {}
     var message = ""
-    private var dialog: FileDialogSession<Path>? = None
-    private var picked: (Path) -> Unit = { _ -> Unit }
     private var request: ((ActiveApplication) -> Unit)? = None
     private var pending: Request? = None
     val prompt: String get() = pending?.label ?: ""
     private var job: OfficeIO? = None
     var printFonts: FontCollection? = None
-    private var output: OutputMenu? = None
     private var printing = false
     private var exiting = false
-    val busy: Boolean
-        get() = hasRequest() ||
-            dialog?.id !=
-            None ||
-            job?.ready !=
-            None ||
-            output?.popup?.id !=
-            None ||
-            printing
+    val busy: Boolean get() = hasRequest() || desktop.shell.busy || job?.ready != None || printing
     private fun hasRequest(): Boolean = when (request) {
         case Some(_) -> true;
         case None -> false
     }
     var frames = 0L
-    private var tick = 0L
-    private var lastFrame = 0L
-    private val deadline = MonotonicTimeSource.now() + Duration.seconds(95L)
+    var onIdle: (ActiveApplication) -> Unit = { _ -> Unit }
     val tab: OfficeTab? get() = at(show)
 
     fun at(k: Long): OfficeTab? = when (k) {
@@ -109,8 +93,8 @@ internal class Suite(
     fun title() {
         val doc = tab
         desktop
-            .window
-            .setTitle(
+            .shell
+            .title(
                 when (doc) {
                     case Some(val d) -> (if (d.dirty) "• " else "") + d.name + "   ·   Scoop Office"
                     case None -> "Scoop Office"
@@ -150,8 +134,9 @@ internal class Suite(
             task()
     }
     private fun install(k: Long, name: String, path: Path?, make: (OfficeBridge) -> OfficePane) {
+        nextId += 1L
         val link = OfficeBridge(
-            desktop, {
+            desktop, nextId, {
                 message = "";
                 title()
             }, { redraw() }, { s -> announce(s) },
@@ -159,12 +144,12 @@ internal class Suite(
                 chooseImage(done)
             }
         )
+        link.exportFile = { name, ext, done -> askDialog(Some(name), [ext], done) }
         link.reading = initiallyReading
         if (k == 0L) link.saveWorkingCopy = { save(false, true) }
         val pane = make(link)
         val previous = at(k)
-        nextId += 1L
-        val active = OfficeTab(k, link, pane, name, path, nextId, if (k == 0L) textEvents else None)
+        val active = OfficeTab(k, link, pane, name, path, if (k == 0L) textEvents else None)
         when (k) {
             case 0L -> word = Some(active)
             case 1L -> sheet = Some(active)
@@ -204,16 +189,12 @@ internal class Suite(
         current.pane.modeChanged()
         announce("")
     }
-    private fun askDialog(
-        make: (ActiveApplication) -> FileDialogSession<Path>,
-        done: (Path) -> Unit
-    ) {
+    private fun askDialog(name: String?, extensions: Array<String>, done: (Path) -> Unit) {
         if (busy) return
         request = Some(
             { active ->
                 try {
-                    picked = done
-                    dialog = Some(make(active))
+                    desktop.shell.pick(active, name, extensions, done)
                 } catch (_: Throwable) {
                     announce("无法打开系统文件对话框")
                 }
@@ -222,59 +203,21 @@ internal class Suite(
         desktop.wake()
     }
     fun chooseOpen() {
-        askDialog(
-            { a ->
-                a
-                    .openFile(
-                        DialogTarget.Owner(desktop.window),
-                        OpenFileOptions(types = FileTypes.Extensions(officeOpenExtensions))
-                    )
-            },
-            { path -> open(path) }
-        )
+        askDialog(None, officeOpenExtensions) { path -> open(path) }
     }
 
     fun outputMenu(box: Rect) {
         if (busy || pending?.label != None || tab?.id == None) return
         request = Some(
-            { app ->
+            { active ->
                 try {
-                    val menu = app.createMenu()
-                    try {
-                        val print = menu.insert(MenuItemDescription("打印…"))
-                        val pdf = menu.insert(MenuItemDescription("另存为 PDF…"))
-                        val rect = LogicalRect(
-                            LogicalPosition(box.x, box.y),
-                            WindowSize(box.width, box.height)
-                        )
-                        val popup = desktop.window.showPopup(menu, PopupPlacement.Anchor(rect))
-                        output = Some(OutputMenu(menu, popup, print, pdf))
-                    } catch (error: Throwable) {
-                        menu.close()
-                        throw error
-                    }
+                    desktop.shell.menu(active, box)
                 } catch (_: Throwable) {
                     announce("无法打开打印菜单，请使用打印快捷键")
                 }
             }
         )
         desktop.wake()
-    }
-
-    private fun outputSelected(id: PopupSessionId, result: PopupResult) {
-        val active = output ?: return
-        if (id != active.popup.id) return
-        output = None
-        active.menu.close()
-        when (result) {
-            case Selected(val item) -> {
-                if (item == active.print) command("print")
-                if (item == active.pdf) command("pdf")
-            }
-
-            case Failed(_) -> announce("无法打开打印菜单")
-            case Cancelled(_) -> Unit
-        }
     }
 
     /** Keep page layout and the modal system dialog on the window owner.
@@ -287,14 +230,7 @@ internal class Suite(
                 printing = true
                 try {
                     val pages = current.pane.printDocument(printFonts!!)
-                    val result = officePrintDialog(desktop.window, pages)
-                    announce(
-                        when (result) {
-                            case 1 -> "已完成打印操作"
-                            case 0 -> "已取消打印"
-                            else -> "无法完成打印，请尝试另存为 PDF"
-                        }
-                    )
+                    desktop.shell.print(pages) { text -> announce(text) }
                 } catch (_: Throwable) {
                     announce("无法准备打印页面")
                 } finally {
@@ -307,18 +243,7 @@ internal class Suite(
 
     private fun exportPdf() {
         val current = tab ?: return
-        askDialog(
-            { app ->
-                app
-                    .saveFile(
-                        DialogTarget.Owner(desktop.window),
-                        SaveFileOptions(
-                            suggestedName = Some(OsString.fromString(officePdfName(current.name))),
-                            types = FileTypes.Extensions(["pdf"])
-                        )
-                    )
-            }
-        ) { path ->
+        askDialog(Some(officePdfName(current.name)), ["pdf"]) { path ->
             if (officeSuffix(path) != "pdf" || current.path == Some(path))
                 announce("请另选以 .pdf 结尾的文件名")
             else {
@@ -330,7 +255,7 @@ internal class Suite(
                             { result ->
                                 when (result) {
                                     case Written -> announce("已导出 PDF")
-                                    case _ -> announce("PDF 保存失败，原文件未修改")
+                                    case _ -> announce("PDF 保存失败，请检查文件权限或另选位置")
                                 }
                             },
                             {
@@ -349,17 +274,7 @@ internal class Suite(
     private fun chooseImage(done: (Array<Byte>) -> Unit) {
         val current = tab ?: return
         if (current.bridge.reading) return
-        askDialog(
-            { a ->
-                a
-                    .openFile(
-                        DialogTarget.Owner(desktop.window),
-                        OpenFileOptions(
-                            types = FileTypes.Extensions(["jpg", "jpeg", "png", "webp"])
-                        )
-                    )
-            }
-        ) { path ->
+        askDialog(None, ["jpg", "jpeg", "png", "webp"]) { path ->
             job = Some(
                 OfficeIO(
                     { result ->
@@ -461,24 +376,11 @@ internal class Suite(
         }
         val k = current.kind
         val name = if (keepHistory) collaborationName(current.name) else current.name
-        askDialog(
-            { app ->
-                app
-                    .saveFile(
-                        DialogTarget.Owner(desktop.window),
-                        SaveFileOptions(
-                            suggestedName = Some(OsString.fromString(name)),
-                            types = FileTypes
-                                .Extensions(
-                                    if (workingCopy)
-                                        [collaborationSuffix]
-                                    else
-                                        officeSaveExtensions(k, keepHistory || current.archive)
-                                )
-                        )
-                    )
-            }
-        ) { path ->
+        val types = if (workingCopy)
+            [collaborationSuffix]
+        else
+            officeSaveExtensions(k, keepHistory || current.archive)
+        askDialog(Some(name), types) { path ->
             if (current.bridge.reading && current.path == Some(path))
                 announce("只读模式请另选文件")
             else if (workingCopy && officeSuffix(path) != collaborationSuffix)
@@ -518,7 +420,7 @@ internal class Suite(
                             doc.name = path.fileName?.decodeUtf8Lossy() ?: doc.name
                             message = if (doc.dirty) "已保存较早版本" else "已保存"
                             title()
-                        } else if (ok) announce("已保存较早版本") else announce("保存失败，原文件未修改")
+                        } else if (ok) announce("已保存较早版本") else announce("保存失败，请检查文件权限或另存为")
                     },
                     {
                         if (archive)
@@ -532,18 +434,6 @@ internal class Suite(
             )
         } catch (_: Throwable) {
             announce("无法保存当前文件")
-        }
-    }
-    private fun completeDialog() {
-        val d = dialog ?: return
-        val result = d.result ?: return
-        dialog = None
-        val finish = picked
-        picked = { _ -> Unit }
-        when (result) {
-            case Accepted(val path) -> finish(path)
-            case Failed(_) -> announce("文件对话框失败")
-            case Cancelled(_) -> Unit
         }
     }
     private fun quit() {
@@ -602,57 +492,13 @@ internal class Suite(
             }
         }
     }
-    private fun probe(active: ActiveApplication) {
-        if (MonotonicTimeSource.now() >= deadline) {
-            println(
-                "Native smoke timeout at step " +
-                    tick.toString() +
-                    ", frames " +
-                    frames.toString() +
-                    ", occluded " +
-                    desktop.window.isOccluded.toString()
-            )
-            throw IllegalStateException(Some("native UI smoke timeout"))
-        }
-        if (frames > lastFrame) {
-            lastFrame = frames
-            tick += 1L
-            println("Native smoke step " + tick.toString() + ", workspace " + show.toString())
-            when (tick) {
-                case 1L -> fresh(0L, false)
-                case 2L -> textEvents?.toggleCollaboration()
-                case 3L -> textEvents?.toggleAssistant()
-                case 4L -> changeMode()
-                case 5L -> fresh(1L, false)
-                case 6L -> changeMode()
-                case 7L -> fresh(2L, false)
-                case 8L -> changeMode()
-                case 9L -> navigate(0L)
-                case 10L -> navigate(-1L)
-
-                case _ -> {
-                    println(
-                        "Scoop Office native smoke passed: home, text, workbook, presentation, read-only, assistant, collaboration"
-                    )
-                    active.requestExit()
-                    return
-                }
-            }
-        }
-        active
-            .setControlFlow(
-                ControlFlow.WaitUntil(MonotonicTimeSource.now() + Duration.milliseconds(180L))
-            )
-    }
     fun event(active: ActiveApplication, event: ApplicationEvent) {
         if (exiting) {
-            active.requestExit();
+            desktop.shell.exit(active);
             return
         }
+        desktop.shell.event(event, { quit() }, { id -> command(id) }, { text -> announce(text) })
         when (event) {
-            case ExitRequested(_) -> quit()
-            case Window(_, WindowEvent.CloseRequested) -> quit()
-
             case Window(_, WindowEvent.Keyboard(val key)) -> {
                 if (key.state == ElementState.Pressed && !key.synthetic && !key.isRepeat) {
                     if (key.logicalKey ==
@@ -697,9 +543,6 @@ internal class Suite(
                 }
             }
 
-            case FileDialogCompleted(_) -> completeDialog()
-            case PopupCompleted(val id, val result) -> outputSelected(id, result)
-
             case AboutToWait -> {
                 val make = request
                 request = None
@@ -719,7 +562,7 @@ internal class Suite(
                         }
                     case None -> Unit
                 }
-                if (smoke) probe(active)
+                if (smoke) onIdle(active)
             }
 
             case _ -> Unit
@@ -728,7 +571,7 @@ internal class Suite(
     }
     fun close() {
         redraw = {}
-        output?.menu?.close()
+        desktop.shell.close()
         job?.join()
         for (i in 0L..2L)
             at(i)?.pane?.close()

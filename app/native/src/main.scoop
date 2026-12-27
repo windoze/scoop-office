@@ -1,6 +1,9 @@
 package scoop.examples.wordlite
 
 import scoop.platform.fs.*
+import scoop.platform.time.MonotonicTimeSource
+import scoop.time.Duration
+import scoop.window.*
 import scoop.graphics.text.FontCollection
 import scoop.office.*
 import scoop.text.*
@@ -16,6 +19,56 @@ private fun convertPdf(file: OfficeFile): Array<Byte> = when (file) {
         Studio().use { studio -> officeWorkbookPrintDocument(studio, book).pdf() }
     case Presentation(val deck) ->
         FontCollection().use { fonts -> officePresentationPrintDocument(fonts, deck).pdf() }
+}
+
+private class SuiteProbe(private val suite: Suite) {
+    private var tick = 0L
+    private var lastFrame = 0L
+    private val deadline = MonotonicTimeSource.now() + Duration.seconds(95L)
+    fun probe(active: ActiveApplication) {
+        if (MonotonicTimeSource.now() >= deadline) {
+            println(
+                "Native smoke timeout at step " +
+                    tick.toString() +
+                    ", frames " +
+                    suite.frames.toString() +
+                    ", occluded " +
+                    suite.desktop.window.isOccluded.toString()
+            )
+            throw IllegalStateException(Some("native UI smoke timeout"))
+        }
+        if (suite.frames > lastFrame) {
+            lastFrame = suite.frames
+            tick += 1L
+            println("Native smoke step " + tick.toString() + ", workspace " + suite.show.toString())
+            when (tick) {
+                case 1L -> suite.fresh(0L, false)
+                case 2L -> suite.textEvents?.toggleCollaboration()
+                case 3L -> suite.textEvents?.toggleAssistant()
+                case 4L -> suite.changeMode()
+                case 5L -> suite.fresh(1L, false)
+                case 6L -> suite.fresh(1L, true)
+                case 7L -> suite.changeMode()
+                case 8L -> suite.fresh(2L, false)
+                case 9L -> suite.fresh(2L, true)
+                case 10L -> suite.changeMode()
+                case 11L -> suite.navigate(0L)
+                case 12L -> suite.navigate(-1L)
+
+                case _ -> {
+                    println(
+                        "Scoop Office native smoke passed: home, text, workbook, presentation, read-only, assistant, collaboration"
+                    )
+                    active.requestExit()
+                    return
+                }
+            }
+        }
+        active
+            .setControlFlow(
+                ControlFlow.WaitUntil(MonotonicTimeSource.now() + Duration.milliseconds(180L))
+            )
+    }
 }
 
 fun main(args: Array<String>) {
@@ -66,10 +119,7 @@ fun main(args: Array<String>) {
     val cmd = if (i < args.size) args[i] else ""
     val value = if (i + 1L < args.size) args[i + 1L] else ""
     runDesktop("Scoop Office", None, wordExample(true)) { desktop, _ ->
-        val suite = Suite(desktop, smoke, reading)
-        desktop.release = { suite.close() }
-        desktop.event = { app, event -> suite.event(app, event) }
-        val _ = desktop.host.attach(desktop.window, { mount -> SuiteRoot(suite, mount) })
+        val suite = mountSuite(desktop, smoke, reading)
         if (cmd == "--open" && value != "")
             suite.open(Path.fromString(value))
         else if (cmd == "--new" || cmd == "--sample") {
@@ -81,6 +131,8 @@ fun main(args: Array<String>) {
             suite.fresh(kind, cmd == "--new")
         } else if (cmd != "" && !cmd.startsWith("-")) suite.open(Path.fromString(cmd))
         if (smoke) {
+            val probe = SuiteProbe(suite)
+            suite.onIdle = { active -> probe.probe(active) }
             // A fully covered window can be suspended before its first frame.
             val _ = desktop.window.requestFocus()
             desktop.wake()

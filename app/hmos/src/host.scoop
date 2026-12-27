@@ -1,0 +1,326 @@
+package scoop.examples.wordlite
+
+import scoop.ui.*
+import scoop.window.*
+import scoop.window.asyncio.attachHarmonyWindow
+import scoop.window.hmos.*
+
+@CLayout
+internal struct HostApi(
+    val loop: Ptr<Unit>,
+    val environment: Ptr<Unit>,
+    val reportError: FunPtr<(Ptr<UInt8>, Long) -> Unit>,
+    val request: FunPtr<(Ptr<Unit>, Int, Int, Ptr<UInt8>, Long) -> Int>
+)
+
+@CLayout
+private struct Reply(val id: Int, val status: Int, val text: Ptr<UInt8>, val length: Long)
+
+@CLayout
+private struct SceneApi(
+    val invoke: FunPtr<(Int, Ptr<Unit>?, Ptr<Unit>) -> Int>,
+    val context: Ptr<Unit>
+)
+
+@CLayout
+private struct Binding(
+    val component: Ptr<Unit>,
+    val context: Ptr<Unit>,
+    val surface: Ptr<Unit>?
+)
+
+@CLayout
+private struct ViewState(
+    val scale: Double,
+    val textScale: Double,
+    val x: Double,
+    val y: Double,
+    val top: Double,
+    val left: Double,
+    val bottom: Double,
+    val right: Double,
+    val width: Int,
+    val height: Int,
+    val foreground: Int,
+    val focused: Int,
+    val dark: Int,
+    val reduced: Int,
+    val rtl: Int,
+    val language: Ptr<UInt8>,
+    val languageLength: Long,
+    val titleButtonInset: Double
+)
+
+@CLayout
+private struct KeyInput(val code: UInt, val pressed: Int, val unicode: UInt, val flags: Int)
+
+@CLayout
+private struct KeyboardInput(
+    val state: Int,
+    val x: Double,
+    val y: Double,
+    val width: Double,
+    val height: Double
+)
+
+private class SceneState(private val host: HostApi) {
+    private var view = HarmonyViewState(1.0)
+    private var titleButtonInset = 0.0
+    private var updateInset: (Double) -> Unit = { _ -> Unit }
+    private var binding: Binding? = None
+    private var connection: Closeable? = None
+    private var window: Window? = None
+    private var application: HarmonyApplication? = None
+    private var closing = false
+    private var shell: OfficeShell? = None
+    private var sequence = 0
+    private var inputEvents: OfficeInput? = None
+
+    fun report(error: Throwable) {
+        val primary = if (error is ResourceUseException) error.primaryFailure else error
+        val message = if (primary is Exception)
+            primary.message ?: "Scoop scene failed"
+        else
+            "Scoop scene failed"
+        @Unsafe {
+            message
+                .withUtf8Bytes { bytes, length ->
+                    @Unsafe {
+                        host.reportError(bytes, length)
+                    }
+                }
+        }
+    }
+
+    @Unsafe
+    private fun bindCurrent() {
+        val target = window ?: return
+        val native = binding ?: return
+        if (closing || target.state != WindowState.Open) return
+        application!!
+            .bind(target, native.component, native.context, native.surface, Some(host.environment))
+        application!!.update(target, view)
+    }
+
+    @Unsafe
+    private fun start() {
+        when (connection) {
+            case Some(_) -> return
+            case None -> {}
+        }
+        closing = false
+        val state = WindowStart(wordExample(true)) { doc -> harmonyFonts(doc) }
+        val platform = OfficeShell(host) {
+            sequence += 1
+            sequence
+        }
+        shell = Some(platform)
+        try {
+            val content = UiHost(onRootError = { _, error -> throw error }) { ui, active, event ->
+                when (event) {
+                    case SceneConnected(val target) -> {
+                        window = Some(target)
+                        state
+                            .connect(ui, active, target, platform, None) { desktop, _ ->
+                                platform.wake = desktop.wake
+                                desktop.titleButtonInset = titleButtonInset
+                                val suite = mountSuite(desktop, false, false)
+                                updateInset = { inset ->
+                                    desktop.titleButtonInset = inset
+                                    suite.redraw()
+                                }
+                            }
+                    }
+
+                    else -> state.dispatch(active, event)
+                }
+            }
+            val events = OfficeInput(content)
+            inputEvents = Some(events)
+            connection = Some(
+                attachHarmonyWindow(
+                    host.loop,
+                    events,
+                    { app, target ->
+                        application = Some(app)
+                        window = Some(target)
+                        @Unsafe {
+                            bindCurrent()
+                        }
+                    }
+                ) { failure ->
+                    connection = None
+                    updateInset = { _ -> Unit }
+                    shell = None
+                    inputEvents = None
+                    window = None
+                    application = None
+                    closing = false
+                    try {
+                        content.close()
+                    } finally {
+                        state.close()
+                    }
+                    when (failure) {
+                        case Some(val error) -> {
+                            binding = None;
+                            report(error)
+                        }
+
+                        case None ->
+                            if (binding != None) {
+                                @Unsafe {
+                                    start()
+                                }
+                            }
+                    }
+                }
+            )
+        } catch (error: Throwable) {
+            state.close()
+            throw error
+        }
+    }
+
+    private fun unbind() {
+        binding = None
+        val target = window ?: return
+        if (target.state == WindowState.Open) application?.unbind(target)
+    }
+
+    @Unsafe
+    fun invoke(operation: Int, input: Ptr<Unit>?) {
+        when (operation) {
+            1 -> {
+                binding = Some(input!!.cast<Binding>().load())
+                when (connection) {
+                    case None -> start()
+                    case Some(_) -> bindCurrent()
+                }
+            }
+
+            2 -> {
+                val value = input!!.cast<ViewState>().load()
+                if (titleButtonInset != value.titleButtonInset) {
+                    titleButtonInset = value.titleButtonInset
+                    updateInset(titleButtonInset)
+                }
+                view = HarmonyViewState(
+                    value.scale, foreground = value.foreground != 0, focused = value.focused != 0,
+                    theme = if (value.dark != 0) Theme.Dark else Theme.Light,
+                    safeAreaInsets = WindowInsets(value.top, value.left, value.bottom, value.right),
+                    textScaleFactor = value.textScale, screenOrigin = PhysicalPosition(
+                        value.x,
+                        value.y
+                    ),
+                    viewport = if (value.width < 0 || value.height < 0)
+                        None
+                    else
+                        Some(PhysicalSize(value.width, value.height)),
+                    reduceMotion = if (value.reduced < 0) None else Some(value.reduced != 0)
+                )
+                if (window?.state == Some(WindowState.Open)) application?.update(window!!, view)
+            }
+
+            3 -> unbind()
+
+            4 -> {
+                unbind()
+                closing = true
+                connection?.close()
+            }
+
+            5 -> {
+                if (window?.state == Some(WindowState.Open) && !closing) {
+                    val value = input!!.cast<KeyInput>().load()
+                    application
+                        ?.dispatchKey(
+                            window!!,
+                            HarmonyKeyInput(
+                                value.code, value.pressed != 0, value.unicode,
+                                control = value.flags.and(1) != 0, shift = value.flags.and(2) != 0,
+                                alt = value.flags.and(4) != 0, superKey = value.flags.and(16) != 0,
+                                capsLock = value.flags.and(32) != 0, numLock = value
+                                    .flags
+                                    .and(64) !=
+                                    0,
+                                scrollLock = value.flags.and(128) != 0
+                            )
+                        )
+                }
+            }
+
+            6 -> {
+                if (window?.state == Some(WindowState.Open) && !closing) {
+                    val value = input!!.cast<KeyboardInput>().load()
+                    val keyboard = when (value.state) {
+                        // Fixed-to-floating transitions only invalidate host geometry.
+                        0 ->
+                            when (val current = window!!.softwareKeyboard) {
+                                case Shown(_) -> SoftwareKeyboardState.Shown(None)
+                                else -> current
+                            }
+                        1 -> SoftwareKeyboardState.Hidden
+                        2 -> SoftwareKeyboardState.Shown(None)
+                        else ->
+                            SoftwareKeyboardState
+                                .Shown(
+                                    Some(
+                                        LogicalRect(
+                                            LogicalPosition(value.x, value.y), LogicalSize(
+                                                value.width,
+                                                value.height
+                                            )
+                                        )
+                                    )
+                                )
+                    }
+                    application?.updateSoftwareKeyboard(window!!, keyboard)
+                }
+            }
+
+            7 -> {
+                val visible = if (window?.state == Some(WindowState.Open) && !closing)
+                    when (window!!.softwareKeyboard) {
+                        case Shown(_) -> 1
+                        else -> 0
+                    }
+                else
+                    0
+                input!!.cast<Int>().store(visible)
+            }
+
+            8 -> {
+                val reply = input!!.cast<Reply>().load()
+                shell?.receive(reply.id, reply.status, String.fromUtf8(reply.text, reply.length))
+            }
+
+            9 -> {
+                val target = window ?: return
+                if (!closing)
+                    inputEvents?.mouse(target, input!!.cast<MouseInput>().load(), view.scaleFactor)
+            }
+
+            else -> throw IllegalArgumentException(Some("unknown scene operation"))
+        }
+    }
+}
+
+@Unsafe
+fun appInit(hostApi: Ptr<Unit>, outAppApi: Ptr<Unit>) {
+    val scene = SceneState(hostApi.cast<HostApi>().load())
+    val callback = foreignCallback<(Int, Ptr<Unit>?, Ptr<Unit>) -> Int>(
+        { operation: Int, input: Ptr<Unit>? ->
+            try {
+                @Unsafe {
+                    scene.invoke(operation, input)
+                }
+                1
+            } catch (error: Throwable) {
+                scene.report(error)
+                0
+            }
+        }, 2L, ForeignCallbackMode.Reusable
+    )
+    outAppApi.cast<SceneApi>().store(SceneApi(callback.function, callback.context))
+}

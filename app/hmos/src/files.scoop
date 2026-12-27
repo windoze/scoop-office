@@ -1,0 +1,37 @@
+package scoop.examples.wordlite
+
+import scoop.platform.fs.*
+import scoop.platform.io.*
+
+// A 2in1 file picker grants one file, not its parent directory. Never rely
+// on creating siblings or renaming into a directory outside the sandbox.
+internal fun writeOfficeTarget(bytes: Array<Byte>, path: Path, replace: Boolean) {
+    if (!replace) {
+        File
+            .open(path, OpenOptions(write = true, createNew = true))
+            .use { output ->
+                output.writeAllBytes(bytes)
+                output.syncData()
+            }
+        return
+    }
+    File
+        .open(path, OpenOptions(write = true))
+        .use { output ->
+            if (output.size() > officeImportLimit) throw IllegalArgumentException(Some("文件过大"))
+            val original = output.readAllBytes()
+            try {
+                output.seek(0L)
+                output.writeAllBytes(bytes)
+                output.truncate(bytes.size)
+                output.syncData()
+            } catch (error: Throwable) {
+                // Preserve the previous document on recoverable write failures.
+                output.seek(0L)
+                output.writeAllBytes(original)
+                output.truncate(original.size)
+                output.syncData()
+                throw error
+            }
+        }
+}

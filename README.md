@@ -80,6 +80,29 @@ python3 scripts/native.py --bundle
 
 [Bundle 配置](packaging/Bundle.toml) 供 [本机打包脚本](scripts/package.py) 使用。脚本在当前平台检查转换和实际启动，向 artifacts 输出 Apple Silicon 应用压缩包、Windows x64 NSIS 安装程序或 Linux x64 deb 与 AppImage。macOS 本地包只做临时签名。公开分发使用 [Release 签名与公证流程](docs/release.md)。
 
+### 鸿蒙桌面
+
+面向 HarmonyOS 桌面设备（`2in1`，ARM64），本机使用 HarmonyOS 26 SDK 和 Desktop_2in1 模拟器。系统窗口中的 XComponent 运行与其他桌面端共用的原生 Scoop 编辑器。文件选择、打印、标题栏和演示窗口由 ArkUI 宿主接入。自由窗口模式下，Office 把首页和编辑器工具放进标题栏，保留系统三键、拖动、双击最大化和边框缩放。
+
+```sh
+scoopup target add aarch64-unknown-linux-ohos --skip-docs
+scoop install scoop:scoop-hmos:0.1.0
+export SCOOP_HMOS_HOME="$HOME/repos/command-line-tools"
+python3 scripts/harmony.py --check
+python3 scripts/harmony.py
+```
+
+构建脚本把工程放在 `build/hmos-office`，在 `dist/harmonyos` 生成未签名的 HAP。模拟器启动后可用下面的命令查看设备并指定安装目标。请按实际设备 ID 调整最后一行。真机或上架需要使用自己的签名和发布配置。
+
+```sh
+"$SCOOP_HMOS_HOME/bin/Emulator" -start Desktop_2in1
+"$SCOOP_HMOS_HOME/sdk/default/openharmony/toolchains/hdc" list targets
+python3 scripts/harmony.py --device 127.0.0.1:5555
+```
+
+设备验收时可从首页打开中文示例，再测试拖动、缩放和切换三个编辑器。在空白文档中用拼音输入中文和数字，按 Ctrl+S 选定文件，再用 Ctrl+O 打开核对。检查标题栏的“打印”菜单可导出 PDF、演示放映可按 Esc 返回、关闭未保存的文档可取消。应用只请求网络和打印权限。保存选择器只授权单个文件时，写入失败会尝试还原旧内容，意外断电时无法保证原子替换。
+
+
 ## Web 构建和验证
 
 使用 Node.js、Chrome、Scoop 0.1.14 与 Emscripten 7.0.5。Scoop 需要同时安装本机和 `wasm32-unknown-wasmgc` 两个目标。构建时，`scoop.llm.client` 的编解码代码生成器在本机运行。

@@ -3,7 +3,6 @@ package scoop.examples.wordlite
 import scoop.asyncio.*
 import scoop.json.*
 import scoop.llm.client.*
-import scoop.platform.concurrent.Thread
 import scoop.platform.concurrent.Mutex
 
 internal fun AssistantChat.request(wake: () -> Unit): AssistantStream = AssistantStream(
@@ -31,46 +30,48 @@ internal class AssistantStream(model: LlmModel, request: LlmRequest, wake: () ->
     private var done = false
     private var preview = ""
     private var output: LlmResult? = None
-    private val worker = Thread
-        .start {
-            try {
-                val self = this
-                val result = eventLoop()
-                    .run suspend {
-                        val owner = this
-                        val cancelled = self
-                            .mutex
-                            .withLock {
-                                self.scope = Some(owner)
-                                self.stopped
-                            }
-                        if (cancelled) owner.job.cancel()
-                        withLlmClient suspend { client ->
-                            assistantStream(client, model, request) { text ->
-                                val post = self
-                                    .mutex
-                                    .withLock {
-                                        val first = self.preview == ""
-                                        self.preview += text
-                                        first && !self.stopped
-                                    }
-                                if (post) wake()
-                            }
+    private val worker = begin(model, request, wake)
+
+    private fun begin(model: LlmModel, request: LlmRequest, wake: () -> Unit): () -> Unit {
+        val self = this
+        return startOfficeTask(
+            suspend {
+                val owner = this
+                val cancelled = self
+                    .mutex
+                    .withLock {
+                        self.scope = Some(owner)
+                        self.stopped
+                    }
+                if (cancelled) {
+                    owner.job.cancel()
+                } else {
+                    val result = withLlmClient suspend { client ->
+                        assistantStream(client, model, request) { text ->
+                            val post = self
+                                .mutex
+                                .withLock {
+                                    val first = self.preview == ""
+                                    self.preview += text
+                                    first && !self.stopped
+                                }
+                            if (post) wake()
                         }
                     }
-                mutex.withLock { output = Some(result) }
-            } catch (_: Throwable) {
-                // Transport errors may contain provider responses or credentials.
-            } finally {
-                val notify = mutex
-                    .withLock {
-                        scope = None
-                        done = true
-                        !stopped
-                    }
-                if (notify) wake()
+                    self.mutex.withLock { self.output = Some(result) }
+                }
             }
+        ) {
+            val notify = mutex
+                .withLock {
+                    scope = None
+                    done = true
+                    !stopped
+                }
+            if (notify) wake()
         }
+    }
+
     fun stop() {
         val active = mutex
             .withLock {
@@ -87,7 +88,7 @@ internal class AssistantStream(model: LlmModel, request: LlmRequest, wake: () ->
             part
         }
     fun finish(): LlmResult? {
-        worker.join()
-        return output
+        worker()
+        return mutex.withLock { output }
     }
 }

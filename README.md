@@ -82,7 +82,7 @@ python3 scripts/native.py --bundle
 
 ## Web 构建和验证
 
-使用 Node.js、Chrome、Scoop 0.1.14 的 wasm32-unknown-wasmgc 目标与 Emscripten 7.0.5。
+使用 Node.js、Chrome、Scoop 0.1.14 与 Emscripten 7.0.5。Scoop 需要同时安装本机和 `wasm32-unknown-wasmgc` 两个目标。构建时，`scoop.llm.client` 的编解码代码生成器在本机运行。
 
 ```sh
 npm ci --ignore-scripts

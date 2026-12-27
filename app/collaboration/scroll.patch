@@ -17,7 +17,7 @@
 +    }
 +
 +    fun preserve(log: WordLog) {
-+        if (atEnd || wanted != None || log.active.local?.start != None) return
++        if (atEnd || wanted != None) return
 +        val point = retained ?: readingAnchor(displayed ?: return, view ?: return, true) ?: return
 +        val offset = log.mapReading(point.offset, version) ?: return
 +        retained = Some(ReadingAnchor(offset, point.fraction))

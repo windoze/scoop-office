@@ -13,15 +13,16 @@ private class NativeSources {
         editor.type("河岸树廊 北岸")
         val port = WordPort(
             editor,
-            "a",
             "copy",
+            "assistant-copy",
             ByteRange(0L, 12L),
             EditAccess(suggest = true, review = true)
         )
         val before = port.read()
         assertEquals("河岸树廊", before.text)
         port.setCursor(Some(port.find("树廊")))
-        val observer = editor.contributions.author("external-copy")
+        val observer = editor.contributions.author("ai")
+        assertEquals("AI 助手", observer.name)
         assertTrue(observer.activity.present)
         assertEquals(12L, observer.focus.cursor.offset)
         assertEquals(before.version, port.version)

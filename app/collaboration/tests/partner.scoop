@@ -71,7 +71,7 @@ private class PartnerTrial(text: String) {
         val view = x.edit(ops, preview = true)
         assertFalse(view.aiBool("applied"))
         assertEquals(3L, view["preview"]!!.aiLong("total"))
-        val bad = x.edit("[{\"op\":\"append\",\"text\":\"甲\"},{\"op\":\"delete\",\"paragraph\":9}]")
+        val bad = x.edit("[{\"op\":\"append\",\"text\":\"山\"},{\"op\":\"delete\",\"paragraph\":9}]")
         assertFalse(bad.aiBool("ok"))
         assertEquals("", e.doc.text())
         assertEquals(0L, e.documentVersion)
@@ -98,7 +98,7 @@ private class PartnerTrial(text: String) {
     }
 
     @Test fun typingRequiresAFreshVersionAndSignalsActivityWithoutLocking() {
-        val x = PartnerTrial("甲\n乙")
+        val x = PartnerTrial("山\n河")
         x.e.select(ByteRange(0L, 3L))
         x.e.type("人")
         val next = "[{\"op\":\"replace\",\"paragraph\":2,\"text\":\"协作\"}]"
@@ -106,7 +106,7 @@ private class PartnerTrial(text: String) {
         val r = x.read()
         val changes = x.tool("doc_activity", jsonObject {})
         val a = changes["contributors"]!![0L]
-        assertEquals("甲", a.aiString("name"))
+        assertEquals("我", a.aiString("name"))
         assertTrue(a.aiBool("edited_this_turn"))
         assertEquals(1L, a["last_edit"]!![0L].aiLong("from"))
         assertEquals(0L, a["responsible_for"]!!.size)
@@ -121,7 +121,7 @@ private class PartnerTrial(text: String) {
     }
 
     @Test fun releasePartOfAChapterAndContinueAfterProtectedText() {
-        val x = PartnerTrial("甲\n乙\n丙")
+        val x = PartnerTrial("山\n河\n桥")
         x.e.select(ByteRange(0L, 11L))
         assertTrue(x.e.cooperate("take").aiBool("ok"))
         x.e.select(ByteRange(4L, 7L))
@@ -136,7 +136,7 @@ private class PartnerTrial(text: String) {
         assertEquals(2L, ranges.size)
         assertEquals(1L, ranges[0L].aiLong("from"))
         assertEquals(3L, ranges[1L].aiLong("from"))
-        assertEquals("甲\n新\n丙\n丁", x.e.doc.text())
+        assertEquals("山\n新\n桥\n丁", x.e.doc.text())
     }
 
     @Test fun promptIsJustDialogueAndToolsReadIndependentViews() {
@@ -190,10 +190,11 @@ private class PartnerTrial(text: String) {
         assertEquals(2L, ranges.size)
         assertEquals("\n开", x.e.doc.text(ranges[0L]))
         assertEquals("篇", x.e.doc.text(ranges[1L]))
-        val _ = x.e.cooperate("source", "b")
-        assertTrue(log.author("a").activity.present)
-        assertEquals(13L, log.author("a").focus.cursor.offset)
-        assertEquals(0L, x.e.selection.cursor.offset)
+        val state = x.e.cooperate()
+        assertEquals("local", state.aiString("active"))
+        assertEquals(2L, state["authors"]!!.size)
+        assertEquals("ai", state["authors"]!![1L].aiString("id"))
+        assertEquals(13L, x.e.selection.cursor.offset)
     }
 
     @Test fun collaboratorDoesNotExtendMySelectionAtItsEdges() {
@@ -210,7 +211,7 @@ private class PartnerTrial(text: String) {
     }
 
     @Test fun sameAssignmentSignalsAreVisibleFromBothSides() {
-        val x = PartnerTrial("甲\n乙\n丙")
+        val x = PartnerTrial("山\n河\n桥")
         x.e.select(ByteRange(0L, 3L))
         val _ = x.e.cooperate("take")
         val v = x.e.contributions.line.revision
@@ -222,7 +223,7 @@ private class PartnerTrial(text: String) {
         val info = x.tool("doc_activity", request)
         assertTrue(info.aiBool("assignment_changed"))
         val view = x.e.cooperate()
-        assertTrue(view.aiString("division").contains("甲 第1段"))
+        assertTrue(view.aiString("division").contains("我 第1段"))
         assertTrue(view.aiString("division").contains("AI 助手 第2段"))
         assertEquals(v, x.e.contributions.line.revision)
         val response = x
@@ -235,19 +236,19 @@ private class PartnerTrial(text: String) {
                 }
             )
         assertTrue(response.aiBool("assignment_changed"))
-        assertEquals("甲 第1段", x.e.cooperate().aiString("division"))
-        assertEquals("甲\n乙\n丙", x.e.doc.text())
+        assertEquals("我 第1段", x.e.cooperate().aiString("division"))
+        assertEquals("山\n河\n桥", x.e.doc.text())
     }
 
     @Test fun paragraphRulesFollowMovedText() {
-        val x = PartnerTrial("甲\n乙\n丙")
+        val x = PartnerTrial("山\n河\n桥")
         val r = x
             .edit(
                 "[{\"op\":\"format\",\"paragraph\":1,\"command\":\"标题 1\"},{\"op\":\"format\",\"paragraph\":2,\"command\":\"标题 2\"},{\"op\":\"move\",\"paragraph\":1,\"destination\":3},{\"op\":\"before\",\"paragraph\":1,\"text\":\"壹\"},{\"op\":\"copy\",\"paragraph\":4,\"destination\":0}]"
             )
         assertTrue(r.aiBool("committed"))
         val d = x.e.doc
-        assertEquals("甲\n壹\n乙\n丙\n甲", d.text())
+        assertEquals("山\n壹\n河\n桥\n山", d.text())
         assertEquals(1L, d.formats[0L].heading)
         assertEquals(0L, d.formats[1L].heading)
         assertEquals(2L, d.formats[2L].heading)

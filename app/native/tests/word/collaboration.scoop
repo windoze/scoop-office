@@ -1,16 +1,31 @@
 package scoop.examples.wordlite
 
+import scoop.document.editing.*
 import scoop.graphics.*
 import scoop.test.*
 import scoop.text.*
 import scoop.text.layout.*
 import scoop.window.Utf8Selection
 
-private fun coauthors(studio: Studio, text: String): CollaborationUi {
+private fun versionPanel(studio: Studio, text: String): CollaborationUi {
     val editor = Editor(story(plainParagraph(SourceStamp(1L, 1L), text, body)))
     val ui = CollaborationUi(studio, editor, { true }, {}, {}, {}, {})
     ui.toggle()
     return ui
+}
+
+internal fun Editor.acceptAssistantEdit(before: String, after: String) {
+    val port = WordPort(
+        this, "revision", "assistant-revision", ByteRange(0L, doc.length),
+        EditAccess(suggest = true, review = true)
+    )
+    try {
+        val plan = StoryPlan(1L, [StoryRequest(port.find(before), after)], [])
+        assertEquals("PendingReview", port.submit(plan).status)
+        assertEquals("Accepted", port.review(1L, true).status)
+    } finally {
+        port.close()
+    }
 }
 
 private fun CollaborationUi.write(start: Long, end: Long, text: String) {
@@ -36,7 +51,9 @@ private fun drawActions(ui: CollaborationUi, w: Int, h: Int): String {
             val vertical = b.y >= r.y + r.height || r.y >= b.y + b.height
             assertTrue(horizontal || vertical)
         }
-        result += hit.kind + " "
+        result += hit.kind
+        if (hit.kind == "commit" && hit.id != "") result += "(" + hit.id + ")"
+        result += " "
     }
     return result
 }
@@ -47,24 +64,28 @@ private class NativeCollaborationPanelTests {
     fun attributionPreviewAndRestoreLeaveTheVersionsImmutable() {
         Studio()
             .use { studio ->
-                val ui = coauthors(studio, "魏延下令撤军。")
-                assertTrue(drawActions(ui, 322, 580).contains("show "))
-                assertFalse(drawActions(ui, 322, 580).contains("commit "))
+                val ui = versionPanel(studio, "魏延下令撤军。")
+                assertEquals("local", ui.active)
+                assertEquals("我", ui.state.aiString("name"))
+                assertEquals(1L, ui.authors.size)
+                assertEquals("local", ui.authors[0L].aiString("id"))
+                assertEquals("save close name partner take show ", drawActions(ui, 296, 422))
                 ui.run("name")
-                ui.name.replaceAll("作者甲")
+                ui.name.replaceAll("江宁")
                 ui.run("rename")
-                assertEquals("作者甲", ui.state.aiString("name"))
+                assertEquals("江宁", ui.state.aiString("name"))
                 ui.write(6L, 6L, "随即")
-                ui.message.replaceAll("补充语气")
-                ui.run("source", "b")
-                assertEquals("", ui.message.committedText)
-                ui.write(18L, 24L, "过桥")
-                assertTrue(drawActions(ui, 322, 580).contains("commit "))
-                ui.run("commit", "b")
+                ui.editor.acceptAssistantEdit("撤军", "过桥")
+                ui.invalidate()
+                assertEquals("local", ui.active)
+                assertEquals(2L, ui.authors.size)
+                assertEquals("ai", ui.authors[1L].aiString("id"))
+                assertTrue(drawActions(ui, 322, 580).contains("commit commit(ai) all "))
+                ui.run("commit", "ai")
                 assertEquals("C1", ui.state.aiString("head"))
+                assertEquals("AI 助手", ui.commits[0L].aiString("name"))
                 assertEquals("魏延随即下令过桥。", ui.editor.doc.text())
-                ui.run("source", "a")
-                assertEquals("补充语气", ui.message.committedText)
+                ui.message.replaceAll("补充语气")
                 ui.run("show", "C1")
                 assertEquals("魏延下令过桥。", ui.preview.committedText)
                 assertTrue(drawActions(ui, 322, 560).contains("restore "))
@@ -76,9 +97,11 @@ private class NativeCollaborationPanelTests {
                 ui.run("cue")
                 assertEquals("过桥", ui.preview.committedText)
                 ui.back()
-                ui.run("commit", "a")
+                assertEquals("补充语气", ui.message.committedText)
+                ui.run("commit")
                 assertEquals("C2", ui.state.aiString("head"))
-                assertEquals("作者甲", ui.commits[0L].aiString("name"))
+                assertEquals("local", ui.commits[0L].aiString("actor"))
+                assertEquals("江宁", ui.commits[0L].aiString("name"))
                 assertEquals("补充语气", ui.commits[0L].aiString("note"))
                 assertEquals(1L, ui.commits[0L]["cues"]!!.size)
                 assertTrue(drawActions(ui, 350, 700).contains("cue "))
@@ -97,11 +120,11 @@ private class NativeCollaborationPanelTests {
     fun staleActionsLeaveDraftAndMessageAlone() {
         Studio()
             .use { studio ->
-                val ui = coauthors(studio, "渡桥")
+                val ui = versionPanel(studio, "渡桥")
                 ui.write(0L, 0L, "结队")
                 ui.message.replaceAll("说明")
                 ui.reference.replaceAll("word://wrong/C42")
-                ui.run("commit", "a")
+                ui.run("commit")
                 assertTrue(ui.warning)
                 assertEquals("C0", ui.state.aiString("head"))
                 assertEquals("说明", ui.message.committedText)
@@ -112,59 +135,67 @@ private class NativeCollaborationPanelTests {
                 ui.run("restore")
                 assertTrue(ui.warning)
                 assertEquals("结队渡桥。", ui.editor.doc.text())
+                ui.run("restore")
+                assertTrue(drawActions(ui, 296, 422).contains("cancel "))
                 ui.back()
-                ui.run("offline")
-                assertTrue(ui.containsOfflineDraft)
-                ui.write(0L, 6L, "列队")
-                ui.run("discard")
-                assertTrue(ui.offline)
-                ui.back()
-                assertEquals("列队渡桥。", ui.editor.doc.text())
-                ui.run("discard")
-                ui.run("discard")
-                assertFalse(ui.offline)
+                assertFalse(ui.confirmingRestore)
+                assertEquals("preview", ui.page)
                 assertEquals("结队渡桥。", ui.editor.doc.text())
+                assertEquals("说明", ui.message.committedText)
+                assertEquals("word://wrong/C42", ui.reference.committedText)
             }
     }
 
     @Test
-    fun aConflictKeepsBothReadOnlyDraftsUntilTheAuthorSubmits() {
+    fun recoveredDraftCanBeRestoredButHasNoVersionReference() {
         Studio()
             .use { studio ->
-                val ui = coauthors(studio, "桥上还有三百名车夫。")
-                ui.run("source", "b")
-                ui.run("offline")
-                assertTrue(ui.offline)
-                ui.write(12L, 21L, "二百名")
-                ui.run("source", "a")
-                assertFalse(ui.offline)
-                assertEquals("桥上还有三百名车夫。", ui.editor.doc.text())
-                assertFalse(drawActions(ui, 322, 600).contains("all "))
-                ui.write(12L, 21L, "五百名")
+                val ui = versionPanel(studio, "当前正文")
+                val old = story(plainParagraph(SourceStamp(2L, 1L), "保留的旧稿", body))
+                ui.editor.contributions.recovered.add(old)
+                ui.invalidate()
+                assertEquals(1L, ui.authors.size)
+                assertEquals("旧稿", ui.commits[1L].aiString("name"))
+                ui.run("show", ui.commits[1L].aiString("id"))
+                assertEquals("保留的旧稿", ui.preview.committedText)
+                val _ = ui.preview.setSelection(Utf8Selection(0L, 6L))
+                assertEquals("", ui.previewReference)
+                assertEquals("back close restore ", drawActions(ui, 296, 422))
+                ui.run("restore")
+                assertEquals("当前正文", ui.editor.doc.text())
+                ui.run("restore")
+                assertEquals("保留的旧稿", ui.editor.doc.text())
+                assertEquals("C0", ui.state.aiString("head"))
+                ui.editor.undo()
+                assertEquals("当前正文", ui.editor.doc.text())
+            }
+    }
+
+    @Test
+    fun localEditsAndAiSuggestionsKeepSeparateBylinesWhenSubmittedTogether() {
+        Studio()
+            .use { studio ->
+                val ui = versionPanel(studio, "桥上还有三百名车夫。")
+                ui.run("take")
+                assertEquals(1L, ui.state.aiLong("taken"))
+                assertTrue(drawActions(ui, 296, 422).contains("return "))
+                ui.run("return")
+                assertEquals(0L, ui.state.aiLong("taken"))
+                ui.write(0L, 0L, "天亮时，")
+                assertTrue(ui.needsArchive)
+                ui.toggle()
+                assertFalse(ui.needsArchive)
+                ui.editor.acceptAssistantEdit("三百名", "五百名")
+                ui.invalidate()
+                assertTrue(ui.needsArchive)
+                ui.toggle()
                 ui.run("all")
-                ui.run("source", "b")
-                assertTrue(drawActions(ui, 322, 520).contains("join "))
-                ui.run("join")
-                assertTrue(ui.conflict)
-                assertEquals("compare", ui.page)
-                assertEquals("桥上还有五百名车夫。", ui.preview.committedText)
-                assertTrue(drawActions(ui, 320, 610).contains("resolve "))
-                ui.run("compare", "base")
-                assertEquals("桥上还有三百名车夫。", ui.preview.committedText)
-                ui.run("compare", "draft")
-                assertEquals("桥上还有二百名车夫。", ui.preview.committedText)
-                ui.resolution.replaceAll("五百名车夫中还有二百人没过桥。")
-                ui.write(21L, 21L, "老")
-                assertEquals("history", ui.page)
-                ui.run("join")
-                assertEquals("compare", ui.page)
-                assertEquals("五百名车夫中还有二百人没过桥。", ui.resolution.committedText)
-                ui.run("resolve")
-                assertTrue(ui.offline)
-                ui.run("resolve")
-                assertFalse(ui.offline)
+                assertFalse(ui.warning)
                 assertEquals("C2", ui.state.aiString("head"))
-                assertEquals("五百名车夫中还有二百人没过桥。", ui.editor.doc.text())
+                assertEquals("ai", ui.commits[0L].aiString("actor"))
+                assertEquals("local", ui.commits[1L].aiString("actor"))
+                assertEquals("天亮时，桥上还有五百名车夫。", ui.editor.doc.text())
+                assertFalse(drawActions(ui, 322, 600).contains("all "))
             }
     }
 }

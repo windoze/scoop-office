@@ -74,7 +74,7 @@ private class Presentations {
         assertEquals(2L, doc.page)
         doc.present(false)
     }
-    @Test fun saveWhilePeerEditsAndLateDelivery() {
+    @Test fun saveWhileAssistantEditsAndLateDelivery() {
         val doc = DeckSession(slidesExample(true))
         val bot = doc
             .connect(
@@ -107,7 +107,7 @@ private class Presentations {
         doc.animate("fade")
         val bot = doc
             .connect(
-                EditSource("speaker", "live", ActorKind.Human, "peer"),
+                EditSource("assistant", "notes", ActorKind.Agent, "api"),
                 EditAccess(write = true)
             )
         doc.present(true)

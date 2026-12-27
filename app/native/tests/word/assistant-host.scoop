@@ -48,7 +48,7 @@ import scoop.text.*
             host.close()
         }
     }
-    @Test fun handoffFollowsTheContributorAndSurvivesModelChanges() {
+    @Test fun handoffSurvivesModelAndBylineChanges() {
         val editor = Editor(wordExample(true))
         editor.type("一段\n二段")
         editor.select(ByteRange(0L, 3L))
@@ -58,9 +58,9 @@ import scoop.text.*
             host.configure("http://127.0.0.1:8080/v1", "demo", "")
             host.stop()
             assertEquals(1L, host.takenCount)
-            val _ = editor.cooperate("source", "b")
-            assertEquals(0L, host.takenCount)
-            val _ = editor.cooperate("source", "a")
+            val renamed = editor.cooperate("rename", "江宁")
+            assertEquals("local", renamed.aiString("active"))
+            assertEquals("江宁 第1段", renamed.aiString("division"))
             assertEquals(1L, host.takenCount)
             host.handoff("return")
             assertEquals(0L, host.takenCount)

@@ -60,7 +60,7 @@ let collaboration;
 const wordSources=textConnections({
   call,apply,version:()=>state?.generation,
   diagnose:payload=>session.view.run({kind:"diagnose",data:JSON.stringify(payload)}),
-  blocked:()=>!state||reading||fileBusy||composing||stopped||collaboration?.offline||workspace.current!=="text"
+  blocked:()=>!state||reading||fileBusy||composing||stopped||workspace.current!=="text"
 });
 export const connectText=wordSources.connect;
 export function connectWorkbook(source,access){
@@ -79,7 +79,7 @@ const assistant = createAssistant({
   refreshGeometry,
   editor: () => ({
     selected: state?.selected || "", division:collaboration?.division, taken:collaboration?.taken,
-    editing: document.activeElement === ime, busy:fileBusy || workspace.busy || stopped || !!collaboration?.offline, reading, composing,
+    editing: document.activeElement === ime, busy:fileBusy || workspace.busy || stopped, reading, composing,
     active: workspace.current === "text" && $("home").hidden && !stopped,
   }),
 });
@@ -87,7 +87,6 @@ collaboration = createCollaboration({
   call, apply, focus: focusEditor, save: () => save("save"),
   editor: () => ({ active: workspace.current === "text" && !stopped,
     busy: fileBusy || workspace.busy || stopped, reading, composing }),
-  pauseSources: () => { assistant.release(); wordSources.revoke(); },
   updateAssistant: () => assistant.update(),
   invite: () => assistant.invite(),
 });

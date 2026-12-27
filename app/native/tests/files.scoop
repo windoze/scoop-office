@@ -5,7 +5,6 @@ import scoop.office.*
 import scoop.office.xlsx.*
 import scoop.platform.fs.*
 import scoop.test.*
-import scoop.text.Position
 
 @Test
 private class NativeFiles {
@@ -82,18 +81,17 @@ private class NativeFiles {
 
     @Test
     fun savedReviewFileRetainsPendingWorkAndHistoricalAuthor() {
-        val dir = createTempDirectory(prefix = "scoop-office-coauthors-")
+        val dir = createTempDirectory(prefix = "scoop-office-versions-")
         val file = dir.resolve(Path.fromString("风起五丈原.wordlite"))
         val docx = dir.resolve(Path.fromString("风起五丈原.docx"))
         try {
             Studio()
                 .use { studio ->
                     val author = WordEdits(wordExample(true)).editor
-                    author.type("魏延下令撤军。")
-                    assertTrue(author.cooperate("commit", "a", "第一段").aiBool("ok"))
-                    assertTrue(author.cooperate("source", "b").aiBool("ok"))
-                    author.select(Position(author.doc.length), Position(author.doc.length))
-                    author.type("\n桥上还有人。")
+                    author.type("魏延下令撤军。\n桥上还有人。")
+                    assertTrue(author.cooperate("commit", note = "第一段").aiBool("ok"))
+                    assertTrue(author.cooperate("rename", "江宁").aiBool("ok"))
+                    author.acceptAssistantEdit("还有人", "还有三百名车夫")
                     val first = author.saveCollaboration()
                     saveCollaborationFile(first, file, false)
                     docx.writeText("unrelated")
@@ -102,21 +100,27 @@ private class NativeFiles {
                     }
                     assertEquals("unrelated", docx.readText())
                     val edits = openCollaboration(file.readText(), studio)
-                    assertEquals("魏延下令撤军。\n桥上还有人。", edits.committed.text())
+                    assertEquals("魏延下令撤军。\n桥上还有三百名车夫。", edits.committed.text())
                     val reloaded = edits.editor
                     assertFalse(reloaded.saveHistory.isDirty)
-                    assertEquals("C1", reloaded.cooperate().aiString("head"))
-                    assertEquals("魏延下令撤军。", reloaded.cooperate("show", "C1").aiString("preview"))
-                    assertEquals("C2", reloaded.cooperate("commit", "b").aiString("head"))
-                    assertEquals("乙", reloaded.cooperate()["commits"]!![0L].aiString("name"))
-                    saveCollaborationFile(reloaded.saveCollaboration(), file, true)
+                    val state = reloaded.cooperate()
+                    assertEquals("local", state.aiString("active"))
+                    assertEquals("江宁", state.aiString("name"))
+                    assertEquals("C1", state.aiString("head"))
+                    assertEquals(2L, state["authors"]!!.size)
+                    assertEquals("ai", state["authors"]!![1L].aiString("id"))
+                    assertEquals(1L, state["authors"]!![1L].aiLong("pending"))
                     assertEquals(
-                        "C2",
-                        openCollaboration(file.readText(), studio)
-                            .editor
-                            .cooperate()
-                            .aiString("head")
+                        "魏延下令撤军。\n桥上还有人。",
+                        reloaded.cooperate("show", "C1").aiString("preview")
                     )
+                    assertEquals("C2", reloaded.cooperate("commit", "ai").aiString("head"))
+                    saveCollaborationFile(reloaded.saveCollaboration(), file, true)
+                    val saved = openCollaboration(file.readText(), studio).editor.cooperate()
+                    assertEquals("C2", saved.aiString("head"))
+                    assertEquals("AI 助手", saved["commits"]!![0L].aiString("name"))
+                    assertEquals("我", saved["commits"]!![1L].aiString("name"))
+                    assertEquals("江宁", saved.aiString("name"))
                 }
         } finally {
             if (docx.exists()) docx.delete()

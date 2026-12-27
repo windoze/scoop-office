@@ -72,7 +72,7 @@ internal class WritingPartner {
             return jsonObject { add("ok", aiFlag(true)) }
         }
         val log = editor.contributions
-        requireWork(editor.marked == None && log.active.local?.start == None, "请先完成输入并回到共同稿")
+        requireWork(editor.marked == None, "请先完成正在输入的文字")
         if (action == "start") {
             requireWork(!active, "正在协作编辑")
             val input = data.aiString("input").trim()

@@ -80,7 +80,7 @@ export default async function assistant(page, url) {
     await wait(() => document.getElementById("paper").dataset.generation === "2");
     const observe = () => page.evaluateHandle(async () => {
       const { connectText } = await import(document.querySelector('script[src$="/editor.mjs"]').src);
-      return connectText({ actor: "observer" }, { document: true });
+      return connectText({ actor: "assistant-observer" }, { document: true });
     });
     const observer = await observe();
     const read = () => observer.evaluate(async port => (await port.read()).text);
@@ -91,7 +91,7 @@ export default async function assistant(page, url) {
       if (result.code !== "OK") throw Error(result.code);
       return revision;
     });
-    await locator(".peer-name").filter({hasText:"observer"}).waitFor();
+    await locator(".peer-name").filter({hasText:"AI 助手"}).waitFor();
     assert.equal(await observer.evaluate(async port => (await port.read()).revision), observerVersion);
     await observer.evaluate(port => port.setCursor(null));
     await locator(".peer-caret").waitFor({state:"hidden"});
@@ -108,7 +108,7 @@ export default async function assistant(page, url) {
     assert.match(await field("ai-author-scope").innerText(), /诸葛亮/);
     await send("对，写个大纲");
     await locator(".peer-name").filter({ hasText:"AI 助手" }).waitFor();
-    assert(await locator(".peer-ink").count() >= 2);
+    await locator(".peer-ink").nth(1).waitFor();
     assert.equal(await locator(".peer-caret").count(), 1);
     assert.equal(await locator(".ai-message:empty").count(), 0);
     assert.equal(requests.length, 3);
@@ -142,6 +142,7 @@ export default async function assistant(page, url) {
     await send("协作状态");
     const activity = JSON.parse(requests.at(-1).messages.at(-1).content);
     assert(!JSON.stringify(activity).includes(title));
+    assert.deepEqual(activity.contributors.map(a => a.id), ["local", "ai"]);
     assert.equal(activity.contributors[0].responsible_for[0].from, 2);
     await click("ai-return");
     await field("ai-taken").waitFor({state:"hidden"});

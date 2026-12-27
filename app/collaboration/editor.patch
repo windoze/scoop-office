@@ -8,7 +8,7 @@
  import scoop.text.*
  import scoop.text.layout.*
  import scoop.text.layout.host.*
-@@ -32,6 +33,73 @@
+@@ -32,6 +33,62 @@
  /** Snapshots own text and styles. A selection change never creates a document undo step. */
  internal class Editor(initial: Story) {
      var journal = StoryJournal()
@@ -52,23 +52,12 @@
 +        val restored = readWordLog(doc, data, host) ?: return
 +        partner = WritingPartner()
 +        work = restored
-+        switchView(restored.visible, restored.focus, true)
++        journal.revoke()
++        journal.active = false
++        journal = StoryJournal()
++        changes += 1L
++        history.reset(Revision(restored.live, collapsed(0L)))
 +        history.markSaved()
-+    }
-+
-+    // One fixed Editor is shared with input, layout and assistant bindings.
-+    // Changing a local perspective must never publish its draft to the live log.
-+    fun switchView(value: Story, focus: EditorSelection, exchange: Boolean) {
-+        val next = Revision(value, focus)
-+        if (exchange) {
-+            work.portCursor("", "", -1L)
-+            journal.revoke()
-+            journal.active = false
-+            journal = StoryJournal()
-+            changes += 1L
-+        }
-+        history.clearHistory()
-+        history.amend(next)
 +    }
 +
 +    fun useRevision(value: Story) {
@@ -82,7 +71,7 @@
      private val history = EditHistory(Revision(initial, collapsed(0L)))
      private val state: Revision get() = history.current
      // Selection, navigation and typing-style changes do not invalidate raster pages.
-@@ -64,6 +132,7 @@
+@@ -64,6 +121,7 @@
          origin: StoryOrigin? = None
      ) {
          changes += 1L
@@ -90,7 +79,7 @@
          journal.record(actor, kind, step.splices, step.span, author, origin, step.origin)
      }
      private fun publish(
-@@ -199,6 +268,8 @@
+@@ -199,6 +257,8 @@
          journal.active = false
          journal = StoryJournal()
          history.reset(Revision(next.{input: fresh}, collapsed(0L)))

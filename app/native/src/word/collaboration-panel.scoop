@@ -22,8 +22,6 @@ private fun displayName(name: String): String = if (name.charLength > 4L)
 else
     name
 
-private fun comparisonHeight(h: Double): Double = (h - 294.0) * 0.42
-
 private class CollaborationInput(
     val field: TextEditHost,
     val measure: TextEditMeasurement,
@@ -126,10 +124,6 @@ internal class CollaborationPanel(private val ui: CollaborationUi, scope: Compon
         ui.preview, "此版没有文字",
         TextEditOptions(multiline = true, readOnly = true, submit = TextSubmitKeys.None)
     )
-    private val resolution = field(
-        ui.resolution, "编辑最终的完整正文",
-        TextEditOptions(multiline = true, submit = TextSubmitKeys.None)
-    )
     private var displayed = -1L
     private var focusName = false
 
@@ -228,18 +222,12 @@ internal class CollaborationPanel(private val ui: CollaborationUi, scope: Compon
             if (usable(size))
                 when (ui.page) {
                     case "history" -> {
-                        layout.add(message, Rect(16.0, 134.0, w, 35.0))
-                        if (!ui.offline) layout.add(reference, Rect(16.0, 177.0, w - 83.0, 35.0))
+                        layout.add(message, Rect(16.0, 99.0, w, 35.0))
+                        layout.add(reference, Rect(16.0, 142.0, w - 83.0, 35.0))
                     }
 
                     case "name" -> layout.add(name, Rect(16.0, 106.0, w, 36.0))
                     case "preview" -> layout.add(preview, Rect(16.0, 114.0, w, h - 242.0))
-
-                    case "compare" -> {
-                        val upper = comparisonHeight(h)
-                        layout.add(preview, Rect(16.0, 98.0, w, upper))
-                        layout.add(resolution, Rect(16.0, upper + 130.0, w, h - 235.0 - upper))
-                    }
 
                     else -> Unit
                 }
@@ -286,18 +274,12 @@ internal class CollaborationCanvas(private val ui: CollaborationUi) {
         c.drawRect(Rect(0.0, 0.0, w, 52.0), Paint(Color.White))
         c.drawRect(Rect(0.0, 0.0, 1.0, h), Paint(rule))
         if (ui.page == "history") {
-            val offline = ui.containsOfflineDraft
-            buttons.label(c, "协作与版本", 16.0, if (offline) 4.0 else 15.0, w - 155.0, ink, 16.0, true)
-            if (offline) buttons.label(c, "保存将包含离线稿", 16.0, 28.0, w - 155.0, revisionWarning, 11.5)
+            buttons.label(c, "协作与版本", 16.0, 15.0, w - 155.0, ink, 16.0, true)
             if (w >= 245.0)
                 buttons.button(c, "save", "保存协作稿", Rect(w - 145.0, 11.0, 87.0, 30.0), on = true)
         } else {
             buttons.button(c, "back", "返回", Rect(14.0, 11.0, 52.0, 30.0))
-            val title = when (ui.page) {
-                case "name" -> "编辑署名"
-                case "compare" -> "对照离线修改"
-                else -> ui.previewTitle
-            }
+            val title = if (ui.page == "name") "编辑署名" else ui.previewTitle
             buttons.label(c, title, 78.0, 16.0, w - 142.0, ink, 14.0, true)
         }
         buttons.button(c, "close", "×", Rect(max(0.0, w - 54.0), 11.0, 42.0, 30.0))
@@ -307,7 +289,6 @@ internal class CollaborationCanvas(private val ui: CollaborationUi) {
         }
         when (ui.page) {
             case "preview" -> preview(c, w, h)
-            case "compare" -> compare(c, w, h)
 
             case "name" -> {
                 buttons.label(c, "新编辑使用此署名，早期版本保持原名。", 16.0, 73.0, w - 32.0, revisionMuted)
@@ -318,11 +299,10 @@ internal class CollaborationCanvas(private val ui: CollaborationUi) {
             else -> history(c, w, h)
         }
         c.drawRect(Rect(1.0, h - 49.0, w - 1.0, 49.0), Paint(Color.White))
-        val help = if (ui.page == "compare")
-            "合稿在本窗口暂存。确认提交后才会加入版本记录。"
-        else if (ui.page == "preview" && !ui.previewPlain)
+        val help = if (ui.page == "preview" && !ui.previewPlain)
             "此处仅预览文字。恢复版本时会同时还原文档对象。"
-        else if (ui.offline) "离线修改暂不进入共同稿，重新上线后再合入。" else "用 .wordlite 保留版本，导出正文可用 DOCX。"
+        else
+            "用 .wordlite 保留版本历史。"
         val text = if (ui.notice == "") help else ui.notice
         val wrap = ((w - 32.0) / 12.2).toLong()
         val inkColor = if (ui.warning) revisionWarning else revisionMuted
@@ -335,123 +315,62 @@ internal class CollaborationCanvas(private val ui: CollaborationUi) {
     }
 
     private fun history(c: Canvas, w: Double, h: Double) {
-        c.drawRect(Rect(1.0, 52.0, w - 1.0, if (ui.offline) 176.0 else 219.0), Paint(Color.White))
-        val width = (w - 103.0) / 2.0
-        for (i in 0L..<2L) {
-            val id = if (i == 0L) "a" else "b"
-            val person = ui.author(id) ?: continue
-            val name = displayName(person.aiString("name"))
-            val pending = person.aiLong("pending")
-            val tag = if (person.aiBool("offline"))
-                "离线"
-            else if (pending > 0L) pending.toString() + " 项" else "在线"
-            buttons
-                .button(
-                    c, "source", name + " · " + tag,
-                    Rect(15.0 + i.toDouble() * (width + 6.0), 57.0, width, 31.0),
-                    on = id == ui.active, id = id
-                )
-        }
-        buttons.button(c, "name", "改署名", Rect(w - 76.0, 57.0, 60.0, 31.0))
-        val mine = ui.author(ui.active)?.aiLong("published") ?: 0L
-        val participants = ui.authors
+        val y = 266.0
+        c.drawRect(Rect(1.0, 52.0, w - 1.0, y - 52.0), Paint(Color.White))
+        val authors = ui.authors
+        var mine = 0L
+        var ai = 0L
         var total = 0L
-        var extra = ""
-        for (i in 0L..<participants.size) {
-            val id = participants[i].aiString("id")
-            val pending = participants[i].aiLong("published")
+        for (i in 0L..<authors.size) {
+            val person = authors[i]
+            val pending = person.aiLong("pending")
             total += pending
-            if (id == "ai" && pending > 0L) extra = id
+            if (person.aiString("id") == ui.active) mine = pending
+            if (person.aiString("id") == "ai") ai = pending
         }
+        val name = displayName(ui.state.aiString("name"))
+        val status = if (total == 0L)
+            name + "  ·  暂无待提交的修改"
+        else if (ai > 0L)
+            "待提交  " + name + " " + mine.toString() + " 项  ·  AI " + ai.toString() + " 项"
+        else
+            name + "  ·  待提交 " + total.toString() + " 项"
+        buttons.label(c, status, 16.0, 65.0, w - 98.0, ink, 12.5, true)
+        buttons.button(c, "name", "改署名", Rect(w - 80.0, 58.0, 64.0, 31.0))
+        buttons
+            .button(
+                c, "cue", "预览引用", Rect(w - 91.0, 142.0, 75.0, 35.0),
+                enabled = ui.reference.committedText.trim() != ""
+            )
+        val part = (w - 44.0) / 3.0
+        buttons
+            .button(
+                c, "commit", "提交我的", Rect(16.0, 188.0, part, 32.0), primary = true,
+                enabled = mine > 0L
+            )
+        val middle = Rect(22.0 + part, 188.0, part, 32.0)
+        if (ai > 0L)
+            buttons.button(c, "commit", "提交 AI", middle, on = true, id = "ai")
+        else
+            buttons.button(c, "partner", "AI 协作", middle, on = true)
+        buttons
+            .button(
+                c, "all", "提交整稿", Rect(w - part - 16.0, 188.0, part, 32.0),
+                on = true, enabled = total > 0L
+            )
+        val summary = ui.state.aiString("division")
+        buttons
+            .label(
+                c, if (summary == "") "当前段落分工" else summary,
+                16.0, 236.0, w - 166.0, revisionMuted, 12.0
+            )
+        buttons.button(c, "take", "我来写", Rect(w - 148.0, 230.0, 68.0, 29.0))
+        buttons
+            .button(
+                c, "return", "交回", Rect(w - 74.0, 230.0, 58.0, 29.0),
+                enabled = ui.state.aiLong("taken") > 0L
+            )
         val head = ui.state.aiString("head")
-        if (ui.offline) {
-            buttons
-                .label(
-                    c, if (ui.conflict) "同一处已有新内容" else "当前作者离线编辑中",
-                    16.0, 103.0, w - 116.0, revisionWarning, 12.5, true
-                )
-            buttons.button(c, "discard", "放弃离线稿", Rect(w - 101.0, 96.0, 85.0, 29.0))
-            if (ui.confirm == "discard") {
-                buttons.button(c, "cancel", "取消", Rect(16.0, 181.0, 64.0, 32.0))
-                buttons
-                    .button(
-                        c,
-                        "discard",
-                        "确认丢弃并回到共同稿",
-                        Rect(w - 187.0, 181.0, 171.0, 32.0),
-                        on = true
-                    )
-            } else if (ui.conflict) {
-                buttons
-                    .button(
-                        c,
-                        "compare",
-                        "对照原文和离线稿",
-                        Rect(16.0, 181.0, w - 132.0, 32.0),
-                        primary = true,
-                        id = "current"
-                    )
-                buttons.button(c, "join", "重新对照", Rect(w - 106.0, 181.0, 90.0, 32.0))
-            } else
-                buttons
-                    .button(c, "join", "重新上线并提交", Rect(16.0, 181.0, w - 32.0, 32.0), primary = true)
-        } else {
-            val counts = if (total == 0L)
-                "已与 " + head + " 同步"
-            else
-                "待提交 " + total.toString() + " 项  ·  我的 " + mine.toString() + " 项"
-            buttons.label(c, counts, 16.0, 103.0, w - 116.0, revisionMuted, 12.5)
-            buttons.button(c, "offline", "离线编辑", Rect(w - 99.0, 96.0, 83.0, 29.0))
-            buttons
-                .button(
-                    c, "cue", "预览引用", Rect(w - 91.0, 177.0, 75.0, 35.0),
-                    enabled = ui.reference.committedText.trim() != ""
-                )
-            val part = (w - 44.0) / 3.0
-            buttons
-                .button(
-                    c, "commit", "提交我的", Rect(16.0, 225.0, part, 32.0), primary = true,
-                    enabled = mine > 0L, id = ui.active
-                )
-            if (extra != "")
-                buttons
-                    .button(
-                        c, "commit", "提交 AI", Rect(22.0 + part, 225.0, part, 32.0),
-                        on = true, id = extra
-                    )
-            else
-                buttons
-                    .button(c, "partner", "AI 协作", Rect(22.0 + part, 225.0, part, 32.0), on = true)
-            buttons
-                .button(
-                    c, "all", "提交整稿", Rect(w - part - 16.0, 225.0, part, 32.0),
-                    on = true, enabled = total > 0L
-                )
-        }
-        val showAreas = !ui.offline && h >= 490.0
-        if (showAreas) {
-            val summary = ui.state.aiString("division")
-            buttons
-                .label(
-                    c,
-                    if (summary == "") "当前段落分工" else summary,
-                    16.0,
-                    274.0,
-                    w - 166.0,
-                    revisionMuted,
-                    12.0
-                )
-            buttons.button(c, "take", "我来写", Rect(w - 148.0, 268.0, 68.0, 29.0))
-            buttons
-                .button(
-                    c,
-                    "return",
-                    "交回",
-                    Rect(w - 74.0, 268.0, 58.0, 29.0),
-                    enabled = ui.state.aiLong("taken") > 0L
-                )
-        }
-        val y = if (ui.offline) 228.0 else if (showAreas) 302.0 else 271.0
         buttons.label(c, "版本记录", 16.0, y + 10.0, 88.0, ink, 13.5, true)
         buttons.label(c, "最新  " + head, 104.0, y + 11.0, w - 120.0, wordBlue, 12.0, true)
         timeline(c, Rect(1.0, y + 37.0, w - 1.0, h - 49.0 - y - 37.0))
@@ -546,48 +465,17 @@ internal class CollaborationCanvas(private val ui: CollaborationUi) {
         else if (ui.previewDate == "") "只读  ·  可选取文字复制" else "只读  ·  " + ui.previewDate
         buttons.label(c, meta, 16.0, 87.0, w - 32.0, wordBlue, 12.0, true)
         val at = h - 92.0
-        if (ui.confirm == "restore") {
+        if (ui.confirmingRestore) {
             buttons.label(c, "用此版替换当前稿，作为新编辑", 16.0, at - 24.0, w - 32.0, revisionWarning)
             buttons.button(c, "cancel", "取消", Rect(16.0, at, 64.0, 31.0))
             buttons.button(c, "restore", "确认恢复", Rect(w - 116.0, at, 100.0, 31.0), on = true)
         } else {
-            buttons.button(c, "copy", "复制引用", Rect(16.0, at, 76.0, 31.0), id = ref)
-            if (!ui.offline) {
+            if (ref != "") {
+                buttons.button(c, "copy", "复制引用", Rect(16.0, at, 76.0, 31.0), id = ref)
                 buttons.button(c, "use", "附到说明", Rect(99.0, at, 76.0, 31.0), on = true)
-                if (ui.target != "")
-                    buttons.button(c, "restore", "恢复此版", Rect(w - 96.0, at, 80.0, 31.0))
             }
-        }
-    }
-    private fun compare(c: Canvas, w: Double, h: Double) {
-        val keys = ["base", "current", "draft"]
-        val labels = ["断开前", "共同稿", "离线稿"]
-        val part = (w - 44.0) / 3.0
-        for (i in 0L..<labels.size)
-            buttons
-                .button(
-                    c, "compare", labels[i], Rect(
-                        16.0 + (part + 6.0) * i.toDouble(),
-                        60.0,
-                        part,
-                        29.0
-                    ),
-                    on = keys[i] == ui.compare, id = keys[i]
-                )
-        buttons
-            .label(
-                c, "在此改定全文  ·  改动范围沿用起点格式", 16.0,
-                105.0 + comparisonHeight(h), w - 32.0, revisionMuted
-            )
-        val pos = h - 92.0
-        if (ui.confirm == "resolve") {
-            buttons.button(c, "cancel", "取消", Rect(16.0, pos, 70.0, 31.0))
-            buttons
-                .button(c, "resolve", "确认提交合稿", Rect(w - 132.0, pos, 116.0, 31.0), primary = true)
-        } else {
-            buttons.button(c, "back", "返回离线稿", Rect(16.0, pos, 94.0, 31.0))
-            buttons
-                .button(c, "resolve", "以合稿重新上线", Rect(w - 151.0, pos, 135.0, 31.0), primary = true)
+            if (ui.target != "")
+                buttons.button(c, "restore", "恢复此版", Rect(w - 96.0, at, 80.0, 31.0))
         }
     }
 }

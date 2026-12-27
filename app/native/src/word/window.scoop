@@ -394,7 +394,6 @@ private class WordSession(val bridge: OfficeBridge, val edits: WordEdits) {
                 !bridge.reading &&
                 actions.pad?.input?.range ==
                 None &&
-                !collaboration.offline &&
                 !collaboration.composing
         },
         { rerender() }
@@ -1338,8 +1337,7 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
     private fun wordBand(w: Double): OfficeBand {
         val b = OfficeBand(w, wordBlue, Color(0.864, 0.921, 0.993))
         if (assistant.host.busy && !assistant.open) b.quick("stop-all", "全部停下", 78.0, true)
-        val authors = session.collaboration
-        b.quick("collaboration", authors.badge, 92.0, authors.open || authors.offline)
+        b.quick("collaboration", "协作", 62.0, session.collaboration.open)
         b.quick("assistant", if (assistant.open) "收起 AI" else "AI 助手", 78.0, assistant.open)
         if (w >= 745.0) {
             b.quick("下一页", "下一页", 62.0)
@@ -1417,12 +1415,7 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
             return
         }
         if (name == "assistant") {
-            if (assistant.canAct)
-                assistant.toggle()
-            else if (session.collaboration.offline)
-                session.bridge.notify("请先回到共同稿再使用 AI")
-            else
-                session.bridge.notify("请先完成当前输入")
+            if (assistant.canAct) assistant.toggle() else session.bridge.notify("请先完成当前输入")
             return
         }
         if (prompting) {

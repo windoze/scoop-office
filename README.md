@@ -24,9 +24,9 @@
 
 ## 协作与版本历史
 
-在桌面或网页的文字工作区打开[《风起五丈原》协作稿](docs/examples/风起五丈原.wordlite)，点「协作」。在同一窗口切换甲、乙，继续编辑同一份稿子。每位作者保留自己的光标，AI 写入也会独立署名。可以分别提交各自的修改，查看某一版的全文，或对照两份稿子合并离线修改。
+在文字工作区打开[《风起五丈原》协作稿](docs/examples/风起五丈原.wordlite)，点「协作」即可查看自己和 AI 助手各自的修改、预览引用、恢复旧版。新文档默认以「我」署名，助手开始读写时会在页边显示自己的光标。你可以标记自己负责的段落，让助手继续写其他部分。
 
-要保留署名、版本、待提交修改和离线稿，请在协作面板保存或下载 `.wordlite`。只需分享正文可导出 DOCX。详见[协作试用指南与三份样稿](docs/collaboration.md)。
+在协作面板保存或下载 `.wordlite` 可保留署名、版本和待提交修改。只需分享正文可导出 DOCX 或 PDF。目前支持本地用户与 AI 协作。详见[协作指南和样稿](docs/collaboration.md)。
 
 ## 和 AI 一起写稿
 
@@ -86,13 +86,13 @@ python3 scripts/native.py --bundle
 
 ```sh
 scoopup target add aarch64-unknown-linux-ohos --skip-docs
-scoop install scoop:scoop-hmos:0.1.0
+scoop install scoop:scoop-hmos:0.1.1
 export SCOOP_HMOS_HOME="$HOME/repos/command-line-tools"
 python3 scripts/harmony.py --check
 python3 scripts/harmony.py
 ```
 
-构建脚本把工程放在 `build/hmos-office`，在 `dist/harmonyos` 生成未签名的 HAP。模拟器启动后可用下面的命令查看设备并指定安装目标。请按实际设备 ID 调整最后一行。真机或上架需要使用自己的签名和发布配置。
+构建脚本通过 `scoop-hmos` 的 `desktop` 模板生成原生宿主，把工程放在 `build/hmos-office`，在 `dist/harmonyos` 生成未签名的 HAP。模拟器启动后可用下面的命令查看设备并指定安装目标。请按实际设备 ID 调整最后一行。真机或上架需要使用自己的签名和发布配置。
 
 ```sh
 "$SCOOP_HMOS_HOME/bin/Emulator" -start Desktop_2in1
@@ -125,7 +125,7 @@ python3 -m http.server --directory build/web
 ## 代码分层
 
 - [共享模型与格式](vendor/scoop-text) 提供文档历史、协作接口、排版和导入导出。
-- [协作编辑](app/collaboration/src) 提供署名、分工、版本、提交和离线合稿。桌面与网页共用[模型工具和提示词](app/collaboration/src/partner-tools.scoop)，对话不进入文档历史。
+- [协作编辑](app/collaboration/src) 提供本地用户与 AI 的署名、分工、提交、引用和版本恢复。桌面与网页共用[模型工具和提示词](app/collaboration/src/partner-tools.scoop)，对话不进入文档历史。
 - [模型客户端](app/assistant/client.scoop) 在桌面和网页复用协议、工具历史和流式请求。浏览器端在独立 Worker 运行 Wasm 客户端。
 - [原生工作区](app/native/src) 分为文字、表格、演示三个模块，窗口负责调度、系统文件对话框和异步读写。关闭前逐文档核对保存点。
 - [网页工作区](app/web) 独立管理浏览器输入、下载、后台任务和多工作区交互。网页按发起下载的快照设置保存点。

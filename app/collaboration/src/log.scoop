@@ -12,13 +12,6 @@ internal class Contributor(val id: String, var name: String) {
     var port = ""
     var observingOnly = false
     var focus = collapsed(0L)
-    var local: LocalDraft? = None
-}
-
-internal class LocalDraft(val base: Story, val start: Long) {
-    var doc = base
-    var changes = LinearHistory(base.input.text)
-    var conflictAt = -1L
 }
 
 internal fun requireWork(ok: Boolean, why: String) {
@@ -122,16 +115,16 @@ internal class WordLog(initial: Story) {
     val authors = ArrayList<Contributor>()
     val revisions = HashMap<Long, Story>()
     val rich = HashMap<Long, Story>()
-    var active = Contributor("a", "甲")
+    val active = Contributor("local", "我")
+    // Private drafts from an older file can be recovered explicitly. They
+    // do not become active authors, commits or reference targets.
+    val recovered = ArrayList<Story>()
     var live = initial
     var version = 0L
     var metadata = 0L
-    val visible: Story get() = active.local?.doc ?: live
-    val focus: EditorSelection get() = active.focus
 
     init {
         authors.add(active)
-        authors.add(Contributor("b", "乙"))
         revisions[0L] = initial
     }
 
@@ -142,12 +135,10 @@ internal class WordLog(initial: Story) {
     }
 
     fun byline(who: String): Contributor {
-        if (who == "" || who == "local") return active
-        val assistant = who.startsWith("assistant-")
-        val id = if (assistant) "ai" else "external-" + who
+        if (!who.startsWith("assistant-")) return active
         for (a in authors)
-            if (a.id == id) return a
-        val a = Contributor(id, if (assistant) "AI 助手" else who)
+            if (a.id == "ai") return a
+        val a = Contributor("ai", "AI 助手")
         a.observingOnly = true
         authors.add(a)
         return a
@@ -163,32 +154,13 @@ internal class WordLog(initial: Story) {
         span: ByteRange? = None
     ) {
         version += 1L
-        val draft = active.local
-        val opaque = richChange(visible, doc, kind, steps)
-        if (draft?.start != None) {
-            val local = draft!!
-            val _ = local.changes.record(active.id, active.name, doc.input.text, steps, opaque)
-            local.doc = doc
-            local.conflictAt = -1L
-            metadata += 1L
-            return
-        }
+        val opaque = richChange(live, doc, kind, steps)
         val owner = byline(who)
-        append(owner, doc, steps, opaque, span)
-    }
-
-    private fun append(
-        owner: Contributor,
-        doc: Story,
-        steps: Array<TextSplice>,
-        opaque: Boolean,
-        span: ByteRange? = None
-    ) {
         val id = line.record(owner.id, owner.name, doc.input.text, steps, opaque)
         owner.observingOnly = false
         if (id > 0L && (line.lastEdit?.opaque ?: false)) rich[id] = doc
         for (a in authors)
-            if (a !== active && a.local?.start == None) a.focus = mappedFocus(a.focus, steps, doc)
+            if (a !== active) a.focus = mappedFocus(a.focus, steps, doc)
         for (a in authors)
             a.activity.move(steps)
         val touched = if (steps.size > 0L)
@@ -275,83 +247,22 @@ internal class WordLog(initial: Story) {
         return if (added.size == 0L) "修改已抵消，无需新增版本" else "已提交到 C" + next.head.toString()
     }
 
-    private fun choose(editor: Editor, target: Contributor) {
-        requireWork(target.id == "a" || target.id == "b", "该来源由独立的编辑会话使用")
-        if (active === target) return
-        active.focus = editor.selection
-        active.activity.present = true
-        val exchange = active.local?.start != None || target.local?.start != None
-        active = target
-        editor.switchView(visible, focus, exchange)
-    }
-
     private fun commit(who: String, note: String, cue: String, time: String): String {
-        requireWork(active.local?.start == None, "请先合入离线稿，或切换到在线作者")
         if (who != "") {
             val _ = author(who)
         }
-        val refs: Array<LinearCue> = if (cue == "") [] else [LinearCue(cue, "based-on")]
-        return settle(who, note, refs, time, true)
-    }
-
-    private fun reconnect(
-        editor: Editor,
-        action: String,
-        text: String,
-        note: String,
-        time: String
-    ): String {
-        val draft = active.local ?: throw IllegalArgumentException(Some("当前没有离线稿"))
-        val discard = action == "discard"
-        var replacement = live
-        var edits: Array<TextSplice> = []
-        var opaque = false
-        if (action == "resolve") {
-            requireWork(draft.conflictAt == line.revision, "共同稿已更新，请重新对照两份文字")
-            requireWork(
-                live.changes.size == 0L && live.input.objects.size == 0L,
-                "请先在共同稿中处理已有修订或内联对象"
-            )
-            val patches = linearDelta(live.input.text, text)
-            replacement = replayText(live, patches)
-            edits = Array<TextSplice>(patches.size) { i -> patches[i].splice }
-        } else if (!discard) {
-            val local = draft.changes.fork()
-            val net = local.commit()
-            if (net.size > 0L && saveStory(live) != saveStory(draft.doc)) {
-                val batch = net[0L]
-                val plan = line.plan(draft.start, batch.patches)
-                for (e in batch.edits)
-                    if (e.opaque) opaque = true
-                if (line.revision == draft.start) {
-                    replacement = draft.doc
-                    edits = if (opaque)
-                        storyDelta(live, replacement)
-                    else
-                        Array<TextSplice>(batch.patches.size) { i -> batch.patches[i].splice }
-                } else if (!opaque && plan?.size != None && live.changes.size == 0L) {
-                    val patches = plan!!
-                    replacement = replayText(live, patches)
-                    edits = Array<TextSplice>(patches.size) { i -> patches[i].splice }
-                } else {
-                    if (draft.conflictAt != line.revision) {
-                        draft.conflictAt = line.revision
-                        metadata += 1L
-                        version += 1L
-                    }
-                    throw IllegalArgumentException(Some("原文已经变化，请对照共同稿和离线稿，改定后再提交"))
-                }
+        // Pending edits from older archives retain their original bylines.
+        // Commit them together without attributing them to the new user.
+        var owner = who
+        if (who == active.id) {
+            var hasAI = false
+            for (e in line.pending) {
+                if (e.actor == "ai") hasAI = true else if (e.actor != active.id) owner = ""
             }
+            requireWork(owner != "" || !hasAI, "还有旧稿修改，请先提交 AI 的修改或提交整稿")
         }
-        active.local = None
-        val changed = saveStory(replacement) != saveStory(live)
-        if (changed) append(active, replacement, edits, opaque)
-        active.focus = mappedFocus(editor.selection, storyDelta(draft.doc, live), live)
-        editor.switchView(live, active.focus, true)
-        metadata += 1L
-        if (discard) return "已放弃离线稿"
-        if (!changed) return "已回到共同稿，没有新增修改"
-        return settle(active.id, note, [], time, true)
+        val refs: Array<LinearCue> = if (cue == "") [] else [LinearCue(cue, "based-on")]
+        return settle(owner, note, refs, time, true)
     }
 
     fun command(
@@ -371,17 +282,11 @@ internal class WordLog(initial: Story) {
             if (action == "show" || action == "cue") return readVersion(action, value)
             requireWork(editor.marked == None, "请先完成正在输入的文字")
             if (action == "activity" || action == "take" || action == "return") {
-                requireWork(active.local?.start == None, "请先回到共同稿")
                 if (action == "activity") return activity(editor.range, line.revision)
                 return assign(active, editor.range, action)
             }
             val stamp = if (time != "") time else workClock()
             val result = when (action) {
-                case "source" -> {
-                    choose(editor, author(value))
-                    "正在以「" + active.name + "」编辑"
-                }
-
                 case "rename" -> {
                     val label = value.trim()
                     requireWork(label != "" && label.charLength <= 64L, "请填写 1 至 64 个字的署名")
@@ -395,7 +300,6 @@ internal class WordLog(initial: Story) {
                 case "all" -> commit("", note, cue.trim(), stamp)
 
                 case "restore" -> {
-                    requireWork(active.local?.start == None, "请先合入离线稿")
                     val snapshot = versionStory(value)
                     requireWork(saveStory(snapshot) != saveStory(live), "当前稿与该版本一致")
                     editor.useRevision(snapshot)
@@ -403,18 +307,6 @@ internal class WordLog(initial: Story) {
                     "已恢复为新的待提交修改，可撤销"
                 }
 
-                case "offline" -> {
-                    requireWork(active.local?.start == None, "当前已在离线稿中")
-                    active.focus = editor.selection
-                    active.local = Some(LocalDraft(live, line.revision))
-                    editor.switchView(live, active.focus, true)
-                    metadata += 1L
-                    "已开始离线编辑，其他作者仍可修改共同稿"
-                }
-
-                case "join" -> reconnect(editor, action, value, note, stamp)
-                case "resolve" -> reconnect(editor, action, value, note, stamp)
-                case "discard" -> reconnect(editor, action, value, note, stamp)
                 else -> throw IllegalArgumentException(Some("无法识别的协作操作"))
             }
             version += 1L
@@ -427,6 +319,8 @@ internal class WordLog(initial: Story) {
     fun versionStory(id: String): Story {
         for (c in line.commits)
             if ("C" + c.id.toString() == id) return revisions[c.id]!!
+        for (i in 0L..<recovered.size)
+            if (recoveryId(i) == id) return recovered[i]
         throw IllegalArgumentException(Some("找不到指定版本"))
     }
 }

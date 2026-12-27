@@ -8,10 +8,7 @@ import scoop.window.*
 
 /** Discover and decode system faces while the platform creates the window.
  * Only the immutable font template moves to the UI thread. */
-internal class WindowStart(
-    doc: Story,
-    loadFonts: (Story) -> SkiaFonts = { story -> officeFonts(story) }
-) : Closeable {
+internal class WindowStart(doc: Story) : Closeable {
     private var fonts: SkiaFonts? = None
     private val lock = Mutex()
     private var completed = false
@@ -21,7 +18,7 @@ internal class WindowStart(
     private val loading = Thread
         .start {
             try {
-                fonts = Some(loadFonts(doc))
+                fonts = Some(officeFonts(doc))
             } catch (error: Throwable) {
                 failure = Some(error)
             }
@@ -145,8 +142,6 @@ internal class Desktop(
     val wake: () -> Unit,
     val shell: OfficeShell
 ) {
-    // Some hosts overlay system buttons directly on the client area and own all title gestures.
-    var titleButtonInset = 0.0
     var event: (ActiveApplication, ApplicationEvent) -> Unit = { _, _ -> Unit }
     var release: () -> Unit = {}
 }

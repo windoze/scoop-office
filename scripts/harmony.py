@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import tempfile
 import tomllib
 import zipfile
 
@@ -23,7 +24,7 @@ def update(path, **values):
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", "utf-8")
 
 
-def stage_harmony():
+def stage_harmony(executable):
     stage(PROJECT)
     # The host owns the event loop. Only the entry point and system services
     # differ from the main desktop Cone.
@@ -34,14 +35,24 @@ def stage_harmony():
     manifest.write_text(content, "utf-8")
     (PROJECT / "src/main.scoop").unlink()
     shutil.copytree(APP / "src", PROJECT / "src/hmos")
-    # Refresh staged host sources without evicting the native and Hvigor caches.
-    for subtree in (HOST / "AppScope", HOST / "entry/src"):
-        if subtree.exists():
-            shutil.rmtree(subtree)
-    shutil.copytree(APP / "project", HOST, dirs_exist_ok=True)
-    resources = HOST / "AppScope/resources/base/media"
-    resources.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(ROOT / "packaging/icon.png", resources / "app_icon.png")
+    # Regenerate the native host from scoop-hmos. Office owns only its AppScene,
+    # resources and minimum window size. Preserve the native and Hvigor caches.
+    with tempfile.TemporaryDirectory(dir=PROJECT) as temp:
+        template = Path(temp) / "office"
+        run(executable, "new", template, "--template", "desktop",
+            "--group", "scoop.examples.wordlite", "--name", "office",
+            "--bundle-id", "org.scooplang.office", "--label", "Scoop Office",
+            "--icon", ROOT / "packaging/icon.png", "--extended-title", "--print", "--internet")
+        shutil.copyfile(template / "src/host.scoop", PROJECT / "src/hmos/bridge.scoop")
+        for subtree in (HOST / "AppScope", HOST / "entry/src"):
+            if subtree.exists():
+                shutil.rmtree(subtree)
+        shutil.copytree(template / "hmos", HOST, dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("scoop.local.json"))
+    module = HOST / "entry/src/main/module.json5"
+    settings = json.loads(module.read_text("utf-8"))["module"]
+    settings["abilities"][0].update(minWindowWidth=800, minWindowHeight=560)
+    update(module, module=settings)
     licenses = HOST / "entry/src/main/resources/rawfile/licenses"
     licenses.mkdir(parents=True, exist_ok=True)
     for name in ["NOTICE.md", "packaging/Lucide-LICENSE.txt"]:
@@ -49,7 +60,7 @@ def stage_harmony():
     major, minor, patch = map(int, version.split("."))
     app = HOST / "AppScope/app.json5"
     values = json.loads(app.read_text("utf-8"))["app"]
-    values.update(versionCode=major * 1_000_000 + minor * 1000 + patch, versionName=version)
+    values.update(vendor="scoop", versionCode=major * 1_000_000 + minor * 1000 + patch, versionName=version)
     update(app, app=values)
     return version, values["bundleName"]
 
@@ -95,8 +106,8 @@ def main():
     cache = Path(os.environ.get("SCOOP_PACKAGE_CACHE_DIR", home / "packages")).resolve()
     executable = home / "commands" / ("scoop-hmos.exe" if os.name == "nt" else "scoop-hmos")
     if not executable.is_file() or not native.is_dir():
-        parser.error("Install scoop:scoop-hmos and set --tools to the HarmonyOS Command Line Tools root")
-    version, bundle = stage_harmony()
+        parser.error("Install scoop:scoop-hmos:0.1.1 or later and set --tools to the HarmonyOS Command Line Tools root")
+    version, bundle = stage_harmony(executable)
     for command in ("resolve", "fetch"):
         run(DRIVER, "pm", command, PROJECT, "--target", TARGET, "--package-cache-dir", cache,
             *(["--offline"] if args.offline else []))

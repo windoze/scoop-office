@@ -62,14 +62,12 @@ private class SuiteChrome(private val props: Props<OfficeFrame>, scope: Componen
     private val controls = officeControls(scope.nativeWindow)
     private val integrated: Boolean
         get() = when (controls) {
-            case Some(_) -> true;
-            case None -> app.desktop.titleButtonInset > 0.0
+            case Some(_) -> true
+            case None -> false
         }
     private val headerHeight: Double get() = if (integrated) 48.0 else 54.0
     private var leading = 0.0
-    private var frameRight = 0.0
-    private val trailing: Double
-        get() = if (frameRight > 0.0) frameRight else app.desktop.titleButtonInset
+    private var trailing = 0.0
     private var hot = ""
     private val area = scope.createArea(focusable = true)
     private fun hit(p: Point): String {
@@ -83,7 +81,7 @@ private class SuiteChrome(private val props: Props<OfficeFrame>, scope: Componen
         controls
             ?.observe(scope) { left, right ->
                 leading = left
-                frameRight = right
+                trailing = right
             }
         area.scope.defaultAction = { ctx, event ->
             val dest = when (ctx.localPosition) {

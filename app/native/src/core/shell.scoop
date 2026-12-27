@@ -15,10 +15,11 @@ private class OutputMenu(
 )
 
 internal class OfficeShell(private val window: Window) {
+    private val printer = OfficePrinter(window)
     private var dialog: FileDialogSession<Path>? = None
     private var picked: (Path) -> Unit = { _ -> Unit }
     private var output: OutputMenu? = None
-    val busy: Boolean get() = dialog?.id != None || output?.popup?.id != None
+    val busy: Boolean get() = dialog?.id != None || output?.popup?.id != None || printer.pending
 
     fun present(playing: Boolean, owned: Boolean): Boolean {
         var ownFullscreen = owned
@@ -84,14 +85,7 @@ internal class OfficeShell(private val window: Window) {
     }
 
     fun print(pages: PrintDocument, done: (String) -> Unit) {
-        val result = officePrintDialog(window, pages)
-        done(
-            when (result) {
-                case 1 -> "已完成打印操作"
-                case 0 -> "已取消打印"
-                else -> "无法完成打印，请尝试另存为 PDF"
-            }
-        )
+        printer.start(pages, done)
     }
 
     fun event(
@@ -105,7 +99,7 @@ internal class OfficeShell(private val window: Window) {
             case Window(_, WindowEvent.CloseRequested) -> quit()
             case FileDialogCompleted(_) -> completeDialog(announce)
             case PopupCompleted(val id, val result) -> outputSelected(id, result, command, announce)
-            else -> Unit
+            else -> printer.event(event)
         }
     }
 
@@ -147,6 +141,7 @@ internal class OfficeShell(private val window: Window) {
         active.requestExit()
     }
     fun close() {
+        printer.close()
         dialog?.cancel()
         output?.menu?.close()
     }

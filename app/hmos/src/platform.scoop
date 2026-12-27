@@ -1,144 +1,66 @@
 package scoop.examples.wordlite
 
-import scoop.collections.joinToString
 import scoop.document.view.PrintDocument
-import scoop.graphics.Rect
-import scoop.platform.fs.Path
+import scoop.ui.*
 import scoop.ui.style.fluent.fluentTheme
 import scoop.window.*
 
-internal fun officeControls(window: Window): OfficeFrameControls? = None
-
 internal fun sheetScrollTheme(): scoop.ui.style.Theme = fluentTheme()
 
-// Keep modal work on the ArkUI owner thread. Replies are consumed at the next
-// event boundary, never re-entering an in-progress edit from an ArkTS callback.
-internal class OfficeShell(private val host: HostApi, private val next: () -> Int) {
-    var wake: () -> Unit = {}
-    private var outstanding = 0
-    private var operation = 0
-    private var result = 0
-    private var response = ""
-    private var received = false
-    private var closing = false
-    private var terminating = false
-    private var picked: (Path) -> Unit = { _ -> Unit }
-    val busy: Boolean get() = outstanding != 0
-
-    private fun request(kind: Int, value: String, id: Int = 0): Boolean {
-        @Unsafe {
-            return value
-                .withUtf8Bytes { p, n ->
-                    @Unsafe {
-                        return@withUtf8Bytes host.request(host.environment, kind, id, p, n) != 0
-                    }
+/** ArkUI owns drag, double-click, resize and the three title buttons. */
+private class SystemFrame : OfficeFrameControls {
+    public override fun observe(scope: ComponentScope, changed: (Double, Double) -> Unit) {
+        scope.claimWindowFrame()
+        scope
+            .observeFrameMetrics { metrics ->
+                val area = metrics?.systemButtonArea ?: None
+                val right = when (area) {
+                    case Some(val box) -> metrics!!.metrics.logicalSize.width - box.origin.x + 8.0
+                    case None -> 0.0
                 }
-        }
-    }
-
-    private fun start(kind: Int, value: String) {
-        val id = next()
-        if (!request(kind, value, id)) throw IllegalStateException(Some("系统服务不可用"))
-        outstanding = id
-        operation = kind
-    }
-
-    fun pick(
-        active: ActiveApplication,
-        name: String?,
-        extensions: Array<String>,
-        done: (Path) -> Unit
-    ) {
-        val types = extensions.joinToString(",")
-        when (name) {
-            case Some(val file) -> start(2, types + "\n" + file)
-            case None -> start(1, types)
-        }
-        picked = done
-    }
-
-    fun menu(app: ActiveApplication, box: Rect) {
-        start(3, "")
-    }
-
-    fun print(pages: PrintDocument, done: (String) -> Unit) {
-        val id = next()
-        val pdf = pages.pdf()
-        @Unsafe {
-            pdf
-                .withDataPointer { p, n ->
-                    @Unsafe {
-                        if (host.request(host.environment, 4, id, p.cast<UInt8>(), n) == 0)
-                            throw IllegalStateException(Some("打印服务不可用"))
-                    }
-                }
-        }
-        outstanding = id
-        operation = 4
-        done("正在打开系统打印…")
-    }
-
-    fun title(text: String) {
-        val _ = request(5, text)
-    }
-
-    fun present(playing: Boolean, owned: Boolean): Boolean {
-        if (playing == owned) return owned
-        return request(7, if (playing) "enter" else "leave") && playing
-    }
-
-    fun exit(active: ActiveApplication) {
-        if (!terminating) terminating = request(6, "")
-    }
-
-    fun receive(id: Int, status: Int, value: String) {
-        if (id == 0)
-            closing = true
-        else if (outstanding == id && !received) {
-            received = true
-            result = status
-            response = value
-        } else
-            return
-        wake()
-    }
-
-    fun event(
-        event: ApplicationEvent,
-        quit: () -> Unit,
-        command: (String) -> Unit,
-        announce: (String) -> Unit
-    ) {
-        when (event) {
-            case AboutToWait -> Unit
-            else -> return
-        }
-        if (closing) {
-            closing = false
-            quit()
-        }
-        if (!received) return
-        received = false
-        outstanding = 0
-        val path = picked
-        picked = { _ -> Unit }
-        val value = response
-        response = ""
-        if (result < 0)
-            announce(value)
-        else if (result > 0)
-            when (operation) {
-                1, 2 -> path(Path.fromString(value))
-                3 -> if (value == "print" || value == "pdf") command(value)
-                4 -> announce(value)
-                else -> Unit
+                changed(0.0, right)
+                scope.requestFrame()
             }
-        else if (operation == 4) announce("已取消打印")
+    }
+
+    public override fun drag(window: Window, twice: Boolean) {}
+    public override fun menu(window: Window): Boolean = false
+}
+
+internal fun officeControls(window: Window): OfficeFrameControls? = Some(SystemFrame())
+
+internal class OfficePrinter(private val window: Window) {
+    private var session: PrintSession? = None
+    private var finish: (String) -> Unit = { _ -> Unit }
+    val pending: Boolean get() = session?.id != None
+
+    fun start(pages: PrintDocument, done: (String) -> Unit) {
+        session = Some(window.printPdf(pages.pdf()))
+        finish = done
+    }
+
+    fun event(event: ApplicationEvent) {
+        when (event) {
+            case PrintCompleted(val id, val result) -> {
+                if (session?.id != Some(id)) return
+                val done = finish
+                close()
+                done(
+                    when (result) {
+                        case Presented -> "已打开系统打印预览"
+                        case Cancelled -> "已取消打印"
+                        case Failed(_) -> "无法完成打印，请尝试另存为 PDF"
+                    }
+                )
+            }
+
+            else -> Unit
+        }
     }
 
     fun close() {
-        outstanding = 0
-        wake = {}
-        picked = { _ -> Unit }
+        session?.close()
+        session = None
+        finish = { _ -> Unit }
     }
 }

@@ -1,6 +1,8 @@
 package scoop.examples.wordlite
 
 import scoop.document.editing.SaveHistory
+import scoop.document.view.PrintDocument
+import scoop.graphics.text.FontCollection
 import scoop.office.OfficeFile
 import scoop.ui.View
 
@@ -9,6 +11,7 @@ internal interface OfficePane {
     public val history: SaveHistory
     public fun view(): View
     public fun snapshot(): OfficeFile
+    public fun printDocument(fonts: FontCollection): PrintDocument
     public fun modeChanged()
     public fun close()
 }
@@ -26,6 +29,7 @@ internal class OfficeBridge(
     val studio: Studio get() = desktop.studio
     var reading = false
     var commitDraft: () -> Unit = {}
+    var saveWorkingCopy: () -> Unit = {}
     fun changed() {
         modified()
     }

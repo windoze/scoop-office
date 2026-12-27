@@ -1,0 +1,290 @@
+package scoop.examples.wordlite
+
+import scoop.asyncio.*
+import scoop.json.*
+import scoop.platform.memory.NativeByteBuffer
+import scoop.platform.concurrent.Thread
+import scoop.platform.time.MonotonicTimeSource
+import scoop.platform.time.sleep
+import scoop.platform.net.IpAddress
+import scoop.platform.net.SocketAddress
+import scoop.platform.system.PlatformException
+import scoop.test.*
+import scoop.text.*
+import scoop.time.Duration
+
+private const val passage = "甲方同意，乙方同意。"
+
+private const val original = "未共享|甲方同意，乙方同意。|私密"
+
+private const val testKey = "office-loopback-test"
+
+/** The fixture handles one length-delimited JSON request per connection.
+ * Buffer bytes until the complete body arrives, including split UTF-8. */
+private suspend fun readChatRequest(peer: AsyncTcpStream): JsonValue {
+    val buffer = NativeByteBuffer.allocate(131072L)
+    try {
+        val head = ArrayList<Byte>()
+        while (true) {
+            if (buffer.readableBytes == 0L) assertTrue(peer.readInto(buffer) > 0L)
+            head.add(buffer.readByte())
+            val n = head.size
+            assertTrue(n < 16384L)
+            if (n >=
+                4L &&
+                head[n - 4L] ==
+                13.toByte() &&
+                head[n - 3L] ==
+                10.toByte() &&
+                head[n - 2L] ==
+                13.toByte() &&
+                head[n - 1L] ==
+                10.toByte()
+            )
+                break
+        }
+        val fields = String.fromUtf8(head.toArray()).lowercaseAscii()
+        assertTrue(fields.startsWith("post /v1/chat/completions http/1.1\r\n"))
+        assertTrue(fields.contains("authorization: bearer " + testKey + "\r\n"))
+        var length = 0L
+        for (line in fields.split("\r\n"))
+            if (line.startsWith("content-length:"))
+                length = line.substring(15L).trim().toLongOrNone() ?: 0L
+        assertTrue(length > 0L && length <= 98304L)
+        peer.readFully(buffer, length - buffer.readableBytes)
+        val text = String.fromUtf8(buffer.readBytes(length))
+        assertFalse(text.contains(testKey))
+        assertFalse(text.contains("未共享"))
+        assertFalse(text.contains("私密"))
+        val request = Json.parse(text)
+        assertTrue(request.aiBool("stream"))
+        assertEquals("office-fixture", request.aiString("model"))
+        return request
+    } finally {
+        buffer.close()
+    }
+}
+
+private suspend fun sendEvents(peer: AsyncTcpStream, data: String, missing: Long = 0L) {
+    val length = data.byteLength + missing
+    val bytes = (
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n" +
+            "Connection: close\r\nContent-Length: " +
+            length.toString() +
+            "\r\n\r\n" +
+            data
+    )
+        .toByteArray()
+    NativeByteBuffer
+        .allocate(bytes.size)
+        .use suspend { buffer ->
+            buffer.writeBytes(bytes)
+            peer.writeFully(buffer)
+        }
+}
+
+private fun event(delta: String, finish: String = "null"): String =
+    "data: {\"id\":\"turn\",\"choices\":[{\"index\":0,\"delta\":" +
+        delta +
+        ",\"finish_reason\":" +
+        finish +
+        "}]}\n\n"
+
+private val toolEnd = event("{}", "\"tool_calls\"") + "data: [DONE]\n\n"
+
+private val reply = event("{\"role\":\"assistant\",\"content\":\"等待确认\"}", "\"stop\"") +
+    "data: [DONE]\n\n"
+
+/** The listener has its own event loop. The UI owner remains synchronous
+ * just like the desktop event pump and never runs inside a network Job. */
+private fun withChatFixture(
+    serve: suspend (AsyncTcpListener) -> Unit,
+    startChat: Boolean = true,
+    manuscript: String? = None,
+    test: (WordAssistantHost, Editor) -> Unit
+) {
+    val port = AtomicLong(0L)
+    val server = Thread
+        .start {
+            val loop = eventLoop()
+            loop
+                .run suspend {
+                    val timeout = launch suspend {
+                        loop.sleep(Duration.seconds(12L))
+                        fail(Some("local assistant stream timed out"))
+                    }
+                    try {
+                        loop
+                            .listenTcp(SocketAddress(IpAddress.IPV4_LOOPBACK, 0))
+                            .useAsync suspend { listener ->
+                                port.store(listener.localAddress.port.toLong())
+                                serve(listener)
+                            }
+                    } finally {
+                        timeout.cancel()
+                        timeout.join()
+                    }
+                }
+        }
+    try {
+        val deadline = MonotonicTimeSource.now() + Duration.seconds(12L)
+        while (port.load() == 0L && !server.isFinished && MonotonicTimeSource.now() < deadline)
+            sleep(Duration.milliseconds(2L))
+        assertTrue(port.load() > 0L)
+        val url = "http://127.0.0.1:" + port.load().toString()
+        val editor = Editor(wordExample(true))
+        val document = manuscript ?: original
+        if (document != "") editor.type(document)
+        editor.saveHistory.markSaved()
+        if (manuscript == None) {
+            val first = "未共享|".byteLength
+            editor.select(ByteRange(first, first + passage.byteLength))
+        } else
+            editor.select(ByteRange(0L, 0L))
+        val host = WordAssistantHost(editor, {}, {}, {})
+        try {
+            host.configure(url, "office-fixture", testKey)
+            if (startChat) {
+                assertTrue(host.send("仅改第二处用词"))
+            }
+            test(host, editor)
+        } finally {
+            host.close()
+        }
+    } finally {
+        server.join()
+    }
+}
+
+private fun pollUntil(host: WordAssistantHost, ready: () -> Boolean) {
+    val deadline = MonotonicTimeSource.now() + Duration.seconds(12L)
+    while (host.busy && !ready() && MonotonicTimeSource.now() < deadline) {
+        sleep(Duration.milliseconds(2L))
+        host.poll()
+    }
+    assertTrue(ready(), Some(host.status))
+}
+
+private fun wireTool(name: String, args: String): String = event(
+    "{\"role\":\"assistant\",\"reasoning_content\":\"fixture-private-delta\",\"tool_calls\":[{\"index\":0,\"id\":\"step-" +
+        name +
+        "\",\"type\":\"function\",\"function\":{\"name\":\"" +
+        name +
+        "\",\"arguments\":" +
+        Json.stringify(aiText(args)) +
+        "}}]}"
+)
+
+@Test private class NativeAssistantStream {
+    @Test fun normalSendFetchesOnlyRequestedSelectionAndSignsTheEdit() {
+        withChatFixture(
+            suspend { listener ->
+                listener
+                    .accept()
+                    .useAsync suspend { peer ->
+                        val request = readChatRequest(peer)
+                        assertFalse(Json.stringify(request).contains(passage))
+                        assertTrue(Json.stringify(request).contains("仅改第二处用词"))
+                        sendEvents(peer, wireTool("doc_read", "{\"view\":\"selection\"}") + toolEnd)
+                    }
+                listener
+                    .accept()
+                    .useAsync suspend { peer ->
+                        val request = readChatRequest(peer)
+                        val messages = request["messages"]!!
+                        val entry = messages[messages.size - 1L]
+                        assertEquals("step-doc_read", entry.aiString("tool_call_id"))
+                        val content = entry["content"]!!
+                        val text = if (content.kind == JsonValueKind.Array)
+                            content[0L].aiString("text")
+                        else
+                            content.asString()
+                        val result = Json.parse(text)
+                        assertEquals(passage, result.aiString("selected"))
+                        assertFalse(result.containsKey("paragraphs"))
+                        val args = "{\"version\":" +
+                            result.aiLong("version").toString() +
+                            ",\"summary\":\"修改用词\",\"operations\":[{\"op\":\"replace_text\",\"paragraph\":1,\"quote\":\"乙方同意\",\"text\":\"乙方赞成\"}]}"
+                        sendEvents(peer, wireTool("doc_edit", args) + toolEnd)
+                    }
+                listener
+                    .accept()
+                    .useAsync suspend { peer ->
+                        val request = readChatRequest(peer)
+                        val messages = request["messages"]!!
+                        val entry = messages[messages.size - 1L]
+                        assertEquals("step-doc_edit", entry.aiString("tool_call_id"))
+                        assertFalse(Json.stringify(request).contains("fixture-private-delta"))
+                        sendEvents(peer, reply)
+                    }
+            }
+        ) { host, editor ->
+            pollUntil(host) { !host.busy }
+            assertEquals("未共享|甲方同意，乙方赞成。|私密", editor.doc.text())
+            assertEquals("note", host.rows[1L].role)
+            assertTrue(host.rows[1L].id.startsWith("C"))
+            assertEquals("等待确认", host.rows[2L].text)
+            editor.undo()
+            assertEquals(original, editor.doc.text())
+        }
+    }
+
+    @Test fun truncatedToolArgumentsNeverEdit() {
+        withChatFixture(
+            suspend { listener ->
+                listener
+                    .accept()
+                    .useAsync suspend { peer ->
+                        val _ = readChatRequest(peer)
+                        sendEvents(peer, wireTool("doc_edit", "{}"), toolEnd.byteLength)
+                    }
+            }
+        ) { host, editor ->
+            pollUntil(host) { !host.busy }
+            assertTrue(host.status != "")
+            assertEquals(1L, host.rows.size)
+            assertEquals(original, editor.doc.text())
+            assertFalse(editor.saveHistory.isDirty)
+        }
+    }
+
+    @Test fun stoppingVisiblePartialTextAllowsANewTurn() {
+        val stopped = AtomicBoolean(false)
+        withChatFixture(
+            suspend { listener ->
+                listener
+                    .accept()
+                    .useAsync suspend { peer ->
+                        val _ = readChatRequest(peer)
+                        sendEvents(
+                            peer,
+                            event("{\"role\":\"assistant\",\"content\":\"正在检查\"}"),
+                            256L
+                        )
+                        while (!stopped.load())
+                            currentEventLoop().sleep(Duration.milliseconds(2L))
+                    }
+                listener
+                    .accept()
+                    .useAsync suspend { peer ->
+                        val request = readChatRequest(peer)
+                        assertFalse(Json.stringify(request).contains("正在检查"))
+                        sendEvents(peer, reply)
+                    }
+            }
+        ) { host, editor ->
+            pollUntil(host) { host.rows.size == 2L }
+            assertTrue(host.busy)
+            assertEquals("正在检查", host.rows[1L].text)
+            host.stop()
+            stopped.store(true)
+            assertFalse(host.busy)
+            assertEquals(1L, host.rows.size)
+            assertTrue(host.send("重新检查"))
+            pollUntil(host) { !host.busy }
+            assertEquals("等待确认", host.rows[2L].text)
+            assertEquals(original, editor.doc.text())
+            assertFalse(editor.saveHistory.isDirty)
+        }
+    }
+}

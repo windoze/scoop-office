@@ -6,10 +6,6 @@ import scoop.office.editing.*
 import scoop.office.pptx.*
 import scoop.text.*
 
-internal fun deckClamp(n: Double, low: Double, high: Double): Double = if (n < low)
-    low
-else if (n > high) high else n
-
 internal fun canEditLabel(shape: PptxShape): Boolean = shape.kind !=
     "object" &&
     shape.kind !=

@@ -6,6 +6,10 @@
 
 发布成功后，从 `scoop-lang/scoop-text` 的 main 分支运行 [Publish Office Lite](https://github.com/scoop-lang/scoop-text/actions/workflows/publish-word-lite.yml)。填写与本次 Release 一致的 `office_version`，使用不带 v 的版本号。此流程校验正式版的 SHA256SUMS 和静态资源，再更新[在线应用](https://registry.scoop-lang.org/artifacts/office-lite/index.html)及[旧版入口](https://registry.scoop-lang.org/artifacts/word-lite/index.html)。历史资源目录会保留，已打开的标签页可继续工作。
 
+### 单独更新网页版
+
+只发网页版时，使用通过 [CI](https://github.com/windoze/scoop-office/actions/workflows/ci.yml) 的同一提交及其 `office-wasm` 制品。将压缩包按 `Scoop-Office-0.4.0-wasm.1-wasm.zip` 形式命名，版本号为 `0.4.0-wasm.1`，最后的 `-wasm.zip` 是平台后缀。生成对应的 `SHA256SUMS`。将这两个文件作为该提交的 GitHub 预发布版本发布，保留现有桌面版下载。用上面的 Publish Office Lite 流程上线，`office_version` 填完整预发布版本号。
+
 ## 一次性配置
 
 [仓库变量](https://github.com/windoze/scoop-office/settings/variables/actions) 有两项。MACOS_SIGNING_IDENTITY 默认是 `Developer ID Application:`，用于匹配导入的唯一签名身份。MACOS_NOTARY_TIMEOUT 默认是 `35m`。

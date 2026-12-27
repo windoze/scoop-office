@@ -1,0 +1,432 @@
+package scoop.examples.wordlite
+
+import scoop.collections.*
+import scoop.document.editing.*
+import scoop.json.*
+import scoop.text.*
+import scoop.text.layout.*
+import scoop.text.layout.host.EditorSelection
+
+internal class Contributor(val id: String, var name: String) {
+    val activity = ContributorActivity()
+    var port = ""
+    var observingOnly = false
+    var focus = collapsed(0L)
+    var local: LocalDraft? = None
+}
+
+internal class LocalDraft(val base: Story, val start: Long) {
+    var doc = base
+    var changes = LinearHistory(base.input.text)
+    var conflictAt = -1L
+}
+
+internal fun requireWork(ok: Boolean, why: String) {
+    if (!ok) throw IllegalArgumentException(Some(why))
+}
+
+// Retain a snapshot only where plain text patches cannot reproduce the edit.
+// This includes all non-text commands, e.g. applying a style or changing page size.
+internal fun richChange(
+    before: Story,
+    after: Story,
+    kind: String,
+    steps: Array<TextSplice>
+): Boolean {
+    if (before.input.text == after.input.text || steps.size == 0L) return true
+    if (kind == "restore" || kind == "format" || kind == "paste") return true
+    if (kind == "accept" || kind == "direct") {
+        for (span in steps.resultRanges())
+            if (after.input.index.slice(span).contains('\n')) return true
+    }
+    if (before.changes.size >
+        0L ||
+        after.changes.size >
+        0L ||
+        before.input.objects.size !=
+        after.input.objects.size ||
+        before.notes.size !=
+        after.notes.size ||
+        before.paper.objects.size !=
+        after.paper.objects.size
+    )
+        return true
+    val edit = after.edit
+    if (steps.size == 1L && edit?.cut != None && edit!!.before === before.input) {
+        val at = steps[0L].result
+        if (at.end >
+            after.length ||
+            !after.input.index.isGrapheme(at.start) ||
+            !after.input.index.isGrapheme(at.end)
+        )
+            return true
+        if (at.start < at.end) {
+            val stamp = before.input.stamp
+            val actual = plainParagraph(stamp, "", after.input.styleAt(at.start))
+            val expected = plainParagraph(stamp, "", typingAt(before, steps[0L].removed.start))
+            if (!actual.sameContent(expected)) return true
+        }
+    } else if (kind != "accept" && kind != "direct") return true
+    return false
+}
+
+internal fun replayText(source: Story, patches: Array<TextPatch>): Story {
+    var doc = source
+    for (patch in patches) {
+        val pos = patch.range
+        val input = doc.input
+        input.index.check(pos)
+        requireWork(
+            patch.expected == None || patch.expected == Some(input.index.slice(pos)),
+            "所选原文已经改动"
+        )
+        for (o in input.objects)
+            requireWork(intersect(pos, o.range) == None, "改写范围含有内联对象，请先在编辑器中处理")
+        requireWork(!patch.replacement.contains('￼'), "无法用纯文字创建内联对象")
+        val replacement = plainParagraph(input.stamp, patch.replacement, typingAt(doc, pos.start))
+        doc = doc.replace(pos, replacement, input.stamp.revision + 1L)
+    }
+    return doc
+}
+
+internal fun mappedFocus(
+    old: EditorSelection,
+    edits: Array<TextSplice>,
+    doc: Story
+): EditorSelection {
+    // A remote insertion next to a selection must not become part of it.
+    // Map the range as a unit and preserve backwards selections.
+    val backwards = old.anchor.offset > old.cursor.offset
+    var span = ByteRange(
+        minSize(old.anchor.offset, old.cursor.offset),
+        maxSize(old.anchor.offset, old.cursor.offset)
+    )
+    for (edit in edits) {
+        span = edit.untouched(span) ?:
+            if (span.start == span.end) {
+                val pos = edit.map(span.start)
+                ByteRange(pos, pos)
+            } else
+                ByteRange(edit.map(span.start, Affinity.Upstream), edit.map(span.end))
+    }
+    val a = if (backwards) span.end else span.start
+    val b = if (backwards) span.start else span.end
+    return EditorSelection(
+        doc.input.index.snap(Position(minSize(a, doc.length))),
+        doc.input.index.snap(Position(minSize(b, doc.length)))
+    )
+}
+
+internal class WordLog(initial: Story) {
+    var line = LinearHistory(initial.input.text, workIdentity())
+    val authors = ArrayList<Contributor>()
+    val revisions = HashMap<Long, Story>()
+    val rich = HashMap<Long, Story>()
+    var active = Contributor("a", "甲")
+    var live = initial
+    var version = 0L
+    var metadata = 0L
+    val visible: Story get() = active.local?.doc ?: live
+    val focus: EditorSelection get() = active.focus
+
+    init {
+        authors.add(active)
+        authors.add(Contributor("b", "乙"))
+        revisions[0L] = initial
+    }
+
+    fun author(id: String): Contributor {
+        for (item in authors)
+            if (item.id == id) return item
+        throw IllegalArgumentException(Some("找不到协作者"))
+    }
+
+    fun byline(who: String): Contributor {
+        if (who == "" || who == "local") return active
+        val assistant = who.startsWith("assistant-")
+        val id = if (assistant) "ai" else "external-" + who
+        for (a in authors)
+            if (a.id == id) return a
+        val a = Contributor(id, if (assistant) "AI 助手" else who)
+        a.observingOnly = true
+        authors.add(a)
+        return a
+    }
+
+    // The editor calls this only on confirmed changes. IME preedit and previews
+    // do not enter either the common document or the serialized draft.
+    fun record(
+        doc: Story,
+        steps: Array<TextSplice>,
+        kind: String,
+        who: String,
+        span: ByteRange? = None
+    ) {
+        version += 1L
+        val draft = active.local
+        val opaque = richChange(visible, doc, kind, steps)
+        if (draft?.start != None) {
+            val local = draft!!
+            val _ = local.changes.record(active.id, active.name, doc.input.text, steps, opaque)
+            local.doc = doc
+            local.conflictAt = -1L
+            metadata += 1L
+            return
+        }
+        val owner = byline(who)
+        append(owner, doc, steps, opaque, span)
+    }
+
+    private fun append(
+        owner: Contributor,
+        doc: Story,
+        steps: Array<TextSplice>,
+        opaque: Boolean,
+        span: ByteRange? = None
+    ) {
+        val id = line.record(owner.id, owner.name, doc.input.text, steps, opaque)
+        owner.observingOnly = false
+        if (id > 0L && (line.lastEdit?.opaque ?: false)) rich[id] = doc
+        for (a in authors)
+            if (a !== active && a.local?.start == None) a.focus = mappedFocus(a.focus, steps, doc)
+        for (a in authors)
+            a.activity.move(steps)
+        val touched = if (steps.size > 0L)
+            steps.resultRanges()
+        else
+            [span ?: ByteRange(0L, doc.length)]
+        owner.activity.recent = Array<ByteRange>(minSize(8L, touched.size)) { i -> touched[i] }
+        owner.activity.revision = line.revision
+        if (steps.size > 0L || span != None && !(span!!.start == 0L && span!!.end == doc.length)) {
+            for (r in touched)
+                owner.activity.ink.add(r)
+        }
+        if (owner !== active && touched.size > 0L) {
+            owner
+                .observe(
+                    doc
+                        .input
+                        .index
+                        .snap(Position(minSize(doc.length, touched[touched.size - 1L].end)))
+                        .offset
+                )
+        }
+        live = doc
+    }
+
+    private fun project(
+        source: Story,
+        edits: Array<LinearEdit>,
+        net: Array<TextPatch>,
+        compose: Boolean
+    ): Story {
+        var pure = compose
+        for (e in edits)
+            if (e.opaque) pure = false
+        if (pure) return replayText(source, net)
+        var current = source
+        for (e in edits) {
+            current = rich[e.id] ?: replayText(current, e.patches)
+        }
+        return current
+    }
+
+    // Stage the linearization privately. The working copy and bylines are not
+    // touched until the new head and the remaining edits agree with live.
+    private fun settle(
+        id: String,
+        note: String,
+        cues: Array<LinearCue>,
+        time: String,
+        reorder: Boolean
+    ): String {
+        val next = line.fork()
+        val added = next.commit(id, note, cues, time, reorder = reorder)
+        val remaining = next.pending
+        val images = ArrayList<Story>()
+        var current = revisions[line.head]!!
+        for (c in added) {
+            current = if (remaining.size == 0L && c.id == next.head)
+                live
+            else
+                project(current, c.edits, c.patches, reorder)
+            requireWork(current.input.text == c.text, "无法还原提交的正文")
+            images.add(current)
+        }
+        val result = if (remaining.size == 0L)
+            current
+        else
+            project(current, remaining, next.netPending(), reorder)
+        // A paper or paragraph command can change a Story without replacing
+        // its text input. Compare the complete document after projection.
+        if ((remaining.size > 0L || added.size == 0L) && saveStory(result) != saveStory(live)) {
+            if (reorder) return settle(id, note, cues, time, false)
+            throw IllegalArgumentException(Some("格式仍需核对，已保留工作稿"))
+        }
+        if (added.size == 0L && remaining.size == line.pending.size) return "没有需要提交的修改"
+        for (i in 0L..<added.size)
+            revisions[added[i].id] = images[i]
+        for (c in added)
+            for (e in c.edits) {
+                val _ = rich.remove(e.id)
+            }
+        line = next
+        metadata += 1L
+        return if (added.size == 0L) "修改已抵消，无需新增版本" else "已提交到 C" + next.head.toString()
+    }
+
+    private fun choose(editor: Editor, target: Contributor) {
+        requireWork(target.id == "a" || target.id == "b", "该来源由独立的编辑会话使用")
+        if (active === target) return
+        active.focus = editor.selection
+        active.activity.present = true
+        val exchange = active.local?.start != None || target.local?.start != None
+        active = target
+        editor.switchView(visible, focus, exchange)
+    }
+
+    private fun commit(who: String, note: String, cue: String, time: String): String {
+        requireWork(active.local?.start == None, "请先合入离线稿，或切换到在线作者")
+        if (who != "") {
+            val _ = author(who)
+        }
+        val refs: Array<LinearCue> = if (cue == "") [] else [LinearCue(cue, "based-on")]
+        return settle(who, note, refs, time, true)
+    }
+
+    private fun reconnect(
+        editor: Editor,
+        action: String,
+        text: String,
+        note: String,
+        time: String
+    ): String {
+        val draft = active.local ?: throw IllegalArgumentException(Some("当前没有离线稿"))
+        val discard = action == "discard"
+        var replacement = live
+        var edits: Array<TextSplice> = []
+        var opaque = false
+        if (action == "resolve") {
+            requireWork(draft.conflictAt == line.revision, "共同稿已更新，请重新对照两份文字")
+            requireWork(
+                live.changes.size == 0L && live.input.objects.size == 0L,
+                "请先在共同稿中处理已有修订或内联对象"
+            )
+            val patches = linearDelta(live.input.text, text)
+            replacement = replayText(live, patches)
+            edits = Array<TextSplice>(patches.size) { i -> patches[i].splice }
+        } else if (!discard) {
+            val local = draft.changes.fork()
+            val net = local.commit()
+            if (net.size > 0L && saveStory(live) != saveStory(draft.doc)) {
+                val batch = net[0L]
+                val plan = line.plan(draft.start, batch.patches)
+                for (e in batch.edits)
+                    if (e.opaque) opaque = true
+                if (line.revision == draft.start) {
+                    replacement = draft.doc
+                    edits = if (opaque)
+                        storyDelta(live, replacement)
+                    else
+                        Array<TextSplice>(batch.patches.size) { i -> batch.patches[i].splice }
+                } else if (!opaque && plan?.size != None && live.changes.size == 0L) {
+                    val patches = plan!!
+                    replacement = replayText(live, patches)
+                    edits = Array<TextSplice>(patches.size) { i -> patches[i].splice }
+                } else {
+                    if (draft.conflictAt != line.revision) {
+                        draft.conflictAt = line.revision
+                        metadata += 1L
+                        version += 1L
+                    }
+                    throw IllegalArgumentException(Some("原文已经变化，请对照共同稿和离线稿，改定后再提交"))
+                }
+            }
+        }
+        active.local = None
+        val changed = saveStory(replacement) != saveStory(live)
+        if (changed) append(active, replacement, edits, opaque)
+        active.focus = mappedFocus(editor.selection, storyDelta(draft.doc, live), live)
+        editor.switchView(live, active.focus, true)
+        metadata += 1L
+        if (discard) return "已放弃离线稿"
+        if (!changed) return "已回到共同稿，没有新增修改"
+        return settle(active.id, note, [], time, true)
+    }
+
+    fun command(
+        editor: Editor,
+        action: String,
+        value: String,
+        note: String,
+        cue: String,
+        repo: String,
+        time: String
+    ): JsonValue {
+        try {
+            if (repo != "" && line.repo == "document") {
+                val _ = line.identify(repo)
+            }
+            if (action == "state") return describe()
+            if (action == "show" || action == "cue") return readVersion(action, value)
+            requireWork(editor.marked == None, "请先完成正在输入的文字")
+            if (action == "activity" || action == "take" || action == "return") {
+                requireWork(active.local?.start == None, "请先回到共同稿")
+                if (action == "activity") return activity(editor.range, line.revision)
+                return assign(active, editor.range, action)
+            }
+            val stamp = if (time != "") time else workClock()
+            val result = when (action) {
+                case "source" -> {
+                    choose(editor, author(value))
+                    "正在以「" + active.name + "」编辑"
+                }
+
+                case "rename" -> {
+                    val label = value.trim()
+                    requireWork(label != "" && label.charLength <= 64L, "请填写 1 至 64 个字的署名")
+                    active.name = label
+                    metadata += 1L
+                    "已更新署名"
+                }
+
+                case "commit" ->
+                    commit(if (value == "") active.id else value, note, cue.trim(), stamp)
+                case "all" -> commit("", note, cue.trim(), stamp)
+
+                case "restore" -> {
+                    requireWork(active.local?.start == None, "请先合入离线稿")
+                    val snapshot = versionStory(value)
+                    requireWork(saveStory(snapshot) != saveStory(live), "当前稿与该版本一致")
+                    editor.useRevision(snapshot)
+                    metadata += 1L
+                    "已恢复为新的待提交修改，可撤销"
+                }
+
+                case "offline" -> {
+                    requireWork(active.local?.start == None, "当前已在离线稿中")
+                    active.focus = editor.selection
+                    active.local = Some(LocalDraft(live, line.revision))
+                    editor.switchView(live, active.focus, true)
+                    metadata += 1L
+                    "已开始离线编辑，其他作者仍可修改共同稿"
+                }
+
+                case "join" -> reconnect(editor, action, value, note, stamp)
+                case "resolve" -> reconnect(editor, action, value, note, stamp)
+                case "discard" -> reconnect(editor, action, value, note, stamp)
+                else -> throw IllegalArgumentException(Some("无法识别的协作操作"))
+            }
+            version += 1L
+            return describe(message = result)
+        } catch (ex: Exception) {
+            return describe(ok = false, message = ex.message ?: "未完成操作，请检查文档和输入")
+        }
+    }
+
+    fun versionStory(id: String): Story {
+        for (c in line.commits)
+            if ("C" + c.id.toString() == id) return revisions[c.id]!!
+        throw IllegalArgumentException(Some("找不到指定版本"))
+    }
+}

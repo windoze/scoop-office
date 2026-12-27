@@ -3,8 +3,18 @@
 export function textConnections({ call, diagnose, apply, blocked, version }) {
   let epoch = 0,
     documentId = crypto.randomUUID();
+  const watchers = new Set();
+  let wake;
+  function committed() {
+    if (!watchers.size || wake) return;
+    wake = setTimeout(() => {
+      wake = undefined;
+      for (const refresh of watchers) refresh().catch(() => {});
+    }, 0);
+  }
   function revoke(reset = false) {
     ++epoch;
+    watchers.clear();
     if (reset) documentId = crypto.randomUUID();
     if (!reset) call("author", "revoke", [], "{}").catch(() => {});
   }
@@ -28,41 +38,60 @@ export function textConnections({ call, diagnose, apply, blocked, version }) {
       instance = documentId,
       handle = crypto.randomUUID();
     const decisions = [],
-      settled = new Set();
+      pending = new Set();
     let reviewVersion = 0;
     let open = true;
     const disconnected = () => !open || epoch !== owner;
-    async function request(action, body = {}) {
-      if (disconnected()) return { code: "Disconnected" };
-      if (blocked() && action !== "cancel") return { code: "Busy" };
-      const value = await call("author", action, [], JSON.stringify({ ...body, task }));
-      if (epoch !== owner) return { code: "Disconnected" };
-      if (value.generation) apply(value, false, false);
-      const data = JSON.parse(value.source);
-      if (data.ref) data.ref = handle + "/" + data.ref;
-      if (
-        ["Rejected", "Accepted", "Refresh"].includes(data.code) &&
-        data.request !== undefined &&
-        !settled.has(data.request)
-      ) {
-        settled.add(data.request);
-        const row = { ...data, reviewVersion: ++reviewVersion };
-        decisions.push(row);
-        if (decisions.length > 256) settled.delete(decisions.shift().request);
+    // Existing ports can inspect reviews synchronously. Keep that cache in
+    // sync with the worker's independent approval cursor, including expiry
+    // and cancellation caused by edits, even if nobody asks for status().
+    async function refresh(after = reviewVersion) {
+      const result = await request("reviews", { after });
+      for (const row of result.events ?? []) {
+        if (row.reviewVersion <= reviewVersion) continue;
+        reviewVersion = row.reviewVersion;
+        decisions.push({ ...row });
+        if (decisions.length > 256) decisions.shift();
+        pending.delete(row.request);
         if (access.onReview)
           queueMicrotask(() => {
             if (!disconnected()) access.onReview({ ...row });
           });
       }
+      if (!pending.size) watchers.delete(refresh);
+      return result;
+    }
+    async function request(action, body = {}, allowed) {
+      if (disconnected()) return { code: "Disconnected" };
+      if (blocked() && action !== "cancel") return { code: "Busy" };
+      const valid = () => !disconnected() && !blocked() &&
+        (!allowed || allowed());
+      const value = await call("author", action, [], JSON.stringify({ ...body, task }),
+        action === "cancel" ? undefined : valid);
+      const data = JSON.parse(value.source);
+      // A decision already committed just before revocation still belongs
+      // to the original document and must reach its save point and view.
+      if (value.generation && instance === documentId)
+        apply(value, false, false);
+      if (epoch !== owner) return { code: "Disconnected" };
+      if (data.ref) data.ref = handle + "/" + data.ref;
+      if (data.basis) data.basis.ref = handle + "/" + data.basis.ref;
+      if (data.code === "PendingReview") {
+        pending.add(data.request);
+        watchers.add(refresh);
+      }
+      if (action !== "reviews" && data.reviewVersion > reviewVersion) await refresh();
       return { ...data, documentId: instance, taskId: handle };
     }
     const init = await request("bind", {
       actor,
       selection: access.selection === true,
+      document: access.document === true && access.selection !== true,
       from: access.from,
       to: access.to,
       suggest: access.suggest === true,
       write: access.write === true,
+      review,
     });
     if (init.code !== "OK") throw Error(init.code);
     const target = (ref) => {
@@ -71,7 +100,7 @@ export function textConnections({ call, diagnose, apply, blocked, version }) {
       const n = Number(id.slice(handle.length + 1));
       return Number.isSafeInteger(n) ? n : -1;
     };
-    const plan = (action, requestId, writes, reads = [], group = "") => {
+    const plan = (action, requestId, writes, reads = [], group = "", allowed) => {
       if (!Array.isArray(writes) || !Array.isArray(reads) || !Number.isSafeInteger(requestId))
         return Promise.resolve({ code: "InvalidRange" });
       return request(action, {
@@ -79,7 +108,7 @@ export function textConnections({ call, diagnose, apply, blocked, version }) {
         group,
         writes: writes.map((w) => ({ ref: target(w?.ref), text: w?.text })),
         reads: reads.map(target),
-      });
+      }, allowed);
     };
     async function layout(ref, proposed, image = false, page = 0) {
       const result = proposed
@@ -112,19 +141,25 @@ export function textConnections({ call, diagnose, apply, blocked, version }) {
         return { code: "Refresh", reason: e.message };
       }
     }
-    const decide = (n, accept) =>
+    const decide = (n, accept, expectedRevision, allowed) =>
       review
-        ? request(accept ? "accept" : "reject", { request: n })
+        ? request(accept ? "accept" : "reject", { request: n, expectedRevision }, allowed)
         : Promise.resolve({ code: "NoPermission" });
     return Object.freeze({
       read: () => request("read"),
+      snapshot: () => request("snapshot"),
+      since: (base) => request("since", { base }),
+      paragraph: (ref) => request("paragraph", { ref: target(ref) }),
+      boundary: (ref) => request("boundary", { ref: target(ref) }),
       find: (query) => request("find", { query }),
       visible: (base, from, to) => request("visible", { base, from, to }),
       locate: (ref) => request("locate", { ref: target(ref) }),
+      setCursor: ref => request("setCursor", ref == null ? {} : { ref:target(ref) }),
       events: (base) => request("events", { base }),
       preview: (writes, reads) => plan("preview", 0, writes, reads),
       geometry: (ref) => layout(ref),
       image: (ref, page = 0) => layout(ref, null, true, page),
+      syncReviews: refresh,
       reviews: (after = 0) =>
         disconnected()
           ? { code: "Disconnected" }
@@ -136,13 +171,19 @@ export function textConnections({ call, diagnose, apply, blocked, version }) {
       submit: (...args) => plan("submit", ...args),
       status: (n) => request("status", { request: n }),
       accept: (n) => decide(n, true),
+      acceptChecked: (n, expectedRevision, allowed) => Number.isSafeInteger(expectedRevision) && expectedRevision >= 0
+        ? decide(n, true, expectedRevision, allowed) : Promise.resolve({ code: "InvalidRange" }),
       reject: (n) => decide(n, false),
       cancel() {
         const result = request("cancel");
         open = false;
+        watchers.delete(refresh);
         return result;
       },
     });
   }
-  return { connect, revoke };
+  return {
+    connect: (source, access) => connect(source, access),
+    revoke, committed,
+  };
 }

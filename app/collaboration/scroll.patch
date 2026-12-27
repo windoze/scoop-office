@@ -1,0 +1,68 @@
+--- a/scroll.scoop
++++ b/scroll.scoop
+@@ -43,6 +43,26 @@
+     // A new destination or revision supersedes the last preview.
+     private var preview: Book? = None
+ 
++    // Keep one real line at its screen position when another contributor
++    // edits upstream. Explicit navigation always wins over deferred layout.
++    private var displayed: Book? = None
++    private var version = -1L
++    private var retained: ReadingAnchor? = None
++
++    fun remember(book: Book, log: WordLog) {
++        if (book.waiting || retained != None || book.story.input.stamp != log.live.input.stamp) return
++        displayed = Some(book)
++        version = log.line.revision
++    }
++
++    fun preserve(log: WordLog) {
++        if (atEnd || wanted != None || log.active.local?.start != None) return
++        val point = retained ?: readingAnchor(displayed ?: return, view ?: return, true) ?: return
++        val offset = log.mapReading(point.offset, version) ?: return
++        retained = Some(ReadingAnchor(offset, point.fraction))
++        version = log.line.revision
++    }
++
+     private fun anchor(book: Book): ReadingAnchor? {
+         if (atEnd || wanted != None || book.preview || book.waiting) return None
+         val prior = preview ?: return None
+@@ -68,11 +88,14 @@
+         caret: LayoutRect? = None,
+         scale: Double = 1.0
+     ): PageViewport {
+-        val saved = if (follow == None) anchor(book) else None
++        if (follow != None) retained = None
++        val saved = if (retained != None && !book.waiting) retained
++            else if (follow == None) anchor(book) else None
+         val correction = when (saved) {
+             case Some(val value) -> value.resolve(book, height, extent)
+             case None -> None
+         }
++        if (!book.waiting && (book.complete || correction != None && !book.preview)) retained = None
+         val previous = view
+         val result = arrange(
+             book.backdrop?.count ?: book.count, height, extent, follow,
+@@ -136,12 +159,14 @@
+     }
+     fun end() {
+         preview = None
++        retained = None
+         moved = true
+         atEnd = true
+         wanted = None
+     }
+     fun go(page: Long) {
+         preview = None
++        retained = None
+         moved = true
+         atEnd = false
+         goal = maxSize(0L, page)
+@@ -160,6 +185,7 @@
+         val v = view ?: return false
+         if (!dy.isFinite() || dy == 0.0) return false
+         atEnd = false
++        retained = None
+         moved = true
+         val previous = wanted ?: (v.offset / v.stride)
+         val target = previous + dy / v.stride

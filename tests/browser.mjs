@@ -7,6 +7,11 @@ import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { gunzipSync } from "node:zlib";
 import typing from "./typing.mjs";
 import presentation from "../app/web/tests/presentation.mjs";
+import providers from "../app/web/tests/providers.mjs";
+import presence from "../app/web/tests/presence.mjs";
+import assistant from "../app/web/tests/assistant.mjs";
+import { checkCollaborationPanel } from "../app/web/tests/collaboration.mjs";
+import printing from "../app/web/tests/print.mjs";
 import workspace from "../app/web/tests/workspace.mjs";
 import paging from "../app/web/tests/browser.mjs";
 
@@ -38,6 +43,13 @@ try {
   const deck=await browser.newPage({viewport:{width:1366,height:900}});
   await presentation(deck,url);
   await deck.close();
+  const editing = await browser.newPage({ viewport:{width:1366,height:900} });
+  await checkCollaborationPanel(editing, url);
+  await assistant(editing, url);
+  await presence(editing, url);
+  await providers(editing, root);
+  await printing(editing, url);
+  await editing.close();
   await page.goto(url);
   await page.click("[data-filter=slide]");
   assert.equal(await page.locator("#sessions button:visible").count(), 1);

@@ -1,5 +1,8 @@
 package scoop.examples.wordlite
 
+import scoop.graphics.text.FontCollection
+import scoop.document.view.PrintDocument
+
 import scoop.document.editing.*
 import scoop.graphics.*
 import scoop.office.*
@@ -91,6 +94,8 @@ internal class SheetPane(val bridge: OfficeBridge, initial: XlsxWorkbook) : Offi
         finish()
         return OfficeFile.Workbook(book.snapshot())
     }
+    public override fun printDocument(fonts: FontCollection): PrintDocument =
+        officeWorkbookPrintDocument(bridge.studio, book.snapshot())
     fun connectWorkbook(
         actor: String,
         access: EditAccess,

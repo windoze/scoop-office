@@ -1,0 +1,7 @@
+package scoop.examples.wordlite
+
+import scoop.window.native.NativeWindowHandle
+
+internal fun printParent(handle: NativeWindowHandle): Ptr<Unit> = when (handle) {
+    case Gtk(val window, _) -> window
+}

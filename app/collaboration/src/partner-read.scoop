@@ -1,0 +1,260 @@
+package scoop.examples.wordlite
+
+import scoop.document.editing.LinearCommit
+import scoop.json.*
+import scoop.text.*
+import scoop.text.layout.*
+
+internal fun shortPart(text: String, at: Long, amount: Long): String {
+    val start = minSize(maxSize(at, 0L), text.charLength)
+    return text.substring(start, minSize(text.charLength, start + amount))
+}
+
+internal fun partnerRead(
+    doc: Story,
+    selection: ByteRange,
+    version: Long,
+    args: JsonValue,
+    head: Long,
+    activity: JsonValue? = None
+): JsonValue {
+    args.aiFields(["view", "from", "count", "find", "offset"])
+    val requested = args.aiString("view")
+    val view = if (requested != "")
+        requested
+    else if (args.containsKey("from") ||
+        args.containsKey("find") ||
+        args.containsKey("offset") ||
+        args.containsKey("count")
+    )
+        "paragraphs"
+    else
+        "overview"
+    val overview = view == "overview"
+    val selectionOnly = view == "selection"
+    val outline = view == "outline"
+    val notes = view == "notes"
+    requireWork(
+        overview || selectionOnly || outline || notes || view == "paragraphs",
+        "view 可选 overview、selection、outline、paragraphs、notes"
+    )
+    val rows = paragraphs(doc.input)
+    val first = maxSize(0L, args.aiLong("from") - 1L)
+    val count = if (args.containsKey("count"))
+        minSize(100L, maxSize(args.aiLong("count"), 1L))
+    else
+        12L
+    val find = args.aiString("find")
+    val focus = blockAt(rows, selection.start)
+    val items = jsonArray {
+        var left = if (outline || view == "paragraphs") 6000L else 0L
+        var n = 0L
+        for (i in first..<rows.size) {
+            if (n >= count || left <= 0L) {
+                break
+            }
+            if (outline && doc.formats[i].heading <= 0L) continue
+            val r = rows[i]
+            val raw = doc.input.index.slice(r)
+            if (find != "" && !raw.contains(find)) continue
+            val offset = if (i == first) maxSize(0L, args.aiLong("offset")) else 0L
+            val text = shortPart(raw, offset, if (outline) minSize(160L, left) else left)
+            left -= text.charLength
+            val fmt = doc.formats[i]
+            val face = typingAt(doc, r.start)
+            add(
+                jsonObject {
+                    add("paragraph", aiNumber(i + 1L))
+                    add("text", aiText(text))
+                    if (offset + text.charLength < raw.charLength)
+                        add("next_offset", aiNumber(offset + text.charLength))
+                    if (fmt.styleName != "") add("style", aiText(fmt.styleName))
+                    if (fmt.heading > 0L) add("heading", aiNumber(fmt.heading))
+                    if (fmt.table) add("table", aiFlag(true))
+                    if (fmt.list != ListKind.None)
+                        add("list", aiText(if (fmt.list == ListKind.Decimal) "编号" else "项目符号"))
+                    if (fmt.paragraph.alignment != Alignment.Start)
+                        add(
+                            "align",
+                            aiText(
+                                when (fmt.paragraph.alignment) {
+                                    case Center -> "居中";
+                                    case End -> "居右";
+                                    case Justify -> "两端";
+                                    else -> "分散"
+                                }
+                            )
+                        )
+                    if (face.font.weight >= 600) add("bold", aiFlag(true))
+                }
+            )
+            n += 1L
+        }
+    }
+    return jsonObject {
+        add("version", aiNumber(version))
+        add("head", aiText("C" + head.toString()))
+        add("total", aiNumber(rows.size))
+        if (overview || selectionOnly) {
+            add("cursor_paragraph", aiNumber(focus + 1L))
+            if (overview) {
+                when (activity) {
+                    case Some(val info) -> add("activity", info)
+                    case None -> Unit
+                }
+                add("opening", aiText(shortPart(doc.input.index.slice(rows[0L]), 0L, 180L)))
+            }
+            if (selection.start < selection.end) {
+                val value = doc.text(selection)
+                val offset = maxSize(0L, args.aiLong("offset"))
+                val excerpt = shortPart(value, offset, if (overview) 500L else 3000L)
+                add("selected", aiText(excerpt))
+                add(
+                    "selection_end",
+                    aiNumber(blockAt(rows, maxSize(selection.start, selection.end - 1L)) + 1L)
+                )
+                if (offset + excerpt.charLength < value.charLength)
+                    add("next_offset", aiNumber(offset + excerpt.charLength))
+            }
+        }
+        if (outline || view == "paragraphs") {
+            add("paragraphs", items)
+            if (items.size > 0L) {
+                val last = items[items.size - 1L].aiLong("paragraph")
+                if (last < rows.size) add("next_from", aiNumber(last + 1L))
+            }
+        }
+        if (notes) {
+            add("tracking_changes", aiNumber(doc.changes.size))
+            if (doc.paper.header != "") add("header", aiText(shortPart(doc.paper.header, 0L, 500L)))
+            if (doc.paper.footer != "") add("footer", aiText(shortPart(doc.paper.footer, 0L, 500L)))
+            val end = minSize(doc.notes.size, first + minSize(24L, count))
+            if (end < doc.notes.size) add("next_from", aiNumber(end + 1L))
+            add(
+                "notes",
+                jsonArray {
+                    for (i in first..<end) {
+                        val note = doc.notes[i]
+                        add(
+                            jsonObject {
+                                add("paragraph", aiNumber(blockAt(rows, note.range.start) + 1L))
+                                add(
+                                    "kind",
+                                    aiText(
+                                        when (note.kind) {
+                                            case Comment -> "批注";
+                                            case Bookmark -> "书签";
+                                            case Link -> "链接";
+                                            case Footnote -> "脚注";
+                                            case Endnote -> "尾注"
+                                        }
+                                    )
+                                )
+                                add("text", aiText(shortPart(noteSummary(note), 0L, 512L)))
+                            }
+                        )
+                    }
+                }
+            )
+        }
+    }
+}
+
+private fun partnerReferences(c: LinearCommit): JsonValue = jsonArray {
+    for (cue in c.cues)
+        add(aiText(cue.ref))
+}
+
+internal fun partnerHistory(log: WordLog, args: JsonValue): JsonValue {
+    val requested = args.aiString("ref").trim()
+    val prefix = "word://" + log.line.repo + "/"
+    val ref = if (requested.startsWith("C")) prefix + requested else requested
+    val entries = log.line.commits
+    if (ref != "") {
+        val data = log.line.preview(ref) ?:
+            throw IllegalArgumentException(Some("引用不存在，请先用 doc_history 查看可用版本"))
+        return jsonObject {
+            add("ref", aiText(ref))
+            for (c in entries) {
+                val id = "C" + c.id.toString()
+                val root = prefix + id
+                if (ref != root && !ref.startsWith(root + "/") && !ref.startsWith(root + "#"))
+                    continue
+                add("commit", aiText(id))
+                add("author", aiText(if (c.id == 0L) "初稿" else c.name))
+                add("summary", aiText(shortPart(c.message, 0L, 500L)))
+                add("references", partnerReferences(c))
+                break
+            }
+            add("length", aiNumber(data.charLength))
+            add("text", aiText(shortPart(data, args.aiLong("offset"), 12000L)))
+        }
+    }
+    val offset = maxSize(0L, args.aiLong("offset"))
+    return jsonObject {
+        add(
+            "versions",
+            jsonArray {
+                for (i in offset..<minSize(entries.size, offset + 30L)) {
+                    val c = entries[entries.size - i - 1L]
+                    add(
+                        jsonObject {
+                            add("ref", aiText(prefix + "C" + c.id.toString()))
+                            add("author", aiText(if (c.id == 0L) "初稿" else c.name))
+                            add("summary", aiText(shortPart(c.message, 0L, 240L)))
+                            add("references", partnerReferences(c))
+                        }
+                    )
+                }
+            }
+        )
+    }
+}
+
+internal fun partnerLayout(doc: Story, engine: LayoutEngine?, args: JsonValue): JsonValue {
+    val host = engine ?: throw IllegalArgumentException(Some("当前窗口无法提供排版预览"))
+    val book = WordLayout(host).layout(doc)
+    val page = maxSize(1L, args.aiLong("page"))
+    requireWork(page <= book.count, "没有这一页")
+    return jsonObject {
+        add("pages", aiNumber(book.count))
+        add("page", aiNumber(page))
+        add("width", JsonValue.fromDouble(doc.paper.width))
+        add("height", JsonValue.fromDouble(doc.paper.height))
+        add("top", JsonValue.fromDouble(doc.paper.top))
+        add("bottom", JsonValue.fromDouble(doc.paper.bottom))
+        add("left", JsonValue.fromDouble(doc.paper.margin))
+        add("right", JsonValue.fromDouble(doc.paper.right))
+        add(
+            "pieces",
+            jsonArray {
+                var remaining = 4000L
+                for (item in book.pieces) {
+                    if (item.page + 1L != page || remaining <= 0L) continue
+                    val text = shortPart(doc.input.index.slice(item.range), 0L, 160L)
+                    remaining -= text.charLength + 20L
+                    add(
+                        jsonObject {
+                            add("text", aiText(text))
+                            add("lines", aiNumber(item.fragment.lines.size))
+                            add(
+                                "xywh",
+                                jsonArray {
+                                    for (
+                                        v in [
+                                            item.box.x,
+                                            item.box.y,
+                                            item.box.width,
+                                            item.box.height
+                                        ]
+                                    )
+                                        add(JsonValue.fromDouble(v))
+                                }
+                            )
+                        }
+                    )
+                }
+            }
+        )
+    }
+}

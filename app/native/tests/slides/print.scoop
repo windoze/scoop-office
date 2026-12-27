@@ -1,0 +1,27 @@
+package scoop.examples.wordlite
+
+import scoop.graphics.*
+import scoop.graphics.text.FontCollection
+import scoop.office.pptx.*
+import scoop.test.*
+
+@Test private class PresentationPrintTests {
+    @Test fun printsVisibleSlidesAtTheirOriginalSize() {
+        val title = PptxShape("你好，Office", fill = "F4D95F", rotation = 12.0)
+        val table = PptxShape("名称\t数量\n计划\t2", kind = "table", width = 200.0, height = 90.0)
+        val skip = PptxSlide([title], hidden = true)
+        val deck = PptxPresentation([skip, PptxSlide([title]), PptxSlide([table])])
+        FontCollection()
+            .use { fonts ->
+                val document = officePresentationPrintDocument(fonts, deck)
+                assertEquals(2L, document.pageCount)
+                assertEquals(Size(1280.0, 720.0), document.size(1L))
+                val pdf = document.pdf()
+                assertTrue(pdf.size > 200L)
+                assertEquals(37.toByte(), pdf[0L])
+                assertFailsWith<IllegalArgumentException> {
+                    officePresentationPrintDocument(fonts, PptxPresentation([skip]))
+                }
+            }
+    }
+}

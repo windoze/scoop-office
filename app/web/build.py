@@ -131,7 +131,7 @@ def office_members():
     workspace = tomllib.loads((ROOT / "Cone.toml").read_text())["workspace"]
     return [
         Path(d).name for d in workspace["members"]
-        if d in ("src/scoop.office", "src/scoop.document.editing")
+        if d in ("src/scoop.office", "src/scoop.document.editing", "src/scoop.document.view")
         or d.startswith("src/scoop.office.")
     ]
 
@@ -139,7 +139,8 @@ def office_members():
 def prepare_project(project):
     # Stage only first-party Office sources at the same revision as the app.
     # No test fixtures, compiler outputs or parent workspace overrides are copied.
-    for member in office_members():
+    members = office_members()
+    for member in members:
         folder = project.parent / member
         source = ROOT / "src" / member
         shutil.copytree(source / "src", folder / "src", dirs_exist_ok=True)
@@ -147,15 +148,23 @@ def prepare_project(project):
             shutil.copyfile(source / file, folder / file)
     # Use the editor history from this checkout with the same registry text
     # dependency as the Wasm layout engine. Stage only the manifest in the build tree.
-    editing = project.parent / "scoop.document.editing" / "Cone.toml"
-    version = tomllib.loads(editing.read_text())["dependencies"]["scoop:scoop.text"]["version"]
-    editing.write_text(editing.read_text().replace(
-        '{ path = "../scoop.text", version = "' + version + '" }', '"' + version + '"'))
-    adapter = project.parent / "scoop.office.editing" / "Cone.toml"
-    adapter.write_text(adapter.read_text().replace(
-        '{ path = "../scoop.text", version = "' + version + '" }', '"' + version + '"'))
+    for name in ("scoop.document.editing", "scoop.office.editing", "scoop.document.view"):
+        manifest = project.parent / name / "Cone.toml"
+        source = manifest.read_text().partition("[test-dependencies]")[0]
+        for dep in tomllib.loads(source)["dependencies"].values():
+            if isinstance(dep, dict) and "path" in dep and Path(dep["path"]).name not in members:
+                source = source.replace(
+                    '{ path = "' + dep["path"] + '", version = "' + dep["version"] + '" }',
+                    '"' + dep["version"] + '"')
+        manifest.write_text(source)
     for subdir in ("src", "native"):
         shutil.copytree(HERE / subdir, project / subdir)
+    shutil.copytree(HERE.parent / "collaboration/src", project / "src/collaboration")
+    shutil.copyfile(HERE.parent / "collaboration/web.scoop", project / "src/collaboration/clock.scoop")
+    for source in ("slides/print", "sheet/print", "sheet/grid", "sheet/charts"):
+        path = Path(source + ".scoop")
+        (project / "src" / path.parent).mkdir(exist_ok=True)
+        shutil.copyfile(HERE.parent / "native/src" / path, project / "src" / path)
     # Reuse the desktop application's model, commands and renderer verbatim.
     # Filesystem, window, IME and background-task drivers are host-specific.
     desktop = ROOT / "examples/word-lite/src"
@@ -172,6 +181,9 @@ def prepare_project(project):
         shutil.copyfile(desktop / path, shared / path)
     # Keep the upstream editor's sample branding off users' own documents.
     subprocess.run(["git", "apply", HERE.parent / "stationery.patch"], cwd=shared, check=True)
+    subprocess.run(["git", "apply", "--no-index", HERE.parent / "collaboration/editor.patch",
+                    HERE.parent / "collaboration/coauthor.patch", HERE.parent / "collaboration/anchor.patch"],
+                   cwd=shared, check=True)
     manifest = (HERE / "Cone.toml").read_text().replace('"../../vendor/scoop-text/src/', '"../')
     (project / "Cone.toml").write_text(manifest)
 
@@ -212,6 +224,19 @@ def compile_office(work, bundle, offline):
     # Scoop also writes lock files and build records next to the output.
     # Only the public Web application directory belongs in the release.
     shutil.copytree(work / "engine.web", bundle / "engine.web")
+    # The model runs in its own small, cancellable Wasm instance per turn.
+    # No credentials, network clients or provider state enter the pagers.
+    worker = work / "assistant"
+    shared = HERE.parent / "assistant"
+    shutil.copytree(shared / "wasm", worker)
+    for src in (shared / "client.scoop", HERE.parent / "collaboration/src/json.scoop"):
+        shutil.copyfile(src, worker / "src" / src.name)
+    for command in ("resolve", "fetch"):
+        subprocess.run(["scoop", "pm", command, worker, *pm_flags], check=True)
+    subprocess.run(["scoop", "build", worker, *flags, "--package-cache", cache,
+                    "--frozen", "--release", "-o", work / "assistant.web"], check=True)
+    shutil.copytree(work / "assistant.web", bundle / "assistant.web")
+    dependencies.update(packages(worker, cache))
     notices(work, bundle, sdk, dependencies)
 
 

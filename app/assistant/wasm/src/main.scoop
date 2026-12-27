@@ -1,0 +1,88 @@
+package scoop.examples.wordlite
+
+import scoop.asyncio.*
+import scoop.json.*
+import scoop.llm.client.*
+import scoop.time.Duration
+
+@Extern(name = "office_inbox")
+private fun read(out: Ptr<Byte>?, n: Int): Int
+
+@Extern(name = "office_emit")
+private fun post(kind: Int, p: Ptr<UInt8>, n: Int)
+
+private fun emit(kind: Int, text: String) {
+    @Unsafe {
+        text
+            .withUtf8Bytes { p, n ->
+                @Unsafe {
+                    post(kind, p, n.toInt())
+                }
+            }
+    }
+}
+
+private fun available(): Int {
+    @Unsafe {
+        return read(None, 0)
+    }
+}
+
+private suspend fun receive(): JsonValue {
+    // Sleep only while waiting for the editor to finish a tool call.
+    while (true) {
+        val size = available()
+        if (size > 0) {
+            aiRequire(size <= 4194304)
+            val bytes = MutableArray<Byte>(size.toLong()) { _ -> 0.toByte() }
+            @Unsafe {
+                bytes
+                    .withDataPointer { p, n ->
+                        @Unsafe {
+                            aiRequire(read(Some(p), n.toInt()) == size)
+                        }
+                    }
+            }
+            return Json.parse(String.fromUtf8(bytes.toArray()))
+        }
+        currentEventLoop().sleep(Duration.milliseconds(12L))
+    }
+}
+
+// One turn owns one instance. Only the worker knows the provider history.
+// Aborting the turn terminates its worker, including the in-flight Fetch.
+fun main() {
+    eventLoop()
+        .run suspend {
+            try {
+                val input = receive()
+                val config = input["config"]!!
+                val chat = AssistantChat(
+                    config.aiString("endpoint"), config.aiString("model"),
+                    config.aiString("key"), input["start"]!!, config.aiString("protocol")
+                )
+                withLlmClient suspend { client ->
+                    while (true) {
+                        emit(0, "")
+                        val response = assistantStream(client, chat.binding, chat.request()) {
+                            text
+                            ->
+                            emit(1, text)
+                        }
+                        val batch = chat.receive(response)
+                        if (batch.size == 0L) break
+                        for (call in batch) {
+                            emit(2, Json.stringify(chat.tool(call)))
+                            chat.accept(call, receive())
+                        }
+                    }
+                }
+                emit(3, "")
+            } catch (e: LlmServiceException) {
+                emit(4, e.status.toString())
+            } catch (_: Throwable) {
+                // Provider failures can contain credentials or a copy of the prompt.
+                emit(4, "")
+            }
+        }
+}

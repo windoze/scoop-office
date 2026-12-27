@@ -13,6 +13,7 @@ internal class WordPort(
     actor: String,
     scope: ByteRange,
     private val access: EditAccess,
+    private val moved: () -> Unit = {},
     private val changed: () -> Unit = {}
 ) {
     private val task = StoryTask(editor, id, actor, scope, access)
@@ -22,6 +23,15 @@ internal class WordPort(
     fun find(query: String): StoryTarget = task.find(query)
     fun visible(base: Long, from: Long, to: Long): StoryTarget = task.visible(base, from, to)
     fun locate(ref: StoryTarget): ByteRange = task.locate(ref)
+    fun setCursor(ref: StoryTarget? = None) {
+        if (!connected) throw IllegalArgumentException(Some("Disconnected"))
+        val at = when (ref) {
+            case Some(val target) -> locate(target).end
+            case None -> -1L
+        }
+        editor.contributions.portCursor(task.source, task.id, at)
+        moved()
+    }
     fun events(after: Long): Array<StoryEvent>? = task.events(after)
     fun preview(plan: StoryPlan): Array<StoryReplacement> = task.preview(plan).patches
     fun status(n: Long): StoryPlan? = task.status(n)
@@ -54,6 +64,7 @@ internal class WordPort(
         return compareLayout(before, after, task.scope(), span, version)
     }
     fun close() {
+        if (connected) setCursor()
         task.cancel()
     }
 }

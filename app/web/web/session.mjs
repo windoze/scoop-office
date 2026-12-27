@@ -51,7 +51,7 @@ class Channel {
 }
 
 export const screenCachePages = 12;
-const read = new Set(["state", "export", "save", "formulaSource", "panelOpen", "panelSave", "sheetCalc"]);
+const read = new Set(["state", "export", "save", "formulaSource", "panelOpen", "panelSave", "sheetCalc", "pdf"]);
 const spawn = name => new Worker(new URL("./worker.mjs", import.meta.url), { type: "module", name });
 
 // Each Wasm instance owns a private heap. Fetch the large immutable inputs
@@ -75,12 +75,14 @@ async function loadAssets() {
 }
 
 export class Session {
-  constructor({ progress, complete, fail, warn, ink, create = spawn }) {
+  constructor({ progress, complete, fail, warn, ink, readingPoint, presenceChanged, create = spawn }) {
     this.version = 0;
     this.finished = false;
     this.queue = Promise.resolve();
     this.complete = complete;
     this.ink = ink;
+    this.readingPoint = readingPoint;
+    this.presenceChanged = presenceChanged;
     this.warn = warn;
     const channel = name => new Channel(create(name), info => {
       if (info.generation === this.version && !this.finished) progress(info);
@@ -131,10 +133,11 @@ export class Session {
     }
   }
 
-  request(input) {
+  request(input, allowed) {
     // Preserve the order of click, cursor and keyboard events. Page paints
     // and full pagination never enter this queue.
-    const result = this.queue.then(() => this.accept(input));
+    const result = this.queue.then(() =>
+      allowed && !allowed() ? { source: '{"code":"Busy"}' } : this.accept(input));
     this.queue = result.catch(() => {});
     return result;
   }
@@ -150,13 +153,38 @@ export class Session {
       const result = await worker.run(input);
       input = { kind: "place", args: result.position };
     }
+    // Sample the visible line before the replica receives the edit. The
+    // editor can accept the batch concurrently with this geometry query.
+    const remote = input.kind === "author" && ["accept", "submit"].includes(input.text) ||
+      input.kind === "collaboration" && input.text === "writer_call" &&
+      JSON.parse(input.data).name === "doc_edit";
+    const point = remote && this.readingPoint?.();
+    const capture = point && !point.anchor && (this.finished ? this.pager : this.view)
+      .run({ kind:"anchor", text:"remote", args:point.args }).catch(() => null);
     const value = await this.editor.run(input);
+    if (point && value.generation && value.generation !== this.version) {
+      const picked = point.anchor ? point : await capture;
+      if (picked?.anchor) value.readingPoint = { ...point, anchor:picked.anchor, anchorVersion:picked.anchorVersion };
+    }
+    // Inspection never touches selection or the document. Replay all other
+    // collaboration actions so both pagers retain the same working copies.
+    if (input.kind === "collaboration" && !value.generation) return value;
     if(input.kind==="author"){
       const data=JSON.parse(value.source);
-      if(!data.replay)return value;
-      input={kind:"author",text:"replay",args:[],data:JSON.stringify(data.replay)};
+      if (data.cursorProjection) {
+        const move = { kind:"author", text:"projectCursor", data:JSON.stringify(data.cursorProjection) };
+        // Both queues receive only a scoped, resolved position. There is no
+        // new raster generation and the local author's selection is unchanged.
+        for (const channel of [this.view, this.pager])
+          channel.run(move).catch(() => {});
+        delete data.cursorProjection;
+        value.source = JSON.stringify(data);
+        this.presenceChanged?.();
+      }
+      if (!data.replay) return value;
+      input = {kind:"author", text:"replay", args:[], data:JSON.stringify(data.replay)};
       delete data.replay;
-      value.source=JSON.stringify(data);
+      value.source = JSON.stringify(data);
     }
     if (!read.has(input.kind)) {
       this.view.replay(input, value);
@@ -189,6 +217,12 @@ export class Session {
 
   geometry(page, generation, exact) {
     return (exact ? this.pager : this.view).run({ kind: "geometry", args: [page, generation] });
+  }
+
+  async restoreReading(point, height, extent) {
+    const { scroll } = await this.pager.run({kind:"restore", text:"remote",
+      args:[...point.anchor, height, extent, Number(point.anchorVersion)]});
+    return scroll;
   }
 
   async correction(page, offset, height, extent) {

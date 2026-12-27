@@ -1,0 +1,126 @@
+--- a/coauthor.scoop
++++ b/coauthor.scoop
+@@ -285,12 +285,68 @@
+ 
+ private fun requireStory(ok: Boolean, code: String) {
+     if (!ok) throw IllegalArgumentException(Some(code))
++}
++
++/** A paragraph proposal keeps its complete source line. At the moment of
++ * acceptance also check the actual document, not only the visible selection. */
++private fun checkAppend(doc: Story, at: Long, suffix: String): ByteRange {
++    val lines = paragraphs(doc.input)
++    val i = blockAt(lines, at)
++    val line = lines[i]
++    val f = doc.formats[i]
++    requireStory(
++        line.end ==
++            at &&
++            line.start <
++            at &&
++            suffix.startsWith("\n") &&
++            suffix.trim() !=
++            "" &&
++            !f.table &&
++            f.row?.first ==
++            None &&
++            f.list ==
++            ListKind.None &&
++            f.number?.id ==
++            None &&
++            f.section?.title ==
++            None &&
++            f.sectionColumns ==
++            None,
++        "StructuralEdit"
++    )
++    for (ch in suffix)
++        requireStory(
++            ch ==
++                '\n' ||
++                (ch.code >= 32 && ch.code != 0x2028 && ch.code != 0x2029 && ch.code != 0xfffc),
++            "StructuralEdit"
++        )
++    val original = doc.input.index.slice(line)
++    for (ch in original)
++        requireStory(
++            ch.code >= 32 && ch.code != 0x2028 && ch.code != 0x2029 && ch.code != 0xfffc,
++            "StructuralEdit"
++        )
++    for (box in doc.paper.objects)
++        if (box.anchor != None)
++            requireStory(box.anchor!! < line.start || box.anchor!! > line.end, "InlineObject")
++    for (note in doc.notes)
++        requireStory(note.range.end < line.start || note.range.start > line.end, "NoteBoundary")
++    // The original has no LF, so the ordinary validation below cannot recurse.
++    storyCheck(doc, line, original)
++    return line
+ }
+ 
+ internal fun storyCheck(doc: Story, r: ByteRange, text: String) {
+     val input = doc.input
+     requireStory(r.start >= 0L && r.end >= r.start && r.end <= doc.length, "InvalidRange")
+     requireStory(input.index.isGrapheme(r.start) && input.index.isGrapheme(r.end), "SplitGrapheme")
++    if (text.contains('\n')) {
++        requireStory(r.start == r.end, "StructuralEdit")
++        val _ = checkAppend(doc, r.start, text)
++        return
++    }
+     for (o in input.objects)
+         requireStory(intersect(o.range, r) == None, "InlineObject")
+     for (o in input.ruby)
+@@ -337,6 +393,12 @@
+ private fun minimal(doc: Story, r: ByteRange, next: String): StoryReplacement {
+     val raw = doc.input.index.slice(r)
+     requireStory(next != raw, "NoChange")
++    if (next.contains('\n')) {
++        requireStory(raw != "" && next.startsWith(raw + "\n"), "StructuralEdit")
++        val suffix = next.substring(raw.charLength)
++        requireStory(checkAppend(doc, r.end, suffix) == r, "StructuralEdit")
++        return StoryReplacement(ByteRange(r.end, r.end), "", suffix)
++    }
+     val old = plainParagraph(doc.input.stamp, raw, doc.input.base)
+     val fresh = plainParagraph(doc.input.stamp, next, doc.input.base)
+     val splice = sharedEdges(old.index, fresh.index)
+@@ -366,10 +428,19 @@
+         right = p.range.start
+         storyCheck(doc, p.range, p.text)
+         requireStory(doc.input.index.slice(p.range) == p.expected, "PreconditionFailed")
+-        val input = plainParagraph(doc.input.stamp, p.text, typingAt(doc, p.range.start))
++        val append = p.text.contains('\n')
++        val input = plainParagraph(
++            doc.input.stamp,
++            p.text,
++            if (append) body else typingAt(doc, p.range.start)
++        )
+         val delta = TextSplice(p.range, p.text.byteLength)
+         serial += 1L
+-        doc = doc.replace(p.range, input, serial, recorder = Some(recorder))
++        doc = doc
++            .replace(
++                p.range, input, serial, if (append) Some(story(input)) else None,
++                recorder = Some(recorder)
++            )
+         requireStory(
+             doc.input.index.isGrapheme(delta.result.start) &&
+                 doc.input.index.isGrapheme(delta.result.end),
+@@ -665,6 +736,19 @@
+         for (item in plan.changes) {
+             requireStory(item.text.byteLength <= 1048576L, "InvalidRange")
+             val r = locate(item.target)
++            // Only reviewed suggestions bound to a complete, strict snapshot
++            // may append paragraphs. Direct writes still operate on one line.
++            if (item.text.contains('\n'))
++                requireStory(
++                    access.suggest &&
++                        !access.write &&
++                        plan.reads.size ==
++                        1L &&
++                        plan.reads[0L].strict &&
++                        locate(plan.reads[0L]) ==
++                        area,
++                    "StructuralEdit"
++                )
+             val doc = editor.doc
+             for (o in doc.input.objects)
+                 requireStory(intersect(o.range, r) == None, "InlineObject")

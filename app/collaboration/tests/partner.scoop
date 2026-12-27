@@ -1,0 +1,257 @@
+package scoop.examples.wordlite
+
+import scoop.json.*
+import scoop.test.*
+import scoop.text.*
+import scoop.text.layout.*
+
+private class PartnerTrial(text: String) {
+    val e = Editor(story(plainParagraph(SourceStamp(1L, 1L), text, body)))
+    val start = e.writing("start", jsonObject { add("input", aiText("共同写作")) })
+    private val turn = start.aiLong("turn")
+    private var seq = 0L
+    fun action(name: String): JsonValue {
+        val current = turn
+        return e.writing(name, jsonObject { add("turn", aiNumber(current)) })
+    }
+    fun tool(name: String, args: JsonValue, id: String = ""): JsonValue {
+        seq += 1L
+        val token = if (id == "") seq.toString() else id
+        val current = turn
+        return e
+            .writing(
+                "call",
+                jsonObject {
+                    add("turn", aiNumber(current))
+                    add("id", aiText(token))
+                    add("name", aiText(name))
+                    add("args", args)
+                }
+            )
+    }
+    fun read(): JsonValue = tool("doc_read", jsonObject { add("view", aiText("paragraphs")) })
+    fun edit(ops: String, v: Long = 0L, id: String = "", preview: Boolean = false): JsonValue =
+        tool(
+            "doc_edit",
+            jsonObject {
+                add("version", aiNumber(v))
+                add("summary", aiText("试写"))
+                add("operations", Json.parse(ops))
+                add("preview", aiFlag(preview))
+            },
+            id
+        )
+}
+
+@Test private class WritingPartnerTests {
+    @Test fun wholeParagraphCannotSilentlyReplaceOnlyAnOpeningPhrase() {
+        val x = PartnerTrial("大军拔营北指祁山，旧稿。")
+        val partial =
+            "[{\"op\":\"replace\",\"paragraph\":1,\"quote\":\"大军拔营北指祁山\",\"text\":\"新稿\\n尾声\"}]"
+        assertFalse(x.edit(partial).aiBool("ok"))
+        assertEquals("大军拔营北指祁山，旧稿。", x.e.doc.text())
+        val local = x
+            .edit("[{\"op\":\"replace_text\",\"paragraph\":1,\"quote\":\"旧稿\",\"text\":\"新稿\"}]")
+        assertTrue(local.aiBool("committed"))
+        assertEquals("大军拔营北指祁山，新稿。", x.e.doc.text())
+        val all = x
+            .edit(
+                "[{\"op\":\"replace\",\"paragraph\":1,\"text\":\"新稿\\n尾声\"}]",
+                local.aiLong("version")
+            )
+        assertTrue(all.aiBool("committed"))
+        assertEquals("新稿\n尾声", x.e.doc.text())
+    }
+
+    @Test fun batchIsAtomicIdempotentAndUndoable() {
+        val x = PartnerTrial("")
+        val e = x.e
+        val ops =
+            "[{\"op\":\"append\",\"text\":\"风起五丈原\\n一、军情\\n二、归途\"},{\"op\":\"format\",\"paragraph\":1,\"command\":\"标题 1\"}]"
+        val view = x.edit(ops, preview = true)
+        assertFalse(view.aiBool("applied"))
+        assertEquals(3L, view["preview"]!!.aiLong("total"))
+        val bad = x.edit("[{\"op\":\"append\",\"text\":\"甲\"},{\"op\":\"delete\",\"paragraph\":9}]")
+        assertFalse(bad.aiBool("ok"))
+        assertEquals("", e.doc.text())
+        assertEquals(0L, e.documentVersion)
+        val saved = x.edit(ops, id = "outline")
+        assertTrue(saved.aiBool("committed"))
+        assertEquals("C1", saved.aiString("head"))
+        assertEquals(Json.stringify(saved), Json.stringify(x.edit(ops, id = "outline")))
+        assertEquals(1L, e.documentVersion)
+        assertEquals("ai", e.cooperate()["commits"]!![0L].aiString("actor"))
+        assertEquals(1L, e.doc.formats[0L].heading)
+        val data = e.saveCollaboration()
+        val reopened = Editor(readStory(data))
+        reopened.loadCollaboration(data)
+        assertEquals(e.doc.text(), reopened.doc.text())
+        assertEquals(1L, reopened.doc.formats[0L].heading)
+        assertEquals(
+            e.doc.text(),
+            x.tool("doc_history", jsonObject { add("ref", aiText("C1")) }).aiString("text")
+        )
+        e.undo()
+        assertEquals("", e.doc.text())
+        e.redo()
+        assertEquals(reopened.doc.text(), e.doc.text())
+    }
+
+    @Test fun typingRequiresAFreshVersionAndSignalsActivityWithoutLocking() {
+        val x = PartnerTrial("甲\n乙")
+        x.e.select(ByteRange(0L, 3L))
+        x.e.type("人")
+        val next = "[{\"op\":\"replace\",\"paragraph\":2,\"text\":\"协作\"}]"
+        assertFalse(x.edit(next).aiBool("applied"))
+        val r = x.read()
+        val changes = x.tool("doc_activity", jsonObject {})
+        val a = changes["contributors"]!![0L]
+        assertEquals("甲", a.aiString("name"))
+        assertTrue(a.aiBool("edited_this_turn"))
+        assertEquals(1L, a["last_edit"]!![0L].aiLong("from"))
+        assertEquals(0L, a["responsible_for"]!!.size)
+        assertFalse(Json.stringify(changes).contains("人"))
+        val v = r.aiLong("version")
+        assertFalse(r["paragraphs"]!![0L].containsKey("locked"))
+        val changed = x.edit(next, v)
+        assertTrue(changed.aiBool("committed"))
+        assertEquals("人\n协作", x.e.doc.text())
+        assertTrue(x.action("stop").aiBool("ok"))
+        assertFalse(x.edit(next, changed.aiLong("version")).aiBool("ok"))
+    }
+
+    @Test fun releasePartOfAChapterAndContinueAfterProtectedText() {
+        val x = PartnerTrial("甲\n乙\n丙")
+        x.e.select(ByteRange(0L, 11L))
+        assertTrue(x.e.cooperate("take").aiBool("ok"))
+        x.e.select(ByteRange(4L, 7L))
+        assertTrue(x.e.cooperate("return").aiBool("ok"))
+        val changed = x
+            .edit(
+                "[{\"op\":\"replace\",\"paragraph\":2,\"text\":\"新\"},{\"op\":\"after\",\"paragraph\":3,\"text\":\"丁\"},{\"op\":\"format\",\"paragraph\":4,\"command\":\"标题 2\"}]"
+            )
+        assertTrue(changed.aiBool("committed"))
+        val a = x.tool("doc_activity", jsonObject {})["contributors"]!![0L]
+        val ranges = a["responsible_for"]!!
+        assertEquals(2L, ranges.size)
+        assertEquals(1L, ranges[0L].aiLong("from"))
+        assertEquals(3L, ranges[1L].aiLong("from"))
+        assertEquals("甲\n新\n丙\n丁", x.e.doc.text())
+    }
+
+    @Test fun promptIsJustDialogueAndToolsReadIndependentViews() {
+        val x = PartnerTrial("玄鸟\n选段\n未请求的内容")
+        val messages = x.start["messages"]!!
+        assertEquals(1L, messages.size)
+        assertEquals("共同写作", messages[0L].aiString("content"))
+        assertFalse(Json.stringify(x.start).contains("玄鸟"))
+        x.e.select(ByteRange(7L, 13L))
+        val summary = x.tool("doc_read", jsonObject {})
+        assertEquals("玄鸟", summary.aiString("opening"))
+        assertEquals("选段", summary.aiString("selected"))
+        assertFalse(summary.containsKey("paragraphs"))
+        assertFalse(Json.stringify(summary).contains("未请求的内容"))
+        val selected = x.tool("doc_read", jsonObject { add("view", aiText("selection")) })
+        assertFalse(selected.containsKey("opening"))
+        assertEquals("选段", selected.aiString("selected"))
+        val found = x.tool("doc_read", jsonObject { add("find", aiText("请求的")) })
+        assertEquals(1L, found["paragraphs"]!!.size)
+        assertEquals(3L, found["paragraphs"]!![0L].aiLong("paragraph"))
+        assertFalse(found.containsKey("selected"))
+        assertTrue(x.e.cooperate("take").aiBool("ok"))
+        val edit = x.edit("[{\"op\":\"replace\",\"paragraph\":2,\"text\":\"受邀共同修改\"}]")
+        assertTrue(edit.aiBool("committed"))
+        val overview = x.tool("doc_activity", jsonObject {})
+        assertEquals(2L, overview["contributors"]!![0L]["responsible_for"]!![0L].aiLong("from"))
+        assertFalse(Json.stringify(overview).contains("受邀共同修改"))
+    }
+
+    @Test fun readingAndEditingHaveIndependentMappedCursors() {
+        val x = PartnerTrial("标题\n正文")
+        val log = x.e.contributions
+        val before = log.line.revision
+        val saved = log.save()
+        val _ = x.tool("doc_read", Json.parse("{\"from\":2}"))
+        val ai = log.author("ai")
+        assertTrue(ai.activity.present)
+        assertEquals(saved, log.save())
+        assertEquals(7L, ai.focus.cursor.offset)
+        assertEquals(0L, x.e.selection.cursor.offset)
+        assertEquals(before, log.line.revision)
+        val edit = x.edit("[{\"op\":\"before\",\"paragraph\":2,\"text\":\"开篇\"}]")
+        assertTrue(edit.aiBool("committed"))
+        assertEquals(Some(14L), log.mapReading(7L, before))
+        assertEquals(13L, ai.focus.cursor.offset)
+        assertEquals(0L, x.e.selection.cursor.offset)
+        x.e.select(ByteRange(10L, 10L))
+        x.e.type("头")
+        assertEquals(16L, ai.focus.cursor.offset)
+        val ranges = ai.activity.ink.visible
+        assertEquals(2L, ranges.size)
+        assertEquals("\n开", x.e.doc.text(ranges[0L]))
+        assertEquals("篇", x.e.doc.text(ranges[1L]))
+        val _ = x.e.cooperate("source", "b")
+        assertTrue(log.author("a").activity.present)
+        assertEquals(13L, log.author("a").focus.cursor.offset)
+        assertEquals(0L, x.e.selection.cursor.offset)
+    }
+
+    @Test fun collaboratorDoesNotExtendMySelectionAtItsEdges() {
+        val x = PartnerTrial("标题\n问题")
+        val selected = ByteRange(7L, 13L)
+        x.e.select(selected)
+        val after = x.edit("[{\"op\":\"after\",\"paragraph\":2,\"text\":\"第一节\\n第二节\"}]")
+        assertTrue(after.aiBool("applied"))
+        assertEquals(selected, x.e.range)
+        val before = x
+            .edit("[{\"op\":\"before\",\"paragraph\":2,\"text\":\"引题\"}]", after.aiLong("version"))
+        assertTrue(before.aiBool("applied"))
+        assertEquals("问题", x.e.doc.text(x.e.range))
+    }
+
+    @Test fun sameAssignmentSignalsAreVisibleFromBothSides() {
+        val x = PartnerTrial("甲\n乙\n丙")
+        x.e.select(ByteRange(0L, 3L))
+        val _ = x.e.cooperate("take")
+        val v = x.e.contributions.line.revision
+        val request = jsonObject {
+            add("action", aiText("take"))
+            add("version", aiNumber(v))
+            add("from", aiNumber(2L))
+        }
+        val info = x.tool("doc_activity", request)
+        assertTrue(info.aiBool("assignment_changed"))
+        val view = x.e.cooperate()
+        assertTrue(view.aiString("division").contains("甲 第1段"))
+        assertTrue(view.aiString("division").contains("AI 助手 第2段"))
+        assertEquals(v, x.e.contributions.line.revision)
+        val response = x
+            .tool(
+                "doc_activity",
+                jsonObject {
+                    add("action", aiText("return"))
+                    add("version", aiNumber(v))
+                    add("from", aiNumber(2L))
+                }
+            )
+        assertTrue(response.aiBool("assignment_changed"))
+        assertEquals("甲 第1段", x.e.cooperate().aiString("division"))
+        assertEquals("甲\n乙\n丙", x.e.doc.text())
+    }
+
+    @Test fun paragraphRulesFollowMovedText() {
+        val x = PartnerTrial("甲\n乙\n丙")
+        val r = x
+            .edit(
+                "[{\"op\":\"format\",\"paragraph\":1,\"command\":\"标题 1\"},{\"op\":\"format\",\"paragraph\":2,\"command\":\"标题 2\"},{\"op\":\"move\",\"paragraph\":1,\"destination\":3},{\"op\":\"before\",\"paragraph\":1,\"text\":\"壹\"},{\"op\":\"copy\",\"paragraph\":4,\"destination\":0}]"
+            )
+        assertTrue(r.aiBool("committed"))
+        val d = x.e.doc
+        assertEquals("甲\n壹\n乙\n丙\n甲", d.text())
+        assertEquals(1L, d.formats[0L].heading)
+        assertEquals(0L, d.formats[1L].heading)
+        assertEquals(2L, d.formats[2L].heading)
+        assertEquals(0L, d.formats[3L].heading)
+        assertEquals(1L, d.formats[4L].heading)
+    }
+}

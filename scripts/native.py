@@ -48,20 +48,47 @@ def stage(project, pane=None):
                 if source.is_dir():
                     shutil.copytree(source, dest / part)
     shutil.copytree(APP / "platform", project / "platform", dirs_exist_ok=True)
+    (project / "headers/gtk").mkdir(parents=True, exist_ok=True)
     shared = project / "src/shared"
+    shutil.copyfile(ROOT / "app/assistant/client.scoop", project / "src/assistant-client.scoop")
+    shutil.copytree(ROOT / "app/collaboration/src", project / "src/collaboration")
+    shutil.copyfile(ROOT / "app/collaboration/native.scoop", project / "src/collaboration/clock.scoop")
+    if not pane or pane == "word":
+        shutil.copytree(ROOT / "app/collaboration/tests", project / "tests/collaboration")
     shutil.copytree(EDITOR / "src", shared, ignore=shutil.ignore_patterns(
         "main.scoop", "benchmark.scoop", "desktop.scoop", "reader.scoop", "window.scoop"))
     run("git", "apply", "--no-index", ROOT / "app/stationery.patch", cwd=shared)
+    run("git", "apply", "--no-index", ROOT / "app/collaboration/editor.patch",
+        ROOT / "app/collaboration/coauthor.patch", ROOT / "app/collaboration/anchor.patch",
+        ROOT / "app/collaboration/scroll.patch", cwd=shared)
     if pane:
         (project / "src/probe.scoop").write_text("package scoop.examples.wordlite\nfun main() {}\n")
     (project / "Cone.toml").write_text((APP / "Cone.toml").read_text(encoding="utf-8"), encoding="utf-8")
 
 
-def prepare_sdk(root, host, cache, work, ui, offline, project):
+def resolved_version(project, host, name):
     resolutions = tomllib.loads((project / "Cone.lock").read_text("utf-8"))["resolutions"]
     version, = {node["coordinate"].split(":")[2]
                 for item in resolutions if item["target"] == host and item["purpose"] == "production"
-                for node in item["nodes"] if node["coordinate"].startswith("scoop:scoop.graphics:")}
+                for node in item["nodes"] if node["coordinate"].startswith(f"scoop:{name}:")}
+    return version
+
+
+def prepare_gtk(project, host, cache):
+    """Build the print bridge against the exact GTK4 ABI used by scoop.window."""
+    if not host.endswith("-linux-gnu"):
+        return
+    version = resolved_version(project, host, "scoop.window")
+    pattern = f"registry-v6/*/src/scoop/scoop.window/{version}/native/headers/gtk/{host}"
+    for headers in cache.glob(pattern):
+        if (headers / "gtk/gtk.h").is_file() and (headers / "cairo.h").is_file():
+            shutil.copytree(headers, project / "headers/gtk", dirs_exist_ok=True)
+            return
+    raise SystemExit(f"Missing GTK4 headers for scoop.window {version} on {host}.")
+
+
+def prepare_sdk(root, host, cache, work, ui, offline, project):
+    version = resolved_version(project, host, "scoop.graphics")
     relative = Path("lib", host, "include", "skia")
     if (root / relative / "include/core/SkCanvas.h").is_file():
         return root
@@ -116,6 +143,7 @@ def main():
     for verb in ("resolve", "fetch"):
         run(DRIVER, "pm", verb, project, "--package-cache-dir", cache, *target,
             *(["--offline"] if args.offline else []))
+    prepare_gtk(project, host, cache)
     binary = project / ("scoop-office.exe" if "windows" in host else "scoop-office")
     with tempfile.TemporaryDirectory() as tmp:
         sdk = prepare_sdk(Path(info["Root"]), host, cache, Path(tmp), args.ui, args.offline, project)

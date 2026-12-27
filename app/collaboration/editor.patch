@@ -1,0 +1,101 @@
+--- a/editor.scoop
++++ b/editor.scoop
+@@ -1,6 +1,7 @@
+ package scoop.examples.wordlite
+ 
+ import scoop.document.editing.*
++import scoop.json.JsonValue
+ import scoop.text.*
+ import scoop.text.layout.*
+ import scoop.text.layout.host.*
+@@ -32,6 +33,73 @@
+ /** Snapshots own text and styles. A selection change never creates a document undo step. */
+ internal class Editor(initial: Story) {
+     var journal = StoryJournal()
++    private var work = WordLog(initial)
++    private var partner = WritingPartner()
++    val contributions: WordLog get() = work
++    fun writing(
++        action: String,
++        data: JsonValue,
++        time: String = "",
++        engine: LayoutEngine? = None
++    ): JsonValue = partner.request(this, action, data, time, engine)
++
++    // Publish the collaborator's private edit batch in one undo step. Its
++    // caret and typing style must never replace the local editing view.
++    fun contribute(draft: Editor, steps: Array<TextSplice>, rich: Boolean) {
++        val p = draft.doc.input
++        val input = resolvedParagraph(
++            p.stamp.{revision: version()}, p.text, p.base, p.runs, p.objects, p.style, p.ruby,
++            p.combined, Some(p.index)
++        )
++        val next = draft.doc.{input: input, edit: None}
++        val step = StoryStep(state.step.depth + 1L, steps,
++            if (rich) Some(ByteRange(0L, next.length)) else None)
++        history.commit(Revision(next, mappedFocus(selection, steps, next), state.typing, step), "协作编辑")
++        notifyCommit(step, if (rich) "paste" else "direct", "assistant-author", "assistant-author")
++    }
++
++    val collaborationVersion: Long get() = work.metadata
++    fun cooperate(
++        action: String = "state",
++        value: String = "",
++        note: String = "",
++        cue: String = "",
++        repo: String = "",
++        time: String = ""
++    ): JsonValue = work.command(this, action, value, note, cue, repo, time)
++
++    fun saveCollaboration(): String = work.save()
++    fun loadCollaboration(data: String, host: LayoutEngine? = None) {
++        val restored = readWordLog(doc, data, host) ?: return
++        partner = WritingPartner()
++        work = restored
++        switchView(restored.visible, restored.focus, true)
++        history.markSaved()
++    }
++
++    // One fixed Editor is shared with input, layout and assistant bindings.
++    // Changing a local perspective must never publish its draft to the live log.
++    fun switchView(value: Story, focus: EditorSelection, exchange: Boolean) {
++        val next = Revision(value, focus)
++        if (exchange) {
++            work.portCursor("", "", -1L)
++            journal.revoke()
++            journal.active = false
++            journal = StoryJournal()
++            changes += 1L
++        }
++        history.clearHistory()
++        history.amend(next)
++    }
++
++    fun useRevision(value: Story) {
++        val p = value.input
++        val input = resolvedParagraph(
++            p.stamp.{revision: version()}, p.text, p.base, p.runs, p.objects, p.style, p.ruby,
++            p.combined, Some(p.index)
++        )
++        publish(Revision(value.{input: input, edit: None}, collapsed(0L)), "restore")
++    }
+     private val history = EditHistory(Revision(initial, collapsed(0L)))
+     private val state: Revision get() = history.current
+     // Selection, navigation and typing-style changes do not invalidate raster pages.
+@@ -64,6 +132,7 @@
+         origin: StoryOrigin? = None
+     ) {
+         changes += 1L
++        work.record(doc, step.splices, kind, author, step.span)
+         journal.record(actor, kind, step.splices, step.span, author, origin, step.origin)
+     }
+     private fun publish(
+@@ -199,6 +268,8 @@
+         journal.active = false
+         journal = StoryJournal()
+         history.reset(Revision(next.{input: fresh}, collapsed(0L)))
++        partner = WritingPartner()
++        work = WordLog(doc)
+         changes += 1L
+     }
+     fun setPaper(paper: Paper) {

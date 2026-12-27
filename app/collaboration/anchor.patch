@@ -1,0 +1,13 @@
+--- a/reading-anchor.scoop
++++ b/reading-anchor.scoop
+@@ -34,8 +34,8 @@
+     }
+ }
+ 
+-internal fun readingAnchor(book: Book, v: PageViewport): ReadingAnchor? {
+-    if (!book.preview || v.extent <= 0.0 || !book.contains(v.current)) return None
++internal fun readingAnchor(book: Book, v: PageViewport, stable: Boolean = false): ReadingAnchor? {
++    if ((!stable && !book.preview) || v.extent <= 0.0 || !book.contains(v.current)) return None
+     val scale = v.height / book.story.paper.height
+     var distance = Double.MAX_VALUE
+     var best: ReadingAnchor? = None

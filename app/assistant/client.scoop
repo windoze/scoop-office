@@ -1,0 +1,206 @@
+package scoop.examples.wordlite
+
+import scoop.asyncio.*
+import scoop.collections.*
+import scoop.json.*
+import scoop.llm.client.*
+import scoop.url.Url
+import scoop.text.*
+import scoop.time.Duration
+
+/** The provider stores only protocol messages. It has no editor or review capability. */
+internal class AssistantChat(
+    endpoint: String,
+    model: String,
+    key: String,
+    initial: JsonValue,
+    private val protocol: String = "openai-chat"
+) {
+    val binding = LlmEndpoint(
+        when (protocol) {
+            case "openai-chat" -> Providers.openAiChat()
+            case "openai-responses" -> Providers.openAiResponses()
+            case "anthropic-messages" ->
+                Providers.anthropicMessages(AnthropicMessagesVersion.V20230601, 8192UL)
+            else -> throw IllegalArgumentException(Some("Protocol"))
+        },
+        if (key == "")
+            LlmAuth.none()
+        else if (protocol == "anthropic-messages")
+            LlmAuth.header("x-api-key", key)
+        else
+            LlmAuth.bearer(key),
+        Some(assistantUrl(endpoint))
+    )
+        .model(model)
+    private val messages = ArrayList<LlmInputItem>()
+    private val tools = ArrayList<ToolDefinition>()
+    private val system = initial.aiString("system")
+    private val limit = 18L
+    private var step = 0L
+    private var calls = 0L
+    init {
+        for (item in initial["messages"]!!.elements())
+            messages
+                .add(
+                    LlmInputItem
+                        .Message(
+                            [ContentPart.Text(item.aiString("content"))],
+                            if (item.aiString("role") == "assistant")
+                                LlmRole.Assistant
+                            else
+                                LlmRole.User
+                        )
+                )
+        for (tool in initial["tools"]!!.elements()) {
+            val name = tool.aiString("name")
+            tools
+                .add(
+                    ToolDefinition
+                        .ClientFunction(
+                            ToolKey(name),
+                            name,
+                            tool["parameters"]!!,
+                            tool.aiString("description")
+                        )
+                )
+        }
+    }
+
+    fun request(): LlmRequest {
+        aiRequire(step < limit, "Limit")
+        step += 1L
+        return LlmRequest(
+            messages.toArray(),
+            system = [ContentPart.Text(system)],
+            tools = tools.toArray()
+        )
+    }
+
+    /** Dispatch only a complete tool batch, preserving provider call references. */
+    fun receive(result: LlmResult): Array<ClientToolCall> {
+        val candidate = result.response.candidates[0L]
+        aiRequire(candidate.completion == LlmCompletion.Complete, "Incomplete")
+        val batch = result.clientToolCalls
+        if (batch.size == 0L) {
+            aiRequire(result.text != "", "Incomplete")
+            return batch
+        }
+        aiRequire(calls + batch.size <= 48L && step < limit, "Limit")
+        // Some compatible servers add vendor fields to each SSE delta. In
+        // that case the client deliberately withholds replay history. Keep
+        // only the complete, typed function calls and their original IDs.
+        val history = candidate.history ?:
+            if (protocol == "openai-chat")
+                assistantHistory(result, batch)
+            else
+                throw IllegalArgumentException(Some("Incomplete"))
+        messages.add(LlmInputItem.History(history))
+        return batch
+    }
+
+    fun tool(call: ClientToolCall): JsonValue {
+        calls += 1L
+        val id = step.toString() + "-" + calls.toString()
+        val input = when (call.input) {
+            case JsonArguments(val args) -> args.value
+            else -> throw IllegalArgumentException(Some("Incomplete"))
+        }
+        return jsonObject {
+            add("id", aiText(id))
+            add("name", aiText(call.toolKey.value))
+            add("args", input)
+        }
+    }
+
+    fun accept(call: ClientToolCall, output: JsonValue) {
+        messages
+            .add(
+                LlmInputItem.ToolResult(call.reference, [ContentPart.Text(Json.stringify(output))])
+            )
+    }
+}
+
+internal suspend fun assistantStream(
+    client: LlmClient,
+    model: LlmModel,
+    request: LlmRequest,
+    append: (String) -> Unit
+): LlmResult {
+    val options = llmCallOptions {
+        maxResponseBytes = 2097152L
+        timeouts { total = Some(Duration.seconds(180L)) }
+    }
+    val stream = client.openStream(model, request, options, StreamRetention.Result)
+    stream
+        .useAsync suspend { active ->
+            while (true) {
+                val ev = active.next() ?: break
+                when (ev) {
+                    case TextDelta(val delta) -> append(delta.text)
+                    else -> Unit
+                }
+            }
+        }
+    return stream.result()
+}
+
+private fun assistantHistory(result: LlmResult, calls: Array<ClientToolCall>): LlmHistory {
+    val ids = HashSet<String>()
+    val entries = jsonArray {
+        for (call in calls) {
+            val id = call.reference.id ?: throw IllegalArgumentException(Some("Incomplete"))
+            aiRequire(id != "" && ids.add(id), "Incomplete")
+            val raw = when (call.input) {
+                case JsonArguments(val args) -> args.rawText
+                else -> throw IllegalArgumentException(Some("Incomplete"))
+            }
+            add(
+                jsonObject {
+                    add("id", aiText(id))
+                    add("type", aiText("function"))
+                    add(
+                        "function",
+                        jsonObject {
+                            add("name", aiText(call.toolKey.value))
+                            add("arguments", aiText(raw))
+                        }
+                    )
+                }
+            )
+        }
+    }
+    val message = jsonObject {
+        add("role", aiText("assistant"))
+        if (result.text != "") add("content", aiText(result.text))
+        add("tool_calls", entries)
+    }
+    return LlmHistory(result.response.dialect, [message])
+}
+
+internal fun assistantUrl(endpoint: String): Url {
+    val base = Url.parse(endpoint)
+    aiRequire(base.scheme == Some("http") || base.scheme == Some("https"), "Endpoint")
+    val authority = base.authority ?: throw IllegalArgumentException(Some("Endpoint"))
+    aiRequire(
+        authority.encodedUserInfo ==
+            None &&
+            base.encodedQuery ==
+            None &&
+            base.encodedFragment ==
+            None,
+        "Endpoint"
+    )
+    val _ = base.httpOrigin()
+    val path = base.encodedPath.trimEnd { c -> c == '/' }
+    val suffix = if (path.endsWith("/messages"))
+        "/messages"
+    else if (path.endsWith("/responses")) "/responses" else "/chat/completions"
+    val prefix = if (path == "")
+        "/v1"
+    else if (path.endsWith(suffix))
+        path.substring(0L, path.charLength - suffix.charLength)
+    else
+        path
+    return base.copy { encodedPath = prefix }
+}

@@ -46,11 +46,13 @@ private class WindowStart(doc: Story) : Closeable {
             case Some(_) -> return
             case None -> Unit
         }
+        // createWindow presents the window before fonts finish loading.
         val window = active
             .createWindow(
                 windowAttributes {
                     title = caption
                     size = WindowSize(1280.0, 840.0)
+                    if (active.desktopCapabilities().frame.extendedContent) officeFrame()
                 }
             )
         opening?.mark("window")

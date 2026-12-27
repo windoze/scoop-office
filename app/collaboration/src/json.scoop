@@ -1,0 +1,31 @@
+package scoop.examples.wordlite
+
+import scoop.collections.*
+import scoop.json.*
+
+internal fun aiText(value: String): JsonValue = JsonValue.fromString(value)
+
+internal fun aiFlag(value: Boolean): JsonValue = JsonValue.fromBoolean(value)
+
+internal fun aiNumber(value: Long): JsonValue = JsonValue.fromLong(value)
+
+internal fun JsonValue.aiString(key: String): String = this[key]?.asString() ?: ""
+
+internal fun JsonValue.aiLong(key: String): Long = this[key]?.asLong() ?: -1L
+
+internal fun JsonValue.aiBool(key: String): Boolean = this[key]?.asBoolean() ?: false
+
+internal fun aiRequire(ok: Boolean, code: String = "InvalidArguments") {
+    if (!ok) throw IllegalArgumentException(Some(code))
+}
+
+internal fun JsonValue.aiFields(names: Array<String>) {
+    aiRequire(kind == JsonValueKind.Object)
+    for (key in keys())
+        aiRequire(names.contains(key))
+}
+
+internal fun chat(role: String, content: String): JsonValue = jsonObject {
+    add("role", aiText(role))
+    add("content", aiText(content))
+}

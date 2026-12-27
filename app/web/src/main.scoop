@@ -1,6 +1,7 @@
 package scoop.examples.wordlite
 
 import scoop.document.layout.emptyDocumentLayout
+import scoop.json.Json
 import scoop.office.docx.*
 import scoop.text.*
 import scoop.text.layout.*
@@ -35,18 +36,15 @@ private fun sendBox(kind: Int, page: Long, r: LayoutRect) {
 /** Only the worker owns fonts, history and the layout cache. Raster requests
  * carry a generation so scrolling cannot paint a page from a previous edit. */
 internal class WebEditor {
-    private val studio: Studio = Studio(
-        Some(
-            fontPack(
-                [
-                    FontEntry("sans-serif", incoming(2)),
-                    FontEntry("DejaVu Sans", incoming(3)),
-                    FontEntry("DejaVu Serif", incoming(4)),
-                    FontEntry("DejaVu Sans Mono", incoming(5))
-                ]
-            )
-        )
+    private val pack = fontPack(
+        [
+            FontEntry("sans-serif", incoming(2)),
+            FontEntry("DejaVu Sans", incoming(3)),
+            FontEntry("DejaVu Serif", incoming(4)),
+            FontEntry("DejaVu Sans Mono", incoming(5))
+        ]
     )
+    private val studio: Studio = Studio(Some(pack))
     private val pages: WebPages = WebPages(studio)
     private val panels = Panels()
     private val jobs = WordRequests()
@@ -58,17 +56,19 @@ internal class WebEditor {
         studio.close()
     }
 
-    private fun open(doc: Story) {
+    private fun open(doc: Story, source: String? = None) {
         // Validate before replacing the current editor and its undo history.
         if (doc.paper.width > 3000.0 || doc.paper.height > 3000.0)
             throw IllegalArgumentException(Some("此页面超出浏览器栅格尺寸限制"))
+        val next = Editor(doc)
+        if (source != None) next.loadCollaboration(source!!, Some(studio.layout))
         jobs.reset()
-        actions = Actions(Editor(doc), Some(studio.layout))
+        actions = Actions(next, Some(studio.layout))
         pages.reset(true)
         generation += 1
     }
 
-    private fun geometry(book: Book) {
+    private fun geometry(book: Book, page: Long) {
         val pos = editor.selection.cursor
         when (book.locate(pos)) {
             case Some(val piece) -> {
@@ -78,17 +78,29 @@ internal class WebEditor {
 
             case None -> Unit
         }
-        if (editor.range.start != editor.range.end) {
-            for (item in book.pieces) {
-                if (item.repeated) continue
-                for (b in item.boxes(editor.range))
-                    sendBox(0, item.page, item.rect(b.rect))
+        boxes(book, editor.range)
+        reply(10, book.story.paper.margin.toString())
+        editor
+            .contributions
+            .presence(book, maxSize(0L, page - 2L), page + 3L) { tone, name, cursor, index, box ->
+                if (cursor) reply(8, name)
+                sendBox(2 + tone * 2 + (if (cursor) 1 else 0), index, box)
             }
+    }
+
+    private fun boxes(book: Book, range: ByteRange) {
+        if (range.start == range.end) return
+        for (item in book.pieces) {
+            if (item.repeated || intersect(item.range, range) == None) continue
+            for (b in item.boxes(range))
+                sendBox(0, item.page, item.rect(b.rect))
         }
     }
 
     private fun describe() {
         reply(4, editor.saveHistory.currentPoint.id.toString())
+        reply(7, editor.collaborationVersion.toString())
+        reply(6, editor.journal.revision.toString())
         val paper = editor.doc.paper
         val style = editor.current
         reply(5, if (style.font.families.size == 0L) "sans-serif" else style.font.families[0L])
@@ -147,7 +159,7 @@ internal class WebEditor {
                 if (!sheet.contains(page)) return
                 if (argument(3) == 1.0) {
                     studio.screen(sheet, page, marks = actions.marks())
-                    if (argument(4) == 0.0) geometry(sheet)
+                    if (argument(4) == 0.0) geometry(sheet, page)
                 } else
                     output(studio.png(sheet, page), sheet.bodyPage(page) ?: page)
                 return
@@ -212,11 +224,16 @@ internal class WebEditor {
 
             case 13 -> open(sample())
             case 14 -> open(story(plainParagraph(SourceStamp(1L, 1L), "", body)))
-            case 15 -> open(readStory(String.fromUtf8(incoming(0)), Some(studio.layout)))
+
+            case 15 -> {
+                val source = String.fromUtf8(incoming(0))
+                open(readStory(source, Some(studio.layout)), Some(source))
+            }
 
             case 16 -> {
                 reply(4, e.saveHistory.currentPoint.id.toString())
-                reply(3, saveStory(e.doc))
+                reply(7, e.collaborationVersion.toString())
+                reply(3, e.saveCollaboration())
                 return
             }
 
@@ -242,7 +259,21 @@ internal class WebEditor {
             case 20 -> {
                 if (generation == argument(1).toInt()) {
                     val book = pages.lookup(page) ?: return
-                    geometry(book)
+                    if (text == "range") {
+                        // Query an existing page for an arbitrary source range
+                        // without moving the local author's selection.
+                        if (!book.complete ||
+                            book.preview ||
+                            argument(4).toLong() !=
+                            e.journal.revision
+                        )
+                            return
+                        val r = ByteRange(argument(2).toLong(), argument(3).toLong())
+                        book.story.input.index.check(r)
+                        boxes(book, r)
+                        reply(6, e.journal.revision.toString())
+                    } else
+                        geometry(book, page)
                 }
                 return
             }
@@ -261,12 +292,17 @@ internal class WebEditor {
                     )
 
             case 22 -> {
-                pages.anchor(page, argument(1), argument(2), argument(3))
+                pages.anchor(page, argument(1), argument(2), argument(3), text == "remote")
+                if (text == "remote") reply(9, e.contributions.line.revision.toString())
                 return
             }
 
             case 23 -> {
-                pages.restore(page, argument(1), argument(2), argument(3))
+                val at = if (text == "remote")
+                    e.contributions.mapReading(page, argument(4).toLong()) ?: return
+                else
+                    page
+                pages.restore(at, argument(1), argument(2), argument(3))
                 return
             }
 
@@ -290,7 +326,7 @@ internal class WebEditor {
             case 27 -> {
                 if (argument(1).toInt() != generation) return
                 val book = pages.ink(e.doc, page, actions.marks()) ?: return
-                geometry(book)
+                geometry(book, page)
                 return
             }
 
@@ -302,6 +338,37 @@ internal class WebEditor {
             case 31 -> {
                 reply(3, diagnoseStory(e, studio, String.fromUtf8(incoming(0))))
                 return
+            }
+
+            case 32 -> {
+                // Print a separate, complete layout. The viewport cache
+                // can still be provisional and includes editing overlays.
+                if (text == "text") {
+                    val book = WordLayout(studio.layout).layout(e.doc)
+                    output(studio.printDocument(book).pdf())
+                } else {
+                    output(panels.pdf(studio, pack, String.fromUtf8(incoming(0))))
+                }
+                return
+            }
+
+            case 33 -> {
+                val raw = String.fromUtf8(incoming(0))
+                val args = Json.parse(if (raw == "") "{}" else raw)
+                val result = if (text.startsWith("writer_")) {
+                    e.writing(text.substring(7L), args, args.aiString("time"), Some(studio.layout))
+                } else
+                    e
+                        .cooperate(
+                            text,
+                            args["value"]?.asString() ?: "",
+                            args["note"]?.asString() ?: "",
+                            args["cue"]?.asString() ?: "",
+                            args["repo"]?.asString() ?: "",
+                            args["time"]?.asString() ?: ""
+                        )
+                reply(3, Json.stringify(result))
+                if (text == "state" || text == "show" || text == "cue") return
             }
 
             case 29 -> {

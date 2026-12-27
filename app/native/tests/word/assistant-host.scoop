@@ -1,0 +1,71 @@
+package scoop.examples.wordlite
+
+import scoop.test.*
+import scoop.text.*
+
+@Test private class AssistantHostTests {
+    @Test fun acceptsOnlyHttpOriginsAndNormalizesChatRoutes() {
+        val root = "http://127.0.0.1:8080"
+        for (
+            suffix in [
+                "",
+                "/",
+                "/v1",
+                "/v1/",
+                "/v1/chat/completions",
+                "/v1/chat/completions/",
+                "/v1/messages",
+                "/v1/responses/"
+            ]
+        )
+            assertEquals("/v1", assistantUrl(root + suffix).encodedPath)
+        assertEquals(
+            "/custom",
+            assistantUrl("https://example.org/custom/chat/completions").encodedPath
+        )
+        for (
+            invalid in [
+                "file:///tmp/doc",
+                "https://me@example.org",
+                "http://example.org?key=x",
+                "http://example.org#bad"
+            ]
+        )
+            assertFailsWith<IllegalArgumentException> { assistantUrl(invalid) }
+    }
+    @Test fun credentialsStayWithTheConfiguredEndpoint() {
+        val host = WordAssistantHost(Editor(wordExample(true)), {}, {}, {})
+        try {
+            host.configure("http://127.0.0.1:8080/v1", "demo", "local-test")
+            assertEquals("http://127.0.0.1:8080/v1", host.endpoint)
+            assertTrue(host.hasKey)
+            host.configure("http://127.0.0.1:8080/v1", "new-model", "")
+            assertTrue(host.hasKey)
+            host.configure("https://example.org/v1", "demo", "", "anthropic-messages")
+            assertEquals("anthropic-messages", host.protocol)
+            assertFalse(host.hasKey)
+        } finally {
+            host.close()
+        }
+    }
+    @Test fun handoffFollowsTheContributorAndSurvivesModelChanges() {
+        val editor = Editor(wordExample(true))
+        editor.type("一段\n二段")
+        editor.select(ByteRange(0L, 3L))
+        val host = WordAssistantHost(editor, {}, {}, {})
+        try {
+            host.handoff("take")
+            host.configure("http://127.0.0.1:8080/v1", "demo", "")
+            host.stop()
+            assertEquals(1L, host.takenCount)
+            val _ = editor.cooperate("source", "b")
+            assertEquals(0L, host.takenCount)
+            val _ = editor.cooperate("source", "a")
+            assertEquals(1L, host.takenCount)
+            host.handoff("return")
+            assertEquals(0L, host.takenCount)
+        } finally {
+            host.close()
+        }
+    }
+}

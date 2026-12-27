@@ -1,0 +1,285 @@
+package scoop.examples.wordlite
+
+import scoop.collections.*
+import scoop.json.*
+import scoop.platform.env.homeDirectory
+import scoop.platform.fs.*
+import scoop.text.*
+import scoop.text.layout.LayoutEngine
+
+internal class WordAssistantHost(
+    private val editor: Editor,
+    private val wake: () -> Unit,
+    private val changed: () -> Unit,
+    private val refresh: () -> Unit,
+    private val layout: LayoutEngine? = None,
+    private val presenceChanged: () -> Unit = {}
+) {
+    private val messages = ArrayList<AssistantRow>()
+    private var turn = 0L
+    private var chat: AssistantChat? = None
+    private var worker: AssistantStream? = None
+    private val stopping = ArrayList<AssistantStream>()
+    private var partial = ""
+    private var key = ""
+    private var closed = false
+    var endpoint = ""
+    var model = ""
+    var protocol = "openai-chat"
+    var status = ""
+    val takenCount: Long get() = editor.contributions.active.activity.areas.size
+    // Optional, per-user defaults only. No configuration is read from a document.
+    init {
+        when (layout) {
+            case Some(_) -> loadDefaults();
+            case None -> Unit
+        }
+    }
+    private fun loadDefaults() {
+        if (closed || endpoint != "") return
+        try {
+            val home = homeDirectory() ?: return
+            val file = home.resolve(Path.fromString(".config/scoop-office/ai.json"))
+            if (!file.exists() || file.metadata().size > 32768L) return
+            val prefs = Json.parse(file.readText())
+            val base = prefs.aiString("endpoint")
+            val name = prefs.aiString("model").trim()
+            val secret = prefs.aiString("key")
+            val _ = assistantUrl(base)
+            if (name == "") return
+            val api = prefs.aiString("protocol")
+            if (api != "") {
+                aiRequire(["openai-chat", "openai-responses", "anthropic-messages"].contains(api))
+                protocol = api
+            }
+            endpoint = base
+            model = name
+            key = secret
+        } catch (_: Exception) {
+            status = "本机模型配置不可用，请在设置中填写"
+        }
+    }
+    val hasKey: Boolean get() = key != ""
+    val busy: Boolean get() = worker?.ready != None
+    val canTakeHere: Boolean get() = busy && editor.marked == None
+    val rows: Array<AssistantRow>
+        get() {
+            val out = ArrayList<AssistantRow>()
+            for (m in messages)
+                out.add(m)
+            if (partial != "") out.add(AssistantRow("assistant", partial))
+            return out.toArray()
+        }
+
+    fun configure(endpoint: String, model: String, key: String, protocol: String = "openai-chat") {
+        if (closed) return
+        try {
+            val _ = assistantUrl(endpoint)
+        } catch (_: Throwable) {
+            status = "请填写有效的 HTTP 或 HTTPS 模型地址"
+            refresh()
+            return
+        }
+        if (protocol !=
+            this.protocol ||
+            endpoint !=
+            this.endpoint ||
+            model !=
+            this.model ||
+            (key != "" && key != this.key)
+        ) {
+            forget()
+        }
+        if (endpoint != this.endpoint || key != "") this.key = key
+        this.protocol = protocol
+        this.endpoint = endpoint
+        this.model = model
+        status = "已应用到当前会话，本机默认设置保持不变"
+        refresh()
+    }
+    fun clearKey() {
+        if (closed) return
+        if (hasKey) {
+            forget()
+        }
+        key = ""
+        status = "已清除本次会话的密钥"
+        refresh()
+    }
+    fun handoff(action: String) {
+        if (closed || editor.marked != None) return
+        val result = editor.cooperate(action)
+        status = result.aiString("message")
+        presenceChanged()
+        refresh()
+    }
+
+    private fun exchange(action: String, payload: JsonValue): JsonValue = editor
+        .writing(action, payload, engine = layout)
+
+    // Changing providers must not pass existing messages to the new endpoint.
+    private fun forget() {
+        stop()
+        val _ = editor.writing("forget", jsonObject {})
+        messages.clear()
+    }
+
+    fun reset() {
+        stop()
+        val _ = editor.writing("reset", jsonObject {})
+        messages.clear()
+        status = ""
+    }
+    fun close() {
+        if (closed) return
+        closed = true
+        stop()
+        // A cancelled transport may still own callbacks into the window.
+        // Finish teardown before the window and Scoop runtime go away.
+        for (stream in stopping) {
+            val _ = stream.finish()
+        }
+        stopping.clear()
+        messages.clear()
+        key = ""
+    }
+    fun stop() {
+        // Revoke this turn immediately. A slow socket must not block typing
+        // or a new request, and its final response must never be dispatched.
+        when (worker) {
+            case Some(val active) -> {
+                active.stop()
+                stopping.add(active)
+            }
+
+            case None -> Unit
+        }
+        worker = None
+        chat = None
+        partial = ""
+        if (turn != 0L) {
+            val t = turn
+            val _ = exchange("stop", jsonObject { add("turn", aiNumber(t)) })
+            turn = 0L
+            status = "已停止"
+            if (!closed) refresh()
+        }
+    }
+
+    fun canSend(text: String): Boolean = text.trim() != "" && !busy
+    fun send(text: String): Boolean {
+        if (closed || editor.marked != None || !canSend(text)) return false
+        if (endpoint == "" || model == "") {
+            status = "请先设置模型地址和名称"
+            refresh()
+            return false
+        }
+        try {
+            val start = exchange("start", jsonObject { add("input", aiText(text)) })
+            if (!start.aiBool("ok")) {
+                status = start.aiString("message")
+                refresh()
+                return false
+            }
+            turn = start.aiLong("turn")
+            val connection = AssistantChat(endpoint, model, key, start, protocol)
+            chat = Some(connection)
+            worker = Some(connection.request(wake))
+            messages.add(AssistantRow("user", text))
+            status = ""
+            refresh()
+            return true
+        } catch (_: Throwable) {
+            stop()
+            status = "无法发送，请检查模型设置"
+            refresh()
+            return false
+        }
+    }
+
+    fun poll(defer: Boolean = false) {
+        var i = stopping.size
+        while (i > 0L) {
+            i -= 1L
+            if (stopping[i].ready) {
+                val _ = stopping[i].finish()
+                stopping.removeAt(i)
+            }
+        }
+        if (closed || defer || editor.marked != None) return
+        val active = worker ?: return
+        val complete = active.ready
+        val delta = active.takeText()
+        if (!complete) {
+            if (delta != "") {
+                partial += delta
+                refresh()
+            }
+            return
+        }
+        worker = None
+        val result = active.finish()
+        val connection = chat ?: return
+        try {
+            val response = result ?: throw IllegalArgumentException(Some("Network"))
+            partial = ""
+            if (response.text.trim() != "") messages.add(AssistantRow("assistant", response.text))
+            val next = connection.advance(response) { id, name, args -> tool(id, name, args) }
+            if (next) {
+                worker = Some(connection.request(wake))
+            } else {
+                val n = turn
+                val _ = exchange(
+                    "finish",
+                    jsonObject {
+                        add("turn", aiNumber(n))
+                        add("text", aiText(response.text))
+                    }
+                )
+                turn = 0L
+                chat = None
+                status = ""
+            }
+        } catch (_: Throwable) {
+            stop()
+            status = "未能完成回复，请检查模型连接或缩小请求"
+        }
+        refresh()
+    }
+
+    private fun tool(id: String, name: String, args: JsonValue): JsonValue {
+        val n = turn
+        val result = exchange(
+            "call",
+            jsonObject {
+                add("turn", aiNumber(n))
+                add("id", aiText(id))
+                add("name", aiText(name))
+                add("args", args)
+            }
+        )
+        if (name == "doc_read" || result.aiBool("assignment_changed")) presenceChanged()
+        if (result.aiBool("applied")) {
+            val head = if (result.aiBool("committed")) result.aiString("head") else ""
+            messages
+                .add(
+                    AssistantRow(
+                        "note",
+                        if (head != "") args.aiString("summary") else result.aiString("message"),
+                        head
+                    )
+                )
+            status = if (head == "") "已写入工作稿 · 等待提交" else "已写入 " + head + " · 可撤销"
+            changed()
+        } else if (result.containsKey("ok") && !result.aiBool("ok")) {
+            status = "正在重新核对编辑范围…"
+        } else
+            status = when (name) {
+                case "doc_layout" -> "正在检查版面…"
+                case "doc_activity" -> "正在查看协作动态…"
+                case "doc_history" -> "正在查阅历史…"
+                else -> "正在阅读文档…"
+            }
+        return result
+    }
+}

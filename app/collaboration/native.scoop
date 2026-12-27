@@ -1,0 +1,10 @@
+package scoop.examples.wordlite
+
+import scoop.platform.time.SystemClock
+
+internal fun workClock(): String = SystemClock.now().toString()
+
+internal fun workIdentity(): String {
+    val now = SystemClock.now()
+    return "s" + now.epochSeconds.toString() + "-" + now.nanosecondsOfSecond.toString()
+}

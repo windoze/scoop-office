@@ -1,0 +1,65 @@
+package scoop.examples.wordlite
+
+import scoop.document.view.PrintDocument
+import scoop.graphics.RasterSurface
+import scoop.math.*
+import scoop.window.Window
+import scoop.window.native.*
+
+@Extern(name = "office_print_dialog")
+private fun printDialog(
+    window: Ptr<Unit>,
+    pages: Int,
+    paint: FunPtr<(Ptr<Unit>, Ptr<Unit>, Int) -> Int>,
+    context: Ptr<Unit>
+): Int
+
+@Extern(name = "office_print_page")
+private fun printPage(target: Ptr<Unit>, width: Int, height: Int, rgba: Ptr<Byte>): Int
+
+/** GDI and GTK request one page at a time, in the user's page order.
+ * Limit the raster footprint for custom paper sizes. PDF export stays vector. */
+private fun printRaster(pages: PrintDocument, target: Ptr<Unit>, index: Int): Int {
+    try {
+        val size = pages.size(index.toLong())
+        val scale = min(3.0, 4096.0 / max(size.width, size.height))
+        val width = ceil(size.width * scale).toInt()
+        val height = ceil(size.height * scale).toInt()
+        return RasterSurface(width, height, scale)
+            .use { surface ->
+                surface.draw { canvas -> pages.draw(canvas, index.toLong()) }
+                val bytes = surface.readPixels()
+                @Unsafe {
+                    return@use bytes
+                        .withDataPointer { p, _ ->
+                            @Unsafe {
+                                return@withDataPointer printPage(target, width, height, p)
+                            }
+                        }
+                }
+            }
+    } catch (_: Throwable) {
+        return 0
+    }
+}
+
+internal fun officePrintDialog(window: Window, pages: PrintDocument): Int {
+    if (pages.pageCount > 2147483647L) return -1
+    @Unsafe {
+        val lease = window.acquireNativeWindow()
+        try {
+            val owner = printParent(lease.handle)
+            val paint = foreignCallback<(Ptr<Unit>, Ptr<Unit>, Int) -> Int>(
+                { target: Ptr<Unit>, page: Int -> printRaster(pages, target, page) },
+                0, ForeignCallbackMode.Reusable
+            )
+            try {
+                return printDialog(owner, pages.pageCount.toInt(), paint.function, paint.context)
+            } finally {
+                releaseForeignCallback(paint)
+            }
+        } finally {
+            lease.close()
+        }
+    }
+}

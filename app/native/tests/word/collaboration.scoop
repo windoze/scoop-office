@@ -1,0 +1,170 @@
+package scoop.examples.wordlite
+
+import scoop.graphics.*
+import scoop.test.*
+import scoop.text.*
+import scoop.text.layout.*
+import scoop.window.Utf8Selection
+
+private fun coauthors(studio: Studio, text: String): CollaborationUi {
+    val editor = Editor(story(plainParagraph(SourceStamp(1L, 1L), text, body)))
+    val ui = CollaborationUi(studio, editor, { true }, {}, {}, {}, {})
+    ui.toggle()
+    return ui
+}
+
+private fun CollaborationUi.write(start: Long, end: Long, text: String) {
+    editor.select(ByteRange(start, end))
+    editor.type(text)
+    invalidate()
+}
+
+private fun drawActions(ui: CollaborationUi, w: Int, h: Int): String {
+    val panel = CollaborationCanvas(ui)
+    RasterSurface(w, h)
+        .use { surface -> surface.draw { c -> panel.draw(c, Size(w.toDouble(), h.toDouble())) } }
+    val hits = panel.buttons.hits
+    var result = ""
+    for (i in 0L..<hits.size) {
+        val hit = hits[i]
+        val b = hit.rect
+        assertTrue(b.x >= 0.0 && b.y >= 0.0)
+        assertTrue(b.x + b.width <= w.toDouble() && b.y + b.height <= h.toDouble())
+        for (j in 0L..<i) {
+            val r = hits[j].rect
+            val horizontal = b.x >= r.x + r.width || r.x >= b.x + b.width
+            val vertical = b.y >= r.y + r.height || r.y >= b.y + b.height
+            assertTrue(horizontal || vertical)
+        }
+        result += hit.kind + " "
+    }
+    return result
+}
+
+@Test
+private class NativeCollaborationPanelTests {
+    @Test
+    fun attributionPreviewAndRestoreLeaveTheVersionsImmutable() {
+        Studio()
+            .use { studio ->
+                val ui = coauthors(studio, "魏延下令撤军。")
+                assertTrue(drawActions(ui, 322, 580).contains("show "))
+                assertFalse(drawActions(ui, 322, 580).contains("commit "))
+                ui.run("name")
+                ui.name.replaceAll("作者甲")
+                ui.run("rename")
+                assertEquals("作者甲", ui.state.aiString("name"))
+                ui.write(6L, 6L, "随即")
+                ui.message.replaceAll("补充语气")
+                ui.run("source", "b")
+                assertEquals("", ui.message.committedText)
+                ui.write(18L, 24L, "过桥")
+                assertTrue(drawActions(ui, 322, 580).contains("commit "))
+                ui.run("commit", "b")
+                assertEquals("C1", ui.state.aiString("head"))
+                assertEquals("魏延随即下令过桥。", ui.editor.doc.text())
+                ui.run("source", "a")
+                assertEquals("补充语气", ui.message.committedText)
+                ui.run("show", "C1")
+                assertEquals("魏延下令过桥。", ui.preview.committedText)
+                assertTrue(drawActions(ui, 322, 560).contains("restore "))
+                assertEquals("魏延随即下令过桥。", ui.editor.doc.text())
+                val _ = ui.preview.setSelection(Utf8Selection(18L, 12L))
+                ui.run("use")
+                assertTrue(ui.reference.committedText.startsWith("word://"))
+                assertTrue(ui.reference.committedText.endsWith("/C1#bytes=12,18"))
+                ui.run("cue")
+                assertEquals("过桥", ui.preview.committedText)
+                ui.back()
+                ui.run("commit", "a")
+                assertEquals("C2", ui.state.aiString("head"))
+                assertEquals("作者甲", ui.commits[0L].aiString("name"))
+                assertEquals("补充语气", ui.commits[0L].aiString("note"))
+                assertEquals(1L, ui.commits[0L]["cues"]!!.size)
+                assertTrue(drawActions(ui, 350, 700).contains("cue "))
+                ui.run("show", "C1")
+                ui.run("restore")
+                assertEquals("魏延随即下令过桥。", ui.editor.doc.text())
+                ui.run("restore")
+                assertEquals("魏延下令过桥。", ui.editor.doc.text())
+                assertEquals("C2", ui.state.aiString("head"))
+                ui.run("show", "C2")
+                assertEquals("魏延随即下令过桥。", ui.preview.committedText)
+            }
+    }
+
+    @Test
+    fun staleActionsLeaveDraftAndMessageAlone() {
+        Studio()
+            .use { studio ->
+                val ui = coauthors(studio, "渡桥")
+                ui.write(0L, 0L, "结队")
+                ui.message.replaceAll("说明")
+                ui.reference.replaceAll("word://wrong/C42")
+                ui.run("commit", "a")
+                assertTrue(ui.warning)
+                assertEquals("C0", ui.state.aiString("head"))
+                assertEquals("说明", ui.message.committedText)
+                assertEquals("word://wrong/C42", ui.reference.committedText)
+                ui.run("show", "C0")
+                ui.run("restore")
+                ui.write(12L, 12L, "。")
+                ui.run("restore")
+                assertTrue(ui.warning)
+                assertEquals("结队渡桥。", ui.editor.doc.text())
+                ui.back()
+                ui.run("offline")
+                assertTrue(ui.containsOfflineDraft)
+                ui.write(0L, 6L, "列队")
+                ui.run("discard")
+                assertTrue(ui.offline)
+                ui.back()
+                assertEquals("列队渡桥。", ui.editor.doc.text())
+                ui.run("discard")
+                ui.run("discard")
+                assertFalse(ui.offline)
+                assertEquals("结队渡桥。", ui.editor.doc.text())
+            }
+    }
+
+    @Test
+    fun aConflictKeepsBothReadOnlyDraftsUntilTheAuthorSubmits() {
+        Studio()
+            .use { studio ->
+                val ui = coauthors(studio, "桥上还有三百名车夫。")
+                ui.run("source", "b")
+                ui.run("offline")
+                assertTrue(ui.offline)
+                ui.write(12L, 21L, "二百名")
+                ui.run("source", "a")
+                assertFalse(ui.offline)
+                assertEquals("桥上还有三百名车夫。", ui.editor.doc.text())
+                assertFalse(drawActions(ui, 322, 600).contains("all "))
+                ui.write(12L, 21L, "五百名")
+                ui.run("all")
+                ui.run("source", "b")
+                assertTrue(drawActions(ui, 322, 520).contains("join "))
+                ui.run("join")
+                assertTrue(ui.conflict)
+                assertEquals("compare", ui.page)
+                assertEquals("桥上还有五百名车夫。", ui.preview.committedText)
+                assertTrue(drawActions(ui, 320, 610).contains("resolve "))
+                ui.run("compare", "base")
+                assertEquals("桥上还有三百名车夫。", ui.preview.committedText)
+                ui.run("compare", "draft")
+                assertEquals("桥上还有二百名车夫。", ui.preview.committedText)
+                ui.resolution.replaceAll("五百名车夫中还有二百人没过桥。")
+                ui.write(21L, 21L, "老")
+                assertEquals("history", ui.page)
+                ui.run("join")
+                assertEquals("compare", ui.page)
+                assertEquals("五百名车夫中还有二百人没过桥。", ui.resolution.committedText)
+                ui.run("resolve")
+                assertTrue(ui.offline)
+                ui.run("resolve")
+                assertFalse(ui.offline)
+                assertEquals("C2", ui.state.aiString("head"))
+                assertEquals("五百名车夫中还有二百人没过桥。", ui.editor.doc.text())
+            }
+    }
+}

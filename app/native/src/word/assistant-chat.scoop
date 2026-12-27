@@ -1,0 +1,93 @@
+package scoop.examples.wordlite
+
+import scoop.asyncio.*
+import scoop.json.*
+import scoop.llm.client.*
+import scoop.platform.concurrent.Thread
+import scoop.platform.concurrent.Mutex
+
+internal fun AssistantChat.request(wake: () -> Unit): AssistantStream = AssistantStream(
+    binding,
+    request(),
+    wake
+)
+
+internal fun AssistantChat.advance(
+    result: LlmResult,
+    invoke: (String, String, JsonValue) -> JsonValue
+): Boolean {
+    val batch = receive(result)
+    for (call in batch) {
+        val t = tool(call)
+        accept(call, invoke(t.aiString("id"), t.aiString("name"), t["args"]!!))
+    }
+    return batch.size > 0L
+}
+
+internal class AssistantStream(model: LlmModel, request: LlmRequest, wake: () -> Unit) {
+    private val mutex = Mutex()
+    private var scope: CoroutineScope? = None
+    private var stopped = false
+    private var done = false
+    private var preview = ""
+    private var output: LlmResult? = None
+    private val worker = Thread
+        .start {
+            try {
+                val self = this
+                val result = eventLoop()
+                    .run suspend {
+                        val owner = this
+                        val cancelled = self
+                            .mutex
+                            .withLock {
+                                self.scope = Some(owner)
+                                self.stopped
+                            }
+                        if (cancelled) owner.job.cancel()
+                        withLlmClient suspend { client ->
+                            assistantStream(client, model, request) { text ->
+                                val post = self
+                                    .mutex
+                                    .withLock {
+                                        val first = self.preview == ""
+                                        self.preview += text
+                                        first && !self.stopped
+                                    }
+                                if (post) wake()
+                            }
+                        }
+                    }
+                mutex.withLock { output = Some(result) }
+            } catch (_: Throwable) {
+                // Transport errors may contain provider responses or credentials.
+            } finally {
+                val notify = mutex
+                    .withLock {
+                        scope = None
+                        done = true
+                        !stopped
+                    }
+                if (notify) wake()
+            }
+        }
+    fun stop() {
+        val active = mutex
+            .withLock {
+                stopped = true
+                scope
+            }
+        active?.job?.cancel()
+    }
+    val ready: Boolean get() = mutex.withLock { done }
+    fun takeText(): String = mutex
+        .withLock {
+            val part = preview
+            preview = ""
+            part
+        }
+    fun finish(): LlmResult? {
+        worker.join()
+        return output
+    }
+}

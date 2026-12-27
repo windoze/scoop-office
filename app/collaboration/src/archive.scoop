@@ -1,0 +1,181 @@
+package scoop.examples.wordlite
+
+import scoop.document.editing.*
+import scoop.json.*
+import scoop.text.*
+import scoop.text.layout.*
+import scoop.text.layout.host.EditorSelection
+
+// Version-one Word Lite readers ignore this extra member and open the live
+// document. Private drafts are explicitly separate from the public text.
+internal fun WordLog.save(): String {
+    val model = Json.parse(saveStory(live))
+    val frames = ArrayList<JsonValue>()
+    var history = ""
+    for (c in line.commits) {
+        val data = saveStory(revisions[c.id]!!)
+        frames.add(frameDelta(history, data))
+        history = data
+    }
+    val work = this
+    val meta = jsonObject {
+        add("schema", aiNumber(1L))
+        add("history", Json.parse(work.line.save()))
+        add(
+            "frames",
+            jsonArray {
+                for (frame in frames)
+                    add(frame)
+            }
+        )
+        add(
+            "pending",
+            jsonArray {
+                for (e in work.line.pending) {
+                    when (work.rich[e.id]) {
+                        case Some(val doc) ->
+                            add(
+                                jsonArray {
+                                    add(aiNumber(e.id))
+                                    add(aiText(saveStory(doc)))
+                                }
+                            )
+                        case None -> Unit
+                    }
+                }
+            }
+        )
+        add("active", aiText(work.active.id))
+        add(
+            "authors",
+            jsonArray {
+                for (a in work.authors)
+                    if (!a.observingOnly)
+                        add(
+                            jsonObject {
+                                add("id", aiText(a.id))
+                                add("name", aiText(a.name))
+                                when (a.local) {
+                                    case None -> Unit
+                                    case Some(val d) ->
+                                        add(
+                                            "local",
+                                            jsonObject {
+                                                add("start", aiNumber(d.start))
+                                                add("base", aiText(saveStory(d.base)))
+                                                add("doc", aiText(saveStory(d.doc)))
+                                                add("conflict", aiNumber(d.conflictAt))
+                                                add("history", Json.parse(d.changes.save()))
+                                            }
+                                        )
+                                }
+                            }
+                        )
+            }
+        )
+    }
+    return Json
+        .stringify(
+            jsonObject {
+                for (key in model.keys())
+                    add(key, model[key]!!)
+                add("collaboration", meta)
+            }
+        )
+}
+
+// The previous frame is the exact serialized string, never a re-encoding of
+// the decoded object. Only the changed byte interval is retained.
+private fun frameDelta(from: String, to: String): JsonValue {
+    val delta = linearDelta(from, to)
+    return jsonArray {
+        if (delta.size > 0L) {
+            val p = delta[0L]
+            add(aiNumber(p.range.start))
+            add(aiNumber(p.range.end))
+            add(aiText(p.replacement))
+        }
+    }
+}
+
+private fun expandFrame(from: String, delta: JsonValue): String {
+    if (delta.size == 0L) return from
+    requireWork(delta.size == 3L, "版本内容有误")
+    val a = delta[0L].asLong()
+    val b = delta[1L].asLong()
+    val bytes = from.toByteArray()
+    requireWork(a >= 0L && b >= a && b <= bytes.size, "版本字节范围有误")
+    return String.fromUtf8(Array<Byte>(a) { i -> bytes[i] }) +
+        delta[2L].asString() +
+        String.fromUtf8(Array<Byte>(bytes.size - b) { i -> bytes[b + i] })
+}
+
+private fun JsonValue.requiredWork(key: String): JsonValue = this[key] ?:
+    throw IllegalArgumentException(Some("协作记录缺少字段 " + key))
+
+internal fun readWordLog(doc: Story, data: String, host: LayoutEngine?): WordLog? {
+    val meta = Json.parse(data)["collaboration"] ?: return None
+    requireWork(meta.aiLong("schema") == 1L, "无法识别协作稿版本")
+    val work = WordLog(doc)
+    val line = restoreLinearHistory(Json.stringify(meta.requiredWork("history")))
+    requireWork(line.text == doc.input.text, "共同稿与修订历史不符")
+    work.line = line
+    work.authors.clear()
+    for (v in meta.requiredWork("authors").elements()) {
+        val id = v.aiString("id")
+        val name = v.aiString("name")
+        requireWork(id != "" && name != "", "缺少协作者署名")
+        for (a in work.authors)
+            requireWork(a.id != id, "协作者标识重复")
+        val person = Contributor(id, name)
+        when (v["local"]) {
+            case None -> Unit
+
+            case Some(val part) -> {
+                val base = part.aiLong("start")
+                requireWork(base >= 0L && base <= line.revision, "离线稿的起始位置无效")
+                val d = LocalDraft(readStory(part.aiString("base"), host), base)
+                d.doc = readStory(part.aiString("doc"), host)
+                d.conflictAt = part.aiLong("conflict")
+                d.changes = restoreLinearHistory(Json.stringify(part.requiredWork("history")))
+                requireWork(
+                    d.changes.text ==
+                        d.doc.input.text &&
+                        d.changes.materialize(0L) ==
+                        Some(d.base.input.text),
+                    "离线稿内容与记录不符"
+                )
+                person.local = Some(d)
+            }
+        }
+        work.authors.add(person)
+    }
+    val _ = work.author("a")
+    val _ = work.author("b")
+    work.active = work.author(meta.aiString("active"))
+    requireWork(work.active.id == "a" || work.active.id == "b", "未识别的编辑视角")
+    val frames = meta.requiredWork("frames")
+    val commits = line.commits
+    requireWork(frames.size == commits.size, "提交和版本数量不符")
+    var raw = ""
+    for (i in 0L..<frames.size) {
+        raw = expandFrame(raw, frames[i])
+        val snap = readStory(raw, host)
+        requireWork(snap.input.text == commits[i].text, "该版本内容与修订历史不符")
+        work.revisions[commits[i].id] = snap
+    }
+    val pending = meta.requiredWork("pending")
+    var at = 0L
+    for (e in line.pending) {
+        val _ = work.author(e.actor)
+        if (e.opaque) {
+            requireWork(at < pending.size, "缺少待提交的格式或对象")
+            val p = pending[at]
+            requireWork(p.size == 2L && p[0L].asLong() == e.id, "待提交内容与历史不符")
+            work.rich[e.id] = readStory(p[1L].asString(), host)
+            at += 1L
+        }
+    }
+    requireWork(at == pending.size, "待提交内容有误")
+    return Some(work)
+}

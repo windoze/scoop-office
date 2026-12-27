@@ -1,0 +1,47 @@
+package scoop.examples.wordlite
+
+import scoop.document.editing.*
+import scoop.graphics.*
+import scoop.test.*
+import scoop.text.*
+import scoop.text.layout.*
+
+@Test private class PresenceTests {
+    @Test fun scrollFollowsALineAcrossRemoteReflowButNeverOverridesNewNavigation() {
+        Studio()
+            .use { studio ->
+                val lines = StringBuilder()
+                for (i in 0L..<150L)
+                    lines.append("第" + i.toString() + "夜\n")
+                val doc = story(plainParagraph(SourceStamp(1L, 1L), lines.toString(), body))
+                val editor = Editor(doc)
+                val log = editor.contributions
+                val nav = WordNavigation(studio)
+                val size = Size(1040.0, 740.0)
+                val book = Typesetter(studio.layout, doc).layout()
+                val _ = nav.arrange(book, size, 100.0)
+                nav.scroll.go(3L)
+                val before = nav.arrange(book, size, 100.0)
+                val line = readingAnchor(book, before.viewport, true)!!
+                nav.scroll.remember(book, log)
+                val addition = StringBuilder()
+                for (i in 0L..<36L)
+                    addition.append("补写的前文\n")
+                val text = addition.toString()
+                val draft = Editor(doc)
+                draft.type(text)
+                editor.contribute(draft, [TextSplice(ByteRange(0L, 0L), text.byteLength)], true)
+                nav.scroll.preserve(log)
+                val second = Typesetter(studio.layout, editor.doc).layout()
+                val after = nav.arrange(second, size, 100.0)
+                val expected = ReadingAnchor(line.offset + text.byteLength, line.fraction)
+                val y = expected.resolve(second, after.viewport.height, after.viewport.extent)!!
+                assertTrue(after.page > before.page)
+                assertTrue(after.viewport.offset >= y - 0.01 && after.viewport.offset <= y + 0.01)
+                nav.scroll.remember(second, log)
+                nav.scroll.preserve(log)
+                nav.scroll.go(0L)
+                assertEquals(0L, nav.arrange(second, size, 100.0).page)
+            }
+    }
+}

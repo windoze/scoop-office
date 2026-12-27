@@ -6,7 +6,7 @@ const types = [
   ["slide", "演示文稿", "PPTX", "slide"]
 ];
 
-export function createHome({ workspace, focus, reset, status, onOpen, notify }) {
+export function createHome({ workspace, focus, reset, status, onOpen, notify, onVisibility }) {
   const home = $("home");
   const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl";
   const params = new URLSearchParams(location.search);
@@ -28,6 +28,7 @@ export function createHome({ workspace, focus, reset, status, onOpen, notify }) 
   function show(value) {
     if (loading || workspace.busy || $("prompt").open) return;
     home.hidden = !value;
+    onVisibility?.();
     for (const el of document.querySelectorAll("body>header,body>main,body>footer,#ime")) {
       el.inert = value || !ready;
     }
@@ -95,7 +96,7 @@ export function createHome({ workspace, focus, reset, status, onOpen, notify }) 
   $("drop").onclick = $("choose").onclick;
   $("help").onclick = () => $("keys").showModal();
   document.addEventListener("keydown", event => {
-    if (event.isComposing || $("keys").open || $("prompt").open) return;
+    if (event.isComposing || document.querySelector("dialog[open]")) return;
     const mod = event.metaKey || event.ctrlKey;
     const key = event.key.toLowerCase();
     if (mod && event.shiftKey && key === "h") {

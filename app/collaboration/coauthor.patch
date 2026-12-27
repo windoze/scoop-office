@@ -1,7 +1,7 @@
 --- a/coauthor.scoop
 +++ b/coauthor.scoop
 @@ -285,12 +285,68 @@
-
+ 
  private fun requireStory(ok: Boolean, code: String) {
      if (!ok) throw IllegalArgumentException(Some(code))
 +}
@@ -56,7 +56,7 @@
 +    storyCheck(doc, line, original)
 +    return line
  }
-
+ 
  internal fun storyCheck(doc: Story, r: ByteRange, text: String) {
      val input = doc.input
      requireStory(r.start >= 0L && r.end >= r.start && r.end <= doc.length, "InvalidRange")

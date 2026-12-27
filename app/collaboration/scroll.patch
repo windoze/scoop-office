@@ -3,7 +3,7 @@
 @@ -43,6 +43,26 @@
      // A new destination or revision supersedes the last preview.
      private var preview: Book? = None
-
+ 
 +    // Keep one real line at its screen position when another contributor
 +    // edits upstream. Explicit navigation always wins over deferred layout.
 +    private var displayed: Book? = None

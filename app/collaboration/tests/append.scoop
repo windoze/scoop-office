@@ -1,0 +1,100 @@
+package scoop.examples.wordlite
+
+import scoop.document.editing.*
+import scoop.test.*
+import scoop.text.*
+import scoop.text.layout.*
+
+private fun offerParagraph(task: StoryTask, suffix: String): StoryPlan {
+    val target = task.target(task.scope())
+    return StoryPlan(1L, [StoryRequest(target, target.expected + suffix)], [task.boundary(target)])
+}
+
+private fun appendTask(e: Editor, range: ByteRange): StoryTask = StoryTask(
+    e,
+    "proposal",
+    "assistant-proposal",
+    range,
+    EditAccess(suggest = true, review = true)
+)
+
+@Test private class AppendParagraphTests {
+    @Test fun headingAndBodyRemainDistinct() {
+        val heading = "风起五丈原"
+        val doc = Story(plainParagraph(SourceStamp(1L, 1L), heading, title), [Format(heading = 1L)])
+        val e = Editor(doc)
+        val task = appendTask(e, ByteRange(0L, doc.length))
+        val suffix = "\n一、渭水军情\n二、营中夜议"
+        val plan = offerParagraph(task, suffix)
+        val patch = task.preview(plan).patches[0L]
+        assertEquals(ByteRange(doc.length, doc.length), patch.range)
+        assertEquals(suffix, patch.text)
+        assertEquals("PendingReview", task.submit(plan).status)
+        assertEquals(heading, e.doc.text())
+        assertEquals("Accepted", task.acceptChecked(1L, 0L).status)
+        assertEquals(heading + suffix, e.doc.text())
+        assertEquals(3L, e.doc.formats.size)
+        assertEquals(1L, e.doc.formats[0L].heading)
+        assertEquals(0L, e.doc.formats[1L].heading)
+        assertEquals(title.font.size, e.doc.input.styleAt(0L).font.size)
+        assertEquals(body.font.size, e.doc.input.styleAt(doc.length + 1L).font.size)
+        e.select(ByteRange(e.doc.length, e.doc.length))
+        e.type("。")
+        val result = e.cooperate("commit", "ai")
+        assertTrue(result.aiBool("ok"))
+        assertEquals("ai", result["commits"]!![0L].aiString("actor"))
+        assertEquals(heading + suffix, e.cooperate("show", "C1").aiString("preview"))
+        assertTrue(e.cooperate("all").aiBool("ok"))
+        assertEquals(heading + suffix + "。", e.doc.text())
+        val saved = e.saveCollaboration()
+        val reopened = Editor(readStory(saved))
+        reopened.loadCollaboration(saved)
+        assertTrue(reopened.cooperate("restore", "C1").aiBool("ok"))
+        assertEquals(heading + suffix, reopened.doc.text())
+        assertEquals(body.font.size, reopened.doc.input.styleAt(doc.length + 1L).font.size)
+    }
+
+    @Test fun appendBetweenExistingParagraphsAndUndo() {
+        val e = Editor(story(plainParagraph(SourceStamp(1L, 1L), "正文\n下文", body)))
+        val task = appendTask(e, ByteRange(0L, 6L))
+        val plan = offerParagraph(task, "\n补一\n补二")
+        val _ = task.submit(plan)
+        assertEquals("Accepted", task.acceptChecked(1L, 0L).status)
+        assertEquals("正文\n补一\n补二\n下文", e.doc.text())
+        assertEquals(4L, e.doc.formats.size)
+        e.undo()
+        assertEquals("正文\n下文", e.doc.text())
+    }
+
+    @Test fun structuralBoundariesAndAuthority() {
+        val base = story(plainParagraph(SourceStamp(1L, 1L), "段落", body))
+        val all = ByteRange(0L, base.length)
+        for (
+            f in [
+                Format(table = true),
+                Format(list = ListKind.Decimal),
+                Format(sectionColumns = Some(2L))
+            ]
+        ) {
+            val t = appendTask(Editor(base.{formats: [f]}), all)
+            assertFailsWith<IllegalArgumentException> { t.submit(offerParagraph(t, "\n新段")) }
+        }
+        val partial = appendTask(Editor(base), ByteRange(3L, 6L))
+        assertFailsWith<IllegalArgumentException> {
+            partial.submit(offerParagraph(partial, "\n新段"))
+        }
+        val reader = StoryTask(Editor(base), "r", "assistant-r", all, EditAccess())
+        assertFailsWith<IllegalArgumentException> { reader.submit(offerParagraph(reader, "\n新段")) }
+        val writer = StoryTask(Editor(base), "w", "work-author", all, EditAccess(write = true))
+        assertFailsWith<IllegalArgumentException> {
+            writer.submit(offerParagraph(writer, "\n新段"), false)
+        }
+        val e = Editor(base)
+        val task = appendTask(e, all)
+        val _ = task.submit(offerParagraph(task, "\n新段"))
+        e.select(all)
+        e.type("现稿")
+        assertEquals("Refresh", task.acceptChecked(1L, 1L).status)
+        assertEquals("现稿", e.doc.text())
+    }
+}

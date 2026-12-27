@@ -1,0 +1,291 @@
+package scoop.examples.wordlite
+
+import scoop.json.*
+import scoop.text.*
+import scoop.ui.text.TextEditorState
+import scoop.window.Utf8Selection
+
+// These fields belong to a local view, never to a document Revision.
+private class AuthorDraft {
+    var message = ""
+    var reference = ""
+    var resolution = ""
+    var basis: String? = None
+}
+
+internal class CollaborationUi(
+    val studio: Studio,
+    val editor: Editor,
+    private val writable: () -> Boolean,
+    private val detach: () -> Unit,
+    private val changed: () -> Unit,
+    val close: () -> Unit,
+    val save: () -> Unit
+) {
+    var open = false
+    var invite: () -> Unit = {}
+    var page = "history"
+    var notice = ""
+    var warning = false
+    var confirm = ""
+    var target = ""
+    var targetRef = ""
+    var previewTitle = ""
+    var previewDetail = ""
+    var previewDate = ""
+    var previewPlain = true
+    var repaint: () -> Unit = {}
+    var compare = "current"
+    var scroll = 0.0
+    val message = TextEditorState()
+    val reference = TextEditorState()
+    val name = TextEditorState()
+    val preview = TextEditorState()
+    val resolution = TextEditorState()
+    private val a = AuthorDraft()
+    private val b = AuthorDraft()
+    private var confirmVersion = -1L
+    // The ribbon needs just the active name and mode. Typing with this
+    // panel closed must not reserialize the entire commit list per key.
+    private var actor = editor.cooperate()
+    private var snapshot: JsonValue? = Some(actor)
+    val state: JsonValue
+        get() {
+            val value = snapshot ?: editor.cooperate()
+            snapshot = Some(value)
+            return value
+        }
+    val authors: JsonValue get() = state["authors"]!!
+    val commits: JsonValue get() = state["commits"]!!
+    val active: String get() = state.aiString("active")
+    // The preview and the underlying revision have identical UTF-8 offsets
+    // only when the preview does not expand inline objects.
+    val previewReference: String
+        get() {
+            if (target == "" || !previewPlain) return targetRef
+            val bytes = preview.selection.range
+            if (bytes.start == bytes.end) return targetRef
+            return targetRef + "#bytes=" + bytes.start.toString() + "," + bytes.end.toString()
+        }
+    val containsOfflineDraft: Boolean
+        get() {
+            val people = authors
+            for (i in 0L..<people.size)
+                if (people[i].aiBool("offline")) return true
+            return false
+        }
+    val needsArchive: Boolean
+        get() {
+            if (containsOfflineDraft) return true
+            val people = authors
+            for (i in 0L..<people.size) {
+                val item = people[i]
+                if (item.aiLong("published") > 0L && (open || item.aiString("id") != "a"))
+                    return true
+            }
+            return false
+        }
+    val offline: Boolean get() = actor.aiBool("offline")
+    val conflict: Boolean get() = state.aiBool("conflict")
+    val available: Boolean get() = writable() && editor.marked == None
+    val composing: Boolean
+        get() = message.isComposing ||
+            reference.isComposing ||
+            name.isComposing ||
+            resolution.isComposing
+    val badge: String
+        get() {
+            val n = actor.aiString("name")
+            val brief = if (n.charLength > 3L) n.substring(0L, 2L) + "…" else n
+            return (if (offline) "离线" else "协作") + " · " + brief
+        }
+    private val local: AuthorDraft get() = if (active == "b") b else a
+
+    fun invalidate() {
+        snapshot = None
+        if (page == "compare" && !conflict) {
+            page = "history"
+            confirm = ""
+            inform("离线稿已更新，请重新上线核对。合稿仍在此窗口保留。", true)
+        }
+        if (open) repaint()
+    }
+    fun toggle() {
+        if (!available || composing) return
+        open = !open
+        confirm = ""
+        if (open) {
+            invalidate()
+            if (conflict) compare("current")
+        }
+    }
+    fun inform(text: String, error: Boolean = false) {
+        notice = text
+        warning = error
+    }
+    private fun remember() {
+        val source = local
+        source.message = message.committedText
+        source.reference = reference.committedText
+        if (source.basis != None) source.resolution = resolution.committedText
+    }
+    private fun recall() {
+        val source = local
+        message.replaceAll(source.message)
+        reference.replaceAll(source.reference)
+        resolution.replaceAll(source.resolution)
+    }
+    fun author(id: String): JsonValue? {
+        val participants = authors
+        for (i in 0L..<participants.size)
+            if (participants[i].aiString("id") == id) return Some(participants[i])
+        return None
+    }
+    fun back() {
+        if (composing) return
+        if (confirm != "") confirm = "" else if (page != "history") page = "history" else close()
+        inform("")
+    }
+    private fun compare(part: String) {
+        val current = state.aiString("current")
+        if (local.basis == None || local.basis == Some(resolution.committedText)) {
+            local.basis = Some(current)
+            resolution.replaceAll(current)
+        } else if (local.basis != Some(current)) {
+            inform("共同稿又有改动，已保留你的合稿，请重新核对", true)
+        }
+        compare = part
+        page = "compare"
+        preview.replaceAll(state.aiString(part), Some(Utf8Selection(0L, 0L)))
+    }
+    private fun preview(action: String, value: String, result: JsonValue) {
+        page = "preview"
+        target = if (action == "show") value else ""
+        targetRef = result.aiString("ref")
+        preview.replaceAll(result.aiString("preview"), Some(Utf8Selection(0L, 0L)))
+        previewTitle = if (target == "") "引用预览" else "版本 " + target
+        previewDetail = targetRef
+        previewDate = ""
+        previewPlain = result.aiBool("plain")
+        if (target == "") return
+        val entries = commits
+        for (i in 0L..<entries.size) {
+            val entry = entries[i]
+            if (entry.aiString("id") != target) continue
+            previewTitle += "  ·  " + entry.aiString("name")
+            val stamp = entry.aiString("time")
+            if (stamp.charLength >= 16L)
+                previewDate = stamp.substring(0L, 16L).replace("T", " ") +
+                    (if (stamp.endsWith("Z")) " UTC" else "")
+            val note = entry.aiString("note")
+            if (note != "") previewDetail = note
+            break
+        }
+    }
+
+    /** Only this method sends document actions. History previews remain read-only. */
+    fun run(action: String, input: String = "") {
+        if (!available || composing) return
+        inform("")
+        if (action == "take" || action == "return") {
+            val result = editor.cooperate(action)
+            inform(result.aiString("message"), !result.aiBool("ok"))
+            invalidate()
+            return
+        }
+        when (action) {
+            case "name" -> {
+                val text = state.aiString("name")
+                name.replaceAll(text, Some(Utf8Selection(0L, text.byteLength)))
+                page = "name"
+                return
+            }
+
+            case "compare" -> {
+                compare(input)
+                return
+            }
+
+            case "use" -> {
+                reference.replaceAll(previewReference)
+                page = "history"
+                return
+            }
+
+            case _ -> Unit
+        }
+        val guarded = action == "restore" || action == "discard" || action == "resolve"
+        if (guarded && confirm != action) {
+            confirmVersion = state.aiLong("version")
+            confirm = action
+            return
+        }
+        confirm = ""
+        if (guarded && state.aiLong("version") != confirmVersion) {
+            inform("正文有变化，请重新核对", true)
+            return
+        }
+        val note = message.committedText.trim()
+        val ref = reference.committedText.trim()
+        val value = when (action) {
+            case "rename" -> name.committedText.trim()
+            case "restore" -> target
+            case "cue" -> if (input != "") input else ref
+            case "resolve" -> resolution.committedText
+            else -> input
+        }
+        val committing = action == "commit" || action == "all"
+        val submitting = committing || action == "join" || action == "resolve"
+        val previous = if (submitting) commits.size else 0L
+        if (action == "source") remember()
+        val replace = when (action) {
+            case "source" -> offline || author(value)?.aiBool("offline") == Some(true)
+            case "offline" -> true
+            case "join" -> true
+            else -> guarded
+        }
+        if (replace) detach()
+        val report = try {
+            editor
+                .cooperate(
+                    action,
+                    value,
+                    if (submitting) note else "",
+                    if (committing) ref else ""
+                )
+        } catch (_: Throwable) {
+            inform("操作未完成，请检查当前稿和引用", true)
+            return
+        }
+        val ok = report.aiBool("ok")
+        inform(report.aiString("message"), !ok)
+        if (!ok && report.aiBool("conflict") && action == "resolve")
+            inform(report.aiString("message") + "。返回可重新对照", true)
+        if (action == "show" || action == "cue") {
+            if (ok) preview(action, value, report)
+            return
+        }
+        snapshot = Some(report)
+        actor = report
+        if (ok) {
+            if (action == "source") recall()
+            if (submitting) {
+                val count = commits.size - previous
+                if (count > 1L)
+                    inform("已按作者分别提交 " + count.toString() + " 个版本，最新为 " + state.aiString("head"))
+                message.replaceAll("")
+                if (committing) reference.replaceAll("")
+                scroll = 0.0
+            }
+            if (action == "resolve" || action == "discard" || action == "join") {
+                local.basis = None
+                local.resolution = ""
+                resolution.replaceAll("")
+            }
+            page = "history"
+        }
+        if (conflict && (action == "join" || action == "source" || action == "resolve"))
+            compare("current")
+        changed()
+    }
+}

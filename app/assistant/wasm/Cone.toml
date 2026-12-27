@@ -1,0 +1,19 @@
+schema = 1
+
+[cone]
+group = "scoop.examples"
+name = "office-assistant"
+version = "0.4.0"
+kind = "executable"
+supported-targets = ["wasm32-unknown-wasmgc"]
+
+[dependencies]
+"scoop:scoop.llm.client" = "0.1.3"
+"scoop:scoop.core" = "0.1.0"
+"scoop:scoop.std" = "0.1.0"
+"scoop:scoop.asyncio" = "0.1.10"
+"scoop:scoop.url" = "0.1.1"
+"scoop:scoop.json" = "0.1.4"
+
+[[native.sources]]
+path = "bridge.c"

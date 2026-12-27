@@ -5,9 +5,12 @@ import scoop.platform.fs.Path as FilePath
 import scoop.platform.fs.writeText
 import scoop.platform.system.OsString
 import scoop.graphics.text.InlineKey
+import scoop.graphics.text.FontCollection
+import scoop.document.view.PrintDocument
 import scoop.office.OfficeFile
 import scoop.document.editing.SaveHistory
 import scoop.document.editing.EditAccess
+import scoop.document.editing.SourceMark
 import scoop.surface.*
 import scoop.text.*
 import scoop.text.layout.*
@@ -118,7 +121,15 @@ internal class WordEdits(initial: Story) {
     }
 }
 
-internal class WordPane(private val bridge: OfficeBridge, initial: Story) : OfficePane {
+internal fun openCollaboration(data: String, studio: Studio): WordEdits {
+    val loaded = WordEdits(readStory(data, Some(studio.layout)))
+    loaded.editor.loadCollaboration(data, Some(studio.layout))
+    val _ = loaded.consumeChange()
+    loaded.editor.saveHistory.markSaved()
+    return loaded
+}
+
+internal class WordPane(private val bridge: OfficeBridge, initial: WordEdits) : OfficePane {
     private val key = ViewKey.Number(wordKeys.fetchAdd(1L, MemoryOrder.Relaxed))
     private val session = WordSession(bridge, initial)
     private val background = bridge.desktop.background
@@ -156,9 +167,19 @@ internal class WordPane(private val bridge: OfficeBridge, initial: Story) : Offi
 
     fun connectText(id: String, actor: String, scope: ByteRange, access: EditAccess): WordPort {
         if (session.closed || bridge.reading) throw IllegalArgumentException(Some("Disconnected"))
-        return WordPort(session.editor, id, actor, scope, access) { session.update() }
+        return WordPort(
+            session.editor,
+            id,
+            actor,
+            scope,
+            access,
+            { session.assistant.repaintEditor() }
+        ) { session.update(true) }
     }
     public override val history: SaveHistory get() = session.editor.saveHistory
+    val collaborationVersion: Long get() = session.editor.collaborationVersion
+    val needsArchive: Boolean get() = session.collaboration.needsArchive
+    fun saveCollaboration(): String = session.editor.saveCollaboration()
 
     public override fun view(): View = when (reader) {
         case Some(val active) -> readOnlyWordView(active, session.navigation, key)
@@ -170,9 +191,29 @@ internal class WordPane(private val bridge: OfficeBridge, initial: Story) : Offi
             documentModel(session.edits.committed)
         )
 
+    public override fun printDocument(fonts: FontCollection): PrintDocument {
+        val studio = bridge.studio
+        return studio.printDocument(Typesetter(studio.layout, session.edits.committed).layout())
+    }
+
+    fun leaveWorkspace() {
+        if (!session.closed && session.assistant.host.busy) session.assistant.stopAll()
+    }
+
+    fun toggleAssistant() {
+        if (session.assistant.canAct) session.assistant.toggle()
+    }
+
+    fun toggleCollaboration() {
+        session.toggleCollaboration()
+    }
+
     public override fun modeChanged() {
         if (session.closed) return
         if (bridge.reading) {
+            session.collaboration.open = false
+            session.assistant.revoke()
+            session.editor.contributions.portCursor("", "", -1L)
             session.editor.journal.revoke()
             if (reader?.book?.count != None) return
             session.editor.cancelPreedit()
@@ -200,6 +241,7 @@ internal class WordPane(private val bridge: OfficeBridge, initial: Story) : Offi
             case FileDialogCompleted(_) -> session.completeFile()
 
             case AboutToWait -> {
+                session.assistant.host.poll(!session.assistant.canAct)
                 session.finishOperation()
                 when (background.advance()) {
                     case Some(val book) ->
@@ -217,9 +259,11 @@ internal class WordPane(private val bridge: OfficeBridge, initial: Story) : Offi
 
     public override fun close() {
         if (session.closed) return
-        session.editor.journal.revoke()
         session.closed = true
+        session.assistant.host.close()
+        session.editor.journal.revoke()
         bridge.commitDraft = {}
+        bridge.saveWorkingCopy = {}
         session.scroll.request = { _, _ -> Unit }
         background.canAdopt = { _ -> None }
         background.cancel()
@@ -233,10 +277,9 @@ internal class WordPane(private val bridge: OfficeBridge, initial: Story) : Offi
     }
 }
 
-private class WordSession(val bridge: OfficeBridge, doc: Story) {
+private class WordSession(val bridge: OfficeBridge, val edits: WordEdits) {
     val studio = bridge.studio
     val background = bridge.desktop.background
-    val edits = WordEdits(doc)
     val editor = edits.editor
     val navigation = WordNavigation(studio)
     val scroll: ScrollPosition get() = navigation.scroll
@@ -318,16 +361,91 @@ private class WordSession(val bridge: OfficeBridge, doc: Story) {
     var clip: Story? = None
     var rerender: () -> Unit = {}
     var syncInput: () -> Unit = {}
+    private fun refreshAssistant() {
+        if (!closed) assistant.refresh()
+    }
+    private fun collaborationChanged() {
+        if (closed || bridge.reading) return
+        update()
+        syncInput()
+        if (collaboration.page == "history" && !collaboration.warning) assistant.focusEditor()
+        bridge.changed()
+    }
+    private fun detachAssistant() {
+        assistant.host.reset()
+    }
+    val collaboration = CollaborationUi(
+        studio, editor,
+        { !closed && !bridge.reading && actions.pad?.input?.range == None },
+        { detachAssistant() },
+        { collaborationChanged() },
+        { toggleCollaboration() },
+        { bridge.saveWorkingCopy() }
+    )
+    fun toggleCollaboration() {
+        if (!collaboration.available ||
+            collaboration.composing ||
+            !assistant.canAct &&
+            assistant.open
+        ) {
+            bridge.notify("请先完成当前输入")
+            return
+        }
+        if (assistant.open) assistant.hide()
+        collaboration.toggle()
+        rerender()
+        assistant.focusEditor()
+    }
+    val assistant: AssistantUi = AssistantUi(
+        studio,
+        editor,
+        WordAssistantHost(
+            editor, bridge.desktop.wake, {
+                update(true)
+                syncInput()
+            }, { refreshAssistant() }, Some(studio.layout), {
+                collaboration.invalidate();
+                refreshAssistant()
+            }
+        ),
+        {
+            !closed &&
+                !bridge.reading &&
+                actions.pad?.input?.range ==
+                None &&
+                !collaboration.offline &&
+                !collaboration.composing
+        },
+        { rerender() }
+    )
+    init {
+        assistant.presenting = { collaboration.open = false }
+        assistant.viewVersion = { id ->
+            if (assistant.open && id != "" && collaboration.available && !collaboration.composing) {
+                toggleCollaboration()
+                if (collaboration.open) {
+                    collaboration.run("show", id)
+                    rerender()
+                }
+            }
+        }
+        collaboration.invite = { if (assistant.canAct) assistant.show() }
+    }
     fun schedule(doc: Story): Book = background
         .display(
             doc, if (page == 0L) 1L else page + 2L,
             if (follow) Some(editor.selection.cursor) else None
         )
-    fun update() {
+    fun update(remote: Boolean = false) {
         if (closed || bridge.reading) return
-        if (edits.consumeChange()) bridge.changed()
+        if (remote) scroll.preserve(editor.contributions)
+        if (edits.consumeChange()) {
+            collaboration.invalidate()
+            bridge.changed()
+        }
         revision += 1L
-        follow = true
+        follow = !remote
+        assistant.repaintPanel()
         // With no child metrics to collect we can start before the next frame.
         if (editor.doc.input.objects.size == 0L) {
             val _ = schedule(editor.doc)
@@ -367,11 +485,12 @@ private class WordRoot(private val session: WordSession, scope: ComponentScope) 
             }
         }
         val binding = InlineComponents(doc.input, views)
-        return element(
+        val desk = element(
             DeskProps(version, session, binding),
             { props, mount -> Desk(props, scope = mount) },
             binding.children
         )
+        return assistantWorkspace(desk, session.assistant, session.collaboration)
     }
 }
 
@@ -391,6 +510,9 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
     private var width = 0.0
     private var height = 0.0
     private val ribbon = OfficeRibbon(scope)
+    private val assistant: AssistantUi get() = session.assistant
+    private val attachButton = scope.createArea()
+    private val takeButton = scope.createArea()
     private var autoFocus = true
     private var search: WordFindBar? = None
     private val prompting: Boolean get() = search?.prompting == Some(true)
@@ -462,6 +584,34 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
                 }
             }
         area = Some(target)
+        assistant.focusEditor = { if (scope.isMounted) target.requestFocus() }
+        assistant.repaintEditor = { if (scope.isMounted) scope.requestFrame() }
+        takeButton.scope.defaultAction = { ctx, event ->
+            when (event) {
+                case Pointer(
+                    InputPointerEvent.Button(_, MouseButton.Left, ElementState.Pressed, _)
+                ) -> {
+                    if (assistant.canAct && assistant.host.canTakeHere) {
+                        assistant.host.handoff("take")
+                    }
+                    ctx.consume()
+                }
+
+                case _ -> Unit
+            }
+        }
+        attachButton.scope.defaultAction = { ctx, event ->
+            when (event) {
+                case Pointer(
+                    InputPointerEvent.Button(_, MouseButton.Left, ElementState.Pressed, _)
+                ) -> {
+                    if (assistant.selected) assistant.show()
+                    ctx.consume()
+                }
+
+                case _ -> Unit
+            }
+        }
         if (finding) {
             val _ = attachSearch()
         }
@@ -477,6 +627,8 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
     public override fun onUnmount() {
         session.refresh = {}
         session.syncInput = {}
+        assistant.focusEditor = {}
+        assistant.repaintEditor = {}
         connection = None
     }
 
@@ -784,7 +936,10 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
                 InputPointerEvent.Button(val ptr, MouseButton.Left, val state, val count)
             ) -> {
                 drag = false
-                if (state == ElementState.Released) return true
+                if (state == ElementState.Released) {
+                    scope.requestFrame()
+                    return true
+                }
                 if (finding &&
                     search?.focusAt(ctx.localPosition ?: return false, width) ==
                     Some(true)
@@ -943,6 +1098,7 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
         }
         val top = if (this.input !== editor) 190.0 else if (finding) 143.0 else 100.0
         val view = session.navigation.arrange(book, size, top, follow, cursor)
+        session.scroll.remember(book, editor.contributions)
         if (!book.waiting)
             for (page in view.viewport.first..<view.viewport.limit) {
                 for (n in book.layout.page(page).pieces) {
@@ -986,7 +1142,12 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
             case None -> None
         }
         val selection = if ((
-            area!!.isFocusActive || (finding && editor.range.start < editor.range.end)
+            area!!.isFocusActive ||
+                (
+                    (finding || assistant.open || session.collaboration.open) &&
+                        editor.range.start <
+                        editor.range.end
+                )
         ) &&
             input ===
             editor
@@ -1018,7 +1179,8 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
                                     when (layout.book.backdrop) {
                                         case Some(val old) ->
                                             studio.sheet(c, old, page, None, None, true)
-                                        case None ->
+
+                                        case None -> {
                                             studio
                                                 .sheet(
                                                     c,
@@ -1029,6 +1191,15 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
                                                     false,
                                                     marks
                                                 )
+                                            studio
+                                                .drawContributors(
+                                                    c,
+                                                    editor.contributions,
+                                                    layout.book,
+                                                    page,
+                                                    layout.scale
+                                                )
+                                        }
                                     }
                                 }
                         }
@@ -1054,6 +1225,13 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
             case None -> Unit
         }
         field!!.place(context, studio)
+        if (assistant.canAct &&
+            (assistant.selected || assistant.host.canTakeHere) &&
+            area!!.isFocusActive &&
+            !prompting &&
+            !drag
+        )
+            selectionButton(context, layout)
         ribbon.scene(context, wordBand(context.size.width), studio, area!!) { item -> choose(item) }
         context
             .onFrameComplete { done ->
@@ -1108,6 +1286,59 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
             }
     }
 
+    private fun selectionButton(context: SceneContext, layout: Frame) {
+        if (layout.book.story.input.stamp != editor.doc.input.stamp || width < 180.0) return
+        val cursor = editor.selection.cursor
+        val piece = layout.book.locate(cursor) ?: return
+        if (piece.page < layout.viewport.first || piece.page >= layout.viewport.limit) return
+        val box = piece.caret(cursor) ?: return
+        val y = layout.screenTop(piece.page) + box.y * layout.scale
+        val top = y + box.height * layout.scale + 5.0
+        if (y < layout.y || top >= height - 30.0) return
+        val px = layout.x + box.x * layout.scale + 5.0
+        val take = assistant.host.canTakeHere
+        val reserve = if (take && assistant.selected) 164.0 else 84.0
+        val x = if (px + reserve > width) width - reserve else px
+        val py = if (top + 30.0 < height - 30.0) top else y - 34.0
+        if (take) {
+            val rect = Rect(x, py, 76.0, 28.0)
+            context.place(takeButton, rect)
+            context
+                .draw { frame ->
+                    frame.canvas.drawRoundRect(rect, 7.0, 7.0, Paint(ink))
+                    session
+                        .studio
+                        .label(
+                            frame.canvas,
+                            "我来写",
+                            rect.x + 18.0,
+                            py + 5.0,
+                            13.0,
+                            Color.White,
+                            true
+                        )
+                }
+        }
+        if (!assistant.selected) return
+        val rect = Rect(if (take) x + 80.0 else x, py, 76.0, 28.0)
+        context.place(attachButton, rect)
+        context
+            .draw { frame ->
+                frame.canvas.drawRoundRect(rect, 7.0, 7.0, Paint(wordBlue))
+                session
+                    .studio
+                    .label(
+                        frame.canvas,
+                        "问 AI",
+                        rect.x + 16.0,
+                        rect.y + 5.0,
+                        13.0,
+                        Color.White,
+                        true
+                    )
+            }
+    }
+
     private fun paragraphState(): Format? {
         val book = frame?.book ?: return None
         if (book.blockRanges.size == 0L || book.story.input.stamp != editor.doc.input.stamp)
@@ -1141,6 +1372,10 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
 
     private fun wordBand(w: Double): OfficeBand {
         val b = OfficeBand(w, wordBlue, Color(0.864, 0.921, 0.993))
+        if (assistant.host.busy && !assistant.open) b.quick("stop-all", "全部停下", 78.0, true)
+        val authors = session.collaboration
+        b.quick("collaboration", authors.badge, 92.0, authors.open || authors.offline)
+        b.quick("assistant", if (assistant.open) "收起 AI" else "AI 助手", 78.0, assistant.open)
         if (w >= 745.0) {
             b.quick("下一页", "下一页", 62.0)
             b.quick("上一页", "上一页", 62.0)
@@ -1208,6 +1443,23 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
     private fun choose(item: BarItem) {
         if (session.closed || session.bridge.reading) return
         val name = item.id
+        if (name == "collaboration") {
+            session.toggleCollaboration()
+            return
+        }
+        if (name == "stop-all") {
+            assistant.stopAll()
+            return
+        }
+        if (name == "assistant") {
+            if (assistant.canAct)
+                assistant.toggle()
+            else if (session.collaboration.offline)
+                session.bridge.notify("请先回到共同稿再使用 AI")
+            else
+                session.bridge.notify("请先完成当前输入")
+            return
+        }
         if (prompting) {
             finishPrompt(name == "prompt.accept");
             session.update();

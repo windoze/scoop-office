@@ -1,19 +1,33 @@
 package scoop.examples.wordlite
 
 import scoop.platform.fs.*
+import scoop.graphics.text.FontCollection
 import scoop.office.*
 import scoop.text.*
+
+private fun convertPdf(file: OfficeFile): Array<Byte> = when (file) {
+    case Document(val doc) ->
+        Studio()
+            .use { studio ->
+                val story = importDocument(doc, Some(studio.layout))
+                studio.printDocument(Typesetter(studio.layout, story).layout()).pdf()
+            }
+    case Workbook(val book) ->
+        Studio().use { studio -> officeWorkbookPrintDocument(studio, book).pdf() }
+    case Presentation(val deck) ->
+        FontCollection().use { fonts -> officePresentationPrintDocument(fonts, deck).pdf() }
+}
 
 fun main(args: Array<String>) {
     if (args.size == 4L && args[1L] == "--convert") {
         val source = Path.fromString(args[2L])
         val target = Path.fromString(args[3L])
         if (source == target || target.exists()) throw IllegalArgumentException(Some("请选择不同的新文件"))
-        saveOfficeFile(
-            readOffice(officeRead(source, officeImportLimit), officeSuffix(source)),
-            target,
-            false
-        )
+        val file = readOffice(officeRead(source, officeImportLimit), officeSuffix(source))
+        if (officeSuffix(target) == "pdf")
+            saveOfficePdf(convertPdf(file), target, false)
+        else
+            saveOfficeFile(file, target, false)
         return
     }
     if (args.size == 5L && args[1L] == "--preview" && args[3L] == "--open") {

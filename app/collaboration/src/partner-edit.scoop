@@ -1,0 +1,240 @@
+package scoop.examples.wordlite
+
+import scoop.collections.*
+import scoop.document.editing.*
+import scoop.json.*
+import scoop.text.*
+import scoop.text.layout.*
+
+// A paste keeps the destination paragraph's rule at the leading edge.
+// For a whole-paragraph edit this rule belongs to the incoming paragraph.
+private fun setRule(e: Editor, index: Long, rule: Format) {
+    val at = paragraphs(e.doc.input)[index].start
+    e.select(ByteRange(at, at))
+    e.formatParagraph { _ -> rule }
+}
+
+private fun selectedWords(e: Editor, span: ByteRange, quote: String): ByteRange {
+    if (quote == "") return span
+    var found: ByteRange? = None
+    for (r in e.matches(quote)) {
+        if (r.start < span.start || r.end > span.end) continue
+        requireWork(found == None, "该段多处出现相同文字，请扩大 quote 的上下文")
+        found = Some(r)
+    }
+    return found ?: throw IllegalArgumentException(Some("没有找到 quote，请重读该段并原样引用"))
+}
+
+private fun removeParagraphs(e: Editor, range: ByteRange) {
+    val old = e.doc
+    val cut = if (range.end < old.length)
+        ByteRange(range.start, range.end + 1L)
+    else
+        ByteRange(maxSize(0L, range.start - 1L), range.end)
+    e.select(cut)
+    e.finishCut()
+    if (range.end < old.length) {
+        val rows = paragraphs(old.input)
+        setRule(e, blockAt(rows, range.start), old.formats[blockAt(rows, range.end) + 1L])
+    } else if (range.start == 0L) setRule(e, 0L, Format())
+}
+
+private fun addParagraphs(e: Editor, at: Long, before: Boolean, text: String) {
+    val s = text.trim { ch -> ch == '\n' }
+    requireWork(s != "", "请提供新段落的 text")
+    val old = e.doc
+    val first = before && at == 0L && old.length > 0L
+    val pos = if (before && at > 0L) at - 1L else at
+    val value = if (old.length == 0L) s else if (first) s + "\n" else "\n" + s
+    e.select(ByteRange(pos, pos))
+    val clip = story(plainParagraph(old.input.stamp, value, body))
+    e.paste(clip)
+    if (first) {
+        setRule(e, 0L, Format())
+        setRule(e, clip.formats.size - 1L, old.formats[0L])
+    }
+}
+
+// Each batch has the same Word Lite editor and command dispatch as a person,
+// but its own selection, review author and undo stack. Only a successful batch
+// is published. A rejected command cannot leave half of a rewrite behind.
+internal class PartnerBatch(
+    val draft: Editor,
+    private val engine: LayoutEngine?
+) {
+    private val actions = Actions(draft, engine)
+    private val deltas = ArrayList<TextSplice>()
+    val steps: Array<TextSplice> get() = deltas.toArray()
+    var rich = false
+    val formats = ContributionInk()
+    var position = 0L
+
+    fun apply(op: JsonValue, log: WordLog) {
+        op
+            .aiFields(
+                [
+                    "op",
+                    "paragraph",
+                    "through",
+                    "quote",
+                    "text",
+                    "destination",
+                    "command",
+                    "page",
+                    "size",
+                    "font"
+                ]
+            )
+        val e = draft
+        val doc = e.doc
+        val rows = paragraphs(doc.input)
+        val name = op.aiString("op")
+        val isEnd = name == "append" || (name == "table" && !op.containsKey("paragraph"))
+        val isRestore = name == "restore"
+        val from = if (isEnd) rows.size else if (isRestore) 1L else op.aiLong("paragraph")
+        val end = if (isRestore)
+            rows.size
+        else if (op.containsKey("through")) op.aiLong("through") else from
+        requireWork(
+            from >= 1L && end >= from && end <= rows.size,
+            "段号超出范围，请用 doc_read 核对 paragraph 和 through，首段是 1"
+        )
+        val block = ByteRange(rows[from - 1L].start, rows[end - 1L].end)
+        val quote = op.aiString("quote")
+        if (op.containsKey("quote"))
+            requireWork(op["quote"]?.asString() != None, "quote 须为原文字符串，改整段时请省略")
+        if (op.containsKey("text")) requireWork(op["text"]?.asString() != None, "text 须为字符串")
+        val text = op.aiString("text").replace("\r\n", "\n").replace("\r", "\n")
+        requireWork(
+            text.byteLength <= 131072L && !text.contains('\u{fffc}') && !text.contains('\u{0}'),
+            "文字过长或含无效对象，请分批写入"
+        )
+        requireWork(
+            name != "replace" || quote == "",
+            "replace 会替换指定的整段，改整段请去掉 quote；如仅替换原句请改用 replace_text 并提供 quote"
+        )
+        requireWork(name != "replace_text" || quote != "", "仅改原句请提供 quote，改整段用 replace")
+        val target = selectedWords(e, block, quote)
+        val previous = e.contributions.line.revision
+        e.select(target)
+        val action = when (name) {
+            case "copy" -> "move"
+            case "command" -> "format"
+            case "replace_text" -> "replace"
+            else -> name
+        }
+        when (action) {
+            case "append" -> addParagraphs(e, doc.length, false, text)
+            case "before" -> addParagraphs(e, block.start, true, text)
+            case "after" -> addParagraphs(e, block.end, false, text)
+
+            case "insert" -> {
+                requireWork(text != "", "请填写要插入的 text")
+                e.select(ByteRange(target.end, target.end))
+                e.type(text)
+            }
+
+            case "replace" -> {
+                requireWork(op.containsKey("text"), "请提供替换文字 text")
+                if (target.start == 0L && target.end == 0L)
+                    e.paste(story(plainParagraph(doc.input.stamp, text, body)))
+                else
+                    e.type(text)
+            }
+
+            case "delete" -> if (quote == "") removeParagraphs(e, block) else e.finishCut()
+
+            case "move" -> {
+                val dest = op.aiLong("destination")
+                requireWork(
+                    quote == "" && dest >= 0L && dest <= rows.size && (dest < from || dest > end),
+                    "destination 应在源段之外，0 表示文首"
+                )
+                val clip = e.copy()
+                var at = dest
+                if (name == "move") {
+                    requireWork(dest != from - 1L, "段落已在该位置")
+                    removeParagraphs(e, block)
+                    if (dest > end) at -= end - from + 1L
+                }
+                val rest = paragraphs(e.doc.input)
+                val first = e.doc.formats[0L]
+                val pos = if (at == 0L) 0L else rest[at - 1L].end
+                e.select(ByteRange(pos, pos))
+                if (at == 0L) {
+                    e.type("\n")
+                    e.select(ByteRange(0L, 0L))
+                } else
+                    e.type("\n")
+                e.paste(clip)
+                setRule(e, at, clip.formats[0L])
+                if (at == 0L) setRule(e, clip.formats.size, first)
+            }
+
+            case "table" -> {
+                addParagraphs(e, block.end, false, text)
+                val base = if (doc.length == 0L) 0L else block.end + 1L
+                e.select(ByteRange(base, base + text.trim { ch -> ch == '\n' }.byteLength))
+                e.formatParagraph { f -> f.withList(ListKind.None).{table: true, after: 0.0} }
+            }
+
+            case "comment" -> {
+                requireWork(text.trim() != "", "请写上批注内容")
+                e.annotate(NoteKind.Comment, text)
+            }
+
+            case "formula" -> {
+                requireWork(text != "" && text.byteLength <= 4096L, "请提供简短的公式源码")
+                val _ = FormulaPad(doc.input, ByteRange(target.end, target.end), text)
+                    .commit(e, engine)
+            }
+
+            case "format" -> {
+                val cmd = op.aiString("command")
+                val page = if (op.containsKey("page")) op.aiLong("page") else 1L
+                requireWork(page >= 1L && page <= 10000L, "请先用 doc_layout 查看页面")
+                requireWork(
+                    cmd != "" || op.containsKey("size") || op.containsKey("font"),
+                    "请提供 command、font 或 size"
+                )
+                if (cmd != "") {
+                    requireWork(partnerCommands.contains(cmd), "找不到此文档命令，请从列表选择准确名称")
+                    actions.run(cmd, page - 1L, text)
+                    requireWork(
+                        e.documentVersion > previous || actions.message == "",
+                        actions.message
+                    )
+                }
+                if (op.containsKey("size")) {
+                    val size = op.aiLong("size")
+                    requireWork(size >= 5L && size <= 144L, "字号应在 5 至 144 磅之间")
+                    e.format { s -> s.{font: s.font.{size: size.toDouble() * 4.0 / 3.0}} }
+                }
+                if (op.containsKey("font")) {
+                    val font = op.aiString("font").trim()
+                    requireWork(font != "" && font.charLength <= 128L, "请使用有效字体名")
+                    e.format { s -> s.{font: s.font.{families: [font, "sans-serif"]}} }
+                }
+            }
+
+            case "restore" -> e.useRevision(log.versionStory(text))
+            else -> throw IllegalArgumentException(Some("找不到编辑动作，请按 doc_edit 的 op 枚举重试"))
+        }
+        val events = e.contributions.line.since(previous) ?:
+            throw IllegalArgumentException(Some("此操作过大，请拆分"))
+        position = target.end
+        val oldCount = deltas.size
+        for (event in events) {
+            if (event.opaque) rich = true
+            for (p in event.patches) {
+                deltas.add(p.splice)
+                formats.move(p.splice)
+                position = p.splice.result.end
+            }
+        }
+        position = e.doc.input.index.snap(Position(minSize(position, e.doc.length))).offset
+        if (deltas.size == oldCount && events.size > 0L) formats.add(target)
+        if (name != "replace" && name != "replace_text" && name != "insert" && name != "delete")
+            rich = true
+    }
+}

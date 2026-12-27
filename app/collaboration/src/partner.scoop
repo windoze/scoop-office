@@ -1,0 +1,231 @@
+package scoop.examples.wordlite
+
+import scoop.collections.*
+import scoop.document.editing.*
+import scoop.json.*
+import scoop.text.*
+import scoop.text.layout.*
+
+private class PartnerReceipt(val args: String, val reply: JsonValue)
+
+private fun partnerFailure(message: String): JsonValue = jsonObject {
+    add("ok", aiFlag(false))
+    add("message", aiText(message))
+}
+
+/** The conversation lives outside the document. Neither provider messages
+ * nor credentials are included in revisions or in the Word Lite archive. */
+internal class WritingPartner {
+    private var serial = 0L
+    private var active = false
+    private var question = ""
+    private var startedAt = 0L
+    private val calls = HashMap<String, PartnerReceipt>()
+    private val dialogue = ArrayList<JsonValue>()
+
+    fun request(
+        editor: Editor,
+        action: String,
+        data: JsonValue,
+        time: String,
+        engine: LayoutEngine?
+    ): JsonValue = try {
+        execute(editor, action, data, time, engine)
+    } catch (e: Exception) {
+        partnerFailure(e.message ?: "未执行，请核对参数并重读文档")
+    }
+
+    private fun execute(
+        editor: Editor,
+        action: String,
+        data: JsonValue,
+        time: String,
+        engine: LayoutEngine?
+    ): JsonValue {
+        if (action == "reset" || action == "forget" && !active)
+            for (person in editor.contributions.authors)
+                if (person.id == "ai") person.activity.present = false
+        if (action == "forget") {
+            requireWork(!active, "请先停止当前协作")
+            dialogue.clear()
+            return jsonObject { add("ok", aiFlag(true)) }
+        }
+        if (action == "reset") {
+            active = false
+            dialogue.clear()
+            calls.clear()
+            question = ""
+            serial += 1L
+            return jsonObject { add("ok", aiFlag(true)) }
+        }
+        if (action == "stop" || action == "finish") {
+            requireWork(active && data.aiLong("turn") == serial, "本轮已结束")
+            if (action == "finish") {
+                dialogue.add(chat("user", question))
+                dialogue.add(chat("assistant", shortPart(data.aiString("text"), 0L, 3000L)))
+                while (dialogue.size > 8L)
+                    dialogue.removeAt(0L)
+            }
+            active = false
+            calls.clear()
+            question = ""
+            return jsonObject { add("ok", aiFlag(true)) }
+        }
+        val log = editor.contributions
+        requireWork(editor.marked == None && log.active.local?.start == None, "请先完成输入并回到共同稿")
+        if (action == "start") {
+            requireWork(!active, "正在协作编辑")
+            val input = data.aiString("input").trim()
+            requireWork(input != "" && input.byteLength <= 32768L, "请输入简短的编辑要求")
+            startedAt = log.line.revision
+            serial += 1L
+            active = true
+            question = input
+            calls.clear()
+            val id = serial
+            val previous = dialogue
+            return jsonObject {
+                add("ok", aiFlag(true))
+                add("turn", aiNumber(id))
+                add("system", aiText(partnerPrompt()))
+                add("tools", partnerTools())
+                add(
+                    "messages",
+                    jsonArray {
+                        for (entry in previous)
+                            add(entry)
+                        add(chat("user", input))
+                    }
+                )
+            }
+        }
+        requireWork(action == "call" && active && data.aiLong("turn") == serial, "旧任务已经停止")
+        val id = data.aiString("id")
+        val name = data.aiString("name")
+        val args = data["args"] ?: throw IllegalArgumentException(Some("缺少工具参数"))
+        val identity = name + Json.stringify(args)
+        requireWork(id != "" && identity.byteLength <= 196608L, "参数太长，请分批处理")
+        when (calls[id]) {
+            case Some(val old) -> {
+                requireWork(identity == old.args, "该请求编号已使用")
+                return old.reply
+            }
+
+            case None -> Unit
+        }
+        requireWork(calls.size < 48L, "本轮操作次数已达上限")
+        val result = try {
+            when (name) {
+                case "doc_read" -> {
+                    val reading = partnerRead(
+                        editor.doc,
+                        editor.range,
+                        log.line.revision,
+                        args,
+                        log.line.head,
+                        Some(log.activity(editor.range, startedAt))
+                    )
+                    val items = reading["paragraphs"]
+                    val owner = log.byline("assistant-author")
+                    if (reading.containsKey("cursor_paragraph")) {
+                        owner
+                            .observe(
+                                if (editor.range.start != editor.range.end)
+                                    editor.range.start
+                                else if (reading.containsKey("opening")) 0L else editor.range.start
+                            )
+                    } else if ((items?.size ?: 0L) > 0L) {
+                        val row = items!![0L].aiLong("paragraph")
+                        owner.observe(paragraphs(editor.doc.input)[row - 1L].start)
+                    }
+                    reading
+                }
+
+                case "doc_activity" -> log.reportWork(editor.range, startedAt, args)
+                case "doc_history" -> partnerHistory(log, args)
+                case "doc_layout" -> partnerLayout(editor.doc, engine, args)
+                case "doc_edit" -> edit(editor, args, time, engine)
+                else ->
+                    partnerFailure("请调用 doc_read、doc_activity、doc_edit、doc_layout 或 doc_history")
+            }
+        } catch (e: Exception) {
+            partnerFailure(e.message ?: "未执行，请检查参数并重新读取")
+        }
+        calls[id] = PartnerReceipt(identity, result)
+        return result
+    }
+
+    private fun edit(
+        editor: Editor,
+        args: JsonValue,
+        time: String,
+        engine: LayoutEngine?
+    ): JsonValue {
+        args.aiFields(["version", "operations", "summary", "reference", "preview"])
+        val log = editor.contributions
+        requireWork(
+            args.aiLong("version") == log.line.revision,
+            "请用 doc_read 核对最新版本和段号，doc_activity 可查看协作者的修改位置"
+        )
+        val operations = args["operations"] ?:
+            throw IllegalArgumentException(Some("请提供 operations 数组"))
+        requireWork(operations.size > 0L && operations.size <= 64L, "每批支持 1 至 64 步编辑")
+        val note = args.aiString("summary").trim()
+        requireWork(note != "" && note.charLength <= 500L, "请写一句简短的提交说明 summary")
+        val cue = args.aiString("reference").trim()
+        requireWork(cue == "" || log.line.preview(cue) != None, "引用无效，请先用 doc_history 预览")
+        val scratch = Editor(editor.doc)
+        scratch.review.author = "AI 助手"
+        scratch.review.tracking = editor.tracking
+        val batch = PartnerBatch(scratch, engine)
+        var i = 0L
+        for (op in operations.elements()) {
+            i += 1L
+            try {
+                batch.apply(op, log)
+            } catch (ex: Exception) {
+                throw IllegalArgumentException(
+                    Some("第" + i.toString() + "步未执行，整批保留原稿。" + (ex.message ?: "请核对操作"))
+                )
+            }
+        }
+        requireWork(
+            scratch.documentVersion > 0L && saveStory(scratch.doc) != saveStory(editor.doc),
+            "内容没有变化，无需重复编辑"
+        )
+        if (args.aiBool("preview")) {
+            val view = partnerRead(
+                scratch.doc,
+                scratch.range,
+                log.line.revision,
+                jsonObject { add("view", aiText("paragraphs")) },
+                log.line.head
+            )
+            return jsonObject {
+                add("preview", view);
+                add("applied", aiFlag(false))
+            }
+        }
+        editor.contribute(scratch, batch.steps, batch.rich)
+        val author = log.byline("assistant-author")
+        author.observe(batch.position)
+        for (r in batch.formats.visible)
+            author.activity.ink.add(r)
+        val status = editor.cooperate("commit", "ai", note, cue, time = time)
+        val version = log.line.revision
+        val head = status.aiString("head")
+        val label = if (status.aiBool("ok"))
+            "AI 助手 · " + head + "　" + note
+        else
+            "已写入，等待提交 · " + status.aiString("message")
+        return jsonObject {
+            add("ok", aiFlag(true))
+            add("applied", aiFlag(true))
+            add("committed", aiFlag(status.aiBool("ok")))
+            add("version", aiNumber(version))
+            add("head", aiText(head))
+            add("total", aiNumber(scratch.doc.formats.size))
+            add("message", aiText(label))
+        }
+    }
+}

@@ -1,0 +1,138 @@
+package scoop.examples.wordlite
+
+import scoop.collections.*
+import scoop.document.editing.*
+import scoop.text.*
+import scoop.text.layout.*
+
+/** Recent contributions in live coordinates. Keep only surviving text when
+ * another edit replaces or splits a range. Never colour new text by ancestry. */
+internal class ContributionInk {
+    private var spans: Array<ByteRange> = []
+    val visible: Array<ByteRange> get() = spans
+
+    fun move(edit: TextSplice) {
+        if (spans.size == 0L) return
+        val next = ArrayList<ByteRange>()
+        for (r in spans) {
+            if (next.size >= 32L) break
+            val cut = edit.removed
+            when (edit.untouched(r)) {
+                case Some(val same) -> next.add(same)
+
+                case None -> {
+                    if (r.start < cut.start) next.add(ByteRange(r.start, cut.start))
+                    if (r.end > cut.end && next.size < 32L)
+                        next.add(ByteRange(edit.result.end, edit.map(r.end)))
+                }
+            }
+        }
+        spans = next.toArray()
+    }
+
+    fun add(r: ByteRange) {
+        if (r.end <= r.start) return
+        var a = r.start
+        var b = r.end
+        val keep = ArrayList<ByteRange>()
+        for (v in spans) {
+            if (v.start <= b && a <= v.end) {
+                a = minSize(a, v.start)
+                b = maxSize(b, v.end)
+            } else if (keep.size < 31L) keep.add(v)
+        }
+        val merged = ByteRange(a, b)
+        spans = Array<ByteRange>(keep.size + 1L) { i -> if (i == 0L) merged else keep[i - 1L] }
+    }
+}
+
+internal fun Contributor.observe(offset: Long) {
+    port = ""
+    focus = collapsed(offset)
+    activity.present = true
+}
+
+// External editor ports resolve a scoped reference before publishing a
+// cursor. A closed port may withdraw only its own last observation.
+internal fun WordLog.portCursor(source: String, port: String, offset: Long) {
+    if (offset < 0L) {
+        for (a in authors) {
+            val external = a.id.startsWith("external-")
+            val actor = if (source.startsWith("assistant-")) "ai" else "external-" + source
+            if (source ==
+                "" &&
+                (external || a.port != "") ||
+                a.id ==
+                actor &&
+                (a.port == port || external && a.port == "")
+            ) {
+                a.activity.present = false
+                a.port = ""
+            }
+        }
+        return
+    }
+    requireWork(
+        active.local?.start == None && offset <= live.length && live.input.index.isGrapheme(offset),
+        "InvalidRange"
+    )
+    requireWork(
+        source != "" && source != "local",
+        "InvalidSource"
+    )
+    val person = byline(source)
+    person.observe(offset)
+    person.port = port
+}
+
+// Both platforms use the same shaped glyphs and page coordinates. Only paint
+// other participants in this working copy, never an offline draft or a proof.
+internal fun WordLog.presence(
+    book: Book,
+    first: Long,
+    limit: Long,
+    show: (Int, String, Boolean, Long, LayoutRect) -> Unit
+) {
+    if (active.local?.start != None || book.waiting || book.story.input.stamp != live.input.stamp)
+        return
+    var tone = -1
+    for (person in authors) {
+        tone = (tone + 1) % 5
+        if (person === active || person.local?.start != None) continue
+        val marks = person.activity.ink.visible
+        if (marks.size > 0L) {
+            for (page in first..<minSize(limit, book.count)) {
+                if (!book.contains(page)) continue
+                for (index in book.layout.page(page).pieces) {
+                    val item = book.pieces[index]
+                    if (item.repeated) continue
+                    for (r in marks) {
+                        if (intersect(item.range, r) == None) continue
+                        for (b in item.boxes(r))
+                            show(tone, person.name, false, page, item.rect(b.rect))
+                    }
+                }
+            }
+        }
+        if (!person.activity.present) continue
+        val at = person.focus.cursor
+        val piece = book.locate(at) ?: continue
+        if (piece.page < first || piece.page >= limit) continue
+        val rect = piece.caret(at) ?: continue
+        show(tone, person.name, true, piece.page, rect)
+    }
+}
+
+/** Rebase a viewport point through the same ordered edits as the cursors.
+ * If its line was removed, keep the start of the replacement on screen. */
+internal fun WordLog.mapReading(offset: Long, revision: Long): Long? {
+    val edits = line.since(revision) ?: return None
+    var at = offset
+    for (edit in edits)
+        for (p in edit.patches) {
+            val d = p.splice
+            at = if (at >= d.removed.start && at < d.removed.end) d.removed.start else d.map(at)
+        }
+    if (at > live.length) return None
+    return Some(live.input.index.snap(Position(at)).offset)
+}

@@ -1,0 +1,102 @@
+package scoop.examples.wordlite
+
+import scoop.collections.*
+import scoop.document.editing.*
+import scoop.json.*
+import scoop.text.trim
+
+internal fun WordLog.readVersion(action: String, id: String): JsonValue {
+    if (action == "show") {
+        val snap = versionStory(id)
+        return describe(
+            preview = snap.text(), ref = "word://" + line.repo + "/" + id,
+            plain = snap.input.objects.size == 0L
+        )
+    }
+    val preview = line.preview(id.trim()) ?:
+        throw IllegalArgumentException(Some("找不到这个版本或文字范围，请检查引用地址"))
+    return describe(preview = preview, ref = id.trim())
+}
+
+private fun summary(c: LinearCommit): JsonValue = jsonObject {
+    add("id", aiText("C" + c.id.toString()))
+    add("parent", aiText(if (c.parent == -1L) "" else "C" + c.parent.toString()))
+    add("actor", aiText(c.actor))
+    add("name", aiText(if (c.id == 0L) "初稿" else c.name))
+    add("note", aiText(c.message))
+    add("time", aiText(c.time))
+    add(
+        "cues",
+        jsonArray {
+            for (cue in c.cues)
+                add(
+                    jsonObject {
+                        add("ref", aiText(cue.ref))
+                        add("reason", aiText(cue.reason))
+                        add("description", aiText(cue.description))
+                    }
+                )
+        }
+    )
+}
+
+internal fun WordLog.describe(
+    ok: Boolean = true,
+    message: String = "",
+    preview: String = "",
+    ref: String = "",
+    plain: Boolean = true
+): JsonValue {
+    val work = this
+    val counts = HashMap<String, Long>()
+    for (e in line.pending)
+        counts[e.actor] = (counts[e.actor] ?: 0L) + 1L
+    val log = line.commits
+    val draft = active.local
+    val conflict = (draft?.conflictAt ?: -1L) >= 0L
+    return jsonObject {
+        add("ok", aiFlag(ok))
+        add("message", aiText(message))
+        add("active", aiText(work.active.id))
+        add("division", aiText(work.division()))
+        add("taken", aiNumber(work.active.activity.areas.size))
+        add("name", aiText(work.active.name))
+        add("head", aiText("C" + work.line.head.toString()))
+        add("version", aiNumber(work.version))
+        add("offline", aiFlag(draft?.start != None))
+        add("conflict", aiFlag(conflict))
+        add("base", aiText(if (conflict) draft!!.base.text() else ""))
+        add("current", aiText(if (conflict) work.live.text() else ""))
+        add("draft", aiText(if (conflict) draft!!.doc.text() else ""))
+        add("preview", aiText(preview))
+        add("plain", aiFlag(plain))
+        add("ref", aiText(ref))
+        add(
+            "authors",
+            jsonArray {
+                for (a in work.authors)
+                    add(
+                        jsonObject {
+                            add("id", aiText(a.id))
+                            add("name", aiText(a.name))
+                            add("offline", aiFlag(a.local?.start != None))
+                            add("published", aiNumber(counts[a.id] ?: 0L))
+                            add(
+                                "pending",
+                                aiNumber(
+                                    (counts[a.id] ?: 0L) + (a.local?.changes?.pending?.size ?: 0L)
+                                )
+                            )
+                        }
+                    )
+            }
+        )
+        add(
+            "commits",
+            jsonArray {
+                for (i in 0L..<log.size)
+                    add(summary(log[log.size - 1L - i]))
+            }
+        )
+    }
+}

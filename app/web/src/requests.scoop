@@ -114,15 +114,35 @@ internal class WordRequests {
                 }
             )
     }
+    private fun cursor(e: Editor, source: String, task: String, at: Long, code: String): JsonValue {
+        e.contributions.portCursor(source, task, at)
+        return jsonObject {
+            add("code", item(code))
+            add(
+                "cursorProjection",
+                jsonObject {
+                    add("source", item(source))
+                    add("task", item(task))
+                    add("at", num(at))
+                }
+            )
+        }
+    }
     private fun execute(e: Editor, action: String, input: JsonValue): JsonValue {
+        if (action == "projectCursor") {
+            e
+                .contributions
+                .portCursor(input.getText("source"), input.getText("task"), input.getNum("at"))
+            return jsonObject {}
+        }
         if (action == "replay") {
             val actor = input.getText("author")
             e.commitStory(e.preview(payload(input), actor), actor, input.getBool("accepted"))
             return jsonObject {}
         }
         if (action == "revoke") {
-            reset();
-            return jsonObject {}
+            reset()
+            return cursor(e, "", "", -1L, "OK")
         }
         val key = input.getText("task")
         if (action == "bind") {
@@ -136,9 +156,12 @@ internal class WordRequests {
                 throw IllegalArgumentException(Some("InvalidRange"))
             val access = EditAccess(
                 write = input.getBool("write"),
-                suggest = input.getBool("suggest")
+                suggest = input.getBool("suggest"),
+                review = input.getBool("review")
             )
-            val bound = BoundTask(StoryTask(e, key, input.getText("actor"), scope, access))
+            val bound = BoundTask(
+                StoryTask(e, key, input.getText("actor"), scope, access, input.getBool("document"))
+            )
             tasks[key] = bound
         }
         val bound = tasks[key] ?: throw IllegalArgumentException(Some("Disconnected"))
@@ -146,10 +169,17 @@ internal class WordRequests {
         if (action == "cancel") {
             task.cancel()
             val _ = tasks.remove(key)
-            return jsonObject { add("code", item("Cancelled")) }
+            return cursor(e, task.source, key, -1L, "Cancelled")
+        }
+        if (action == "setCursor") {
+            val at = if (input.containsKey("ref"))
+                task.locate(bound.target(input.getNum("ref"))).end
+            else
+                -1L
+            return cursor(e, task.source, key, at, "OK")
         }
         val revision = task.revision
-        if (action == "bind" || action == "read") {
+        if (action == "bind" || action == "read" || action == "snapshot") {
             val doc = task.read()
             return jsonObject {
                 add("code", item("OK"));
@@ -169,26 +199,41 @@ internal class WordRequests {
                             )
                     }
                 )
-                add(
-                    "outline",
-                    jsonArray {
-                        val lines = paragraphs(e.doc.input)
-                        for (i in 0L..<lines.size) {
-                            val line = lines[i]
-                            val range = intersect(task.scope(), line) ?: continue
-                            if (e.doc.formats[i].heading > 0L)
-                                add(
-                                    jsonObject {
-                                        add("level", num(e.doc.formats[i].heading))
-                                        add("range", bytesRange(range))
-                                        add("text", item(e.doc.text(range)))
-                                    }
-                                )
+                if (action == "snapshot") {
+                    // The same revision owns the visible content and the
+                    // complete, boundary-sensitive dependency, objects included.
+                    add("basis", bound.bind(task.boundary(task.target(task.scope()))))
+                } else if (action == "read") {
+                    add(
+                        "outline",
+                        jsonArray {
+                            val lines = paragraphs(e.doc.input)
+                            for (i in 0L..<lines.size) {
+                                val line = lines[i]
+                                val range = intersect(task.scope(), line) ?: continue
+                                if (e.doc.formats[i].heading > 0L)
+                                    add(
+                                        jsonObject {
+                                            add("level", num(e.doc.formats[i].heading))
+                                            add("range", bytesRange(range))
+                                            add("text", item(e.doc.text(range)))
+                                        }
+                                    )
+                            }
                         }
-                    }
-                )
+                    )
+                }
             }
         }
+        if (action == "since")
+            return jsonObject {
+                add("revision", num(revision))
+                add("state", item(task.since(input.getNum("base"))))
+            }
+        if (action == "paragraph")
+            return bound.bind(task.paragraph(bound.target(input.getNum("ref"))))
+        if (action == "boundary")
+            return bound.bind(task.boundary(bound.target(input.getNum("ref"))))
         if (action == "find") return bound.bind(task.find(input.getText("query")))
         if (action == "visible")
             return bound
@@ -216,6 +261,39 @@ internal class WordRequests {
                                     add("author", item(event.author))
                                     add("kind", item(event.kind));
                                     add("range", bytesRange(event.affected))
+                                    add(
+                                        "ranges",
+                                        jsonArray {
+                                            for (r in event.ranges)
+                                                add(bytesRange(r))
+                                        }
+                                    )
+                                }
+                            )
+                    }
+                )
+            }
+        }
+        if (action == "reviews") {
+            val events = task.reviews(input.getNum("after", 0L)) ?:
+                throw IllegalArgumentException(Some("HistoryExpired"))
+            return jsonObject {
+                add("reviewVersion", num(task.reviewVersion))
+                add(
+                    "events",
+                    jsonArray {
+                        for (event in events)
+                            add(
+                                jsonObject {
+                                    add("reviewVersion", num(event.reviewVersion))
+                                    add("request", num(event.request))
+                                    add("code", item(event.status))
+                                    add("reason", item(event.reason))
+                                    add("author", item(task.source))
+                                    add("reviewer", item(event.reviewer))
+                                    add("revision", num(event.version))
+                                    add("decisionRevision", num(event.version))
+                                    add("group", item(event.group))
                                 }
                             )
                     }
@@ -223,6 +301,8 @@ internal class WordRequests {
             }
         }
         val id = input.getNum("request")
+        if ((action == "accept" || action == "reject") && !task.access.review)
+            throw IllegalArgumentException(Some("NoPermission"))
         val submitted = task.status(id)
         val submit = action == "suggest" || action == "submit"
         if (!submit && action != "preview" && submitted?.request == None)
@@ -255,7 +335,11 @@ internal class WordRequests {
         val result = when (action) {
             case "submit" -> task.submit(plan, false)
             case "suggest" -> task.submit(plan, true)
-            case "accept" -> task.decide(id, true, "local")
+            case "accept" ->
+                if (input.containsKey("expectedRevision"))
+                    task.acceptChecked(id, input.getNum("expectedRevision"), "local")
+                else
+                    task.decide(id, true, "local")
             case "reject" -> task.decide(id, false, "local")
             case "status" -> plan
             else -> throw IllegalArgumentException(Some("Unsupported"))
@@ -269,6 +353,7 @@ internal class WordRequests {
             add("decisionRevision", num(result.version))
             add("request", num(id));
             add("group", item(result.group))
+            add("reviewVersion", num(task.reviewVersion))
             add("replayed", flag(submit && submitted?.request != None))
             if (revision != task.revision) {
                 val candidate = prepared ?:

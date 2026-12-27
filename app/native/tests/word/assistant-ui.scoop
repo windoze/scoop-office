@@ -1,0 +1,112 @@
+package scoop.examples.wordlite
+
+import scoop.graphics.*
+import scoop.test.*
+import scoop.text.*
+import scoop.window.TextInputBatch
+import scoop.window.TextInputOperation
+import scoop.window.TextReplacement
+
+// Check actual hit regions, including wrapped action rows and scroll clips.
+private fun visibleActions(controls: AssistantControls, clip: Rect): String {
+    var names = ""
+    for (i in 0L..<controls.hits.size) {
+        val hit = controls.hits[i]
+        val a = hit.rect
+        assertTrue(a.x >= clip.x && a.y >= clip.y)
+        assertTrue(a.x + a.width <= clip.x + clip.width && a.y + a.height <= clip.y + clip.height)
+        assertTrue(a.height >= 27.0 && a.width >= 44.0)
+        for (j in 0L..<i) {
+            val b = controls.hits[j].rect
+            val apartX = a.x >= b.x + b.width || b.x >= a.x + a.width
+            val apartY = a.y >= b.y + b.height || b.y >= a.y + a.height
+            assertTrue(apartX || apartY)
+        }
+        if (names != "") names += " "
+        names += hit.kind
+    }
+    return names
+}
+
+private fun composerActions(surface: RasterSurface, ui: AssistantUi): String {
+    val controls = AssistantControls(ui.studio)
+    surface.draw { c -> assistantComposer(c, controls, ui, Size(250.0, 410.0)) }
+    return visibleActions(controls, Rect(0.0, 0.0, 250.0, 410.0))
+}
+
+@Test
+private class NativeAssistantUi {
+    @Test
+    fun editorKeepsItsWidthInOverlayMode() {
+        val off = assistantSplit(1280.0, false)
+        assertEquals(1280.0, off.document)
+        assertEquals(0.0, off.panel)
+        val wide = assistantSplit(1200.0, true)
+        assertEquals(1200.0, wide.document + wide.panel)
+        assertEquals(wide.document, wide.left)
+        val narrow = assistantSplit(650.0, true)
+        assertEquals(650.0, narrow.document)
+        assertEquals(650.0, narrow.left + narrow.panel)
+        assertTrue(narrow.left < narrow.document)
+        assertEquals(0.0, assistantSplit(250.0, true).left)
+    }
+    @Test
+    fun preeditCannotSend() {
+        Studio()
+            .use { studio ->
+                val editor = Editor(wordExample(true))
+                val host = WordAssistantHost(editor, {}, {}, {})
+                try {
+                    val ui = AssistantUi(studio, editor, host, { true }, {})
+                    val composing = TextInputBatch(
+                        None,
+                        [TextInputOperation.Preedit("jia", None, TextReplacement.CurrentSelection)]
+                    )
+                    editor.native(composing, 1L)
+                    ui.show()
+                    assertFalse(ui.open)
+                    editor.cancelPreedit()
+                    ui.show()
+                    ui.draft.replaceAll("请解释")
+                    val _ = ui.draft.applyInput(composing)
+                    assertTrue(ui.draft.isComposing)
+                    assertFalse(ui.canAct)
+                    ui.send()
+                    assertFalse(host.busy)
+                    assertEquals(0L, host.rows.size)
+                    assertEquals("请解释", ui.draft.committedText)
+                    assertFalse(editor.saveHistory.isDirty)
+                } finally {
+                    host.close()
+                }
+            }
+    }
+
+    @Test fun sameComposerWithOrWithoutSelection() {
+        Studio()
+            .use { studio ->
+                val editor = Editor(wordExample(true))
+                editor.type("标题\n问题")
+                val host = WordAssistantHost(editor, {}, {}, {})
+                try {
+                    val ui = AssistantUi(studio, editor, host, { true }, {})
+                    ui.show()
+                    ui.draft.replaceAll("写个大纲")
+                    RasterSurface(250, 410)
+                        .use { surface ->
+                            assertEquals("takeHere send", composerActions(surface, ui))
+                            editor.select(ByteRange(7L, 13L))
+                            assertEquals("takeHere send", composerActions(surface, ui))
+                            host.handoff("take")
+                            ui.hide()
+                            ui.show()
+                            assertEquals("takeHere handBack send", composerActions(surface, ui))
+                            assertEquals(ByteRange(7L, 13L), editor.range)
+                            assertEquals("写个大纲", ui.draft.committedText)
+                        }
+                } finally {
+                    host.close()
+                }
+            }
+    }
+}

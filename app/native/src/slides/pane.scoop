@@ -2,6 +2,8 @@ package scoop.examples.wordlite
 
 import scoop.document.editing.*
 import scoop.graphics.*
+import scoop.graphics.text.FontCollection
+import scoop.document.view.PrintDocument
 import scoop.office.OfficeFile
 import scoop.office.pptx.*
 import scoop.surface.*
@@ -38,6 +40,8 @@ internal class SlidesPane(val bridge: OfficeBridge, initial: PptxPresentation) :
     public override val history: SaveHistory get() = doc.history
     public override fun view(): View = element(this, { props, scope -> SlidesCanvas(props, scope) })
     public override fun snapshot(): OfficeFile = OfficeFile.Presentation(doc.deck)
+    public override fun printDocument(fonts: FontCollection): PrintDocument =
+        officePresentationPrintDocument(fonts, doc.deck)
     public override fun modeChanged() {
         if (bridge.reading) doc.revoke()
         doc.reading = bridge.reading

@@ -9,6 +9,8 @@
   <link rel="stylesheet" href="./workspace.css">
   <link rel="stylesheet" href="./slides.css">
   <link rel="stylesheet" href="./office.css">
+  <link rel="stylesheet" href="./assistant.css">
+  <link rel="stylesheet" href="./collaboration.css">
   <script type="module" src="./editor.mjs"></script>
 </head>
 <body data-family="text">
@@ -42,7 +44,7 @@
         <span>拖入文件，或<b>从本机选择</b></span>
         <small>支持 Office、OpenDocument 和 WPS 兼容格式</small>
       </button>
-      <div class="privacy" data-icon="lock">文件仅在本机处理，关闭窗口前请保存</div>
+      <div class="privacy" data-icon="lock">文件在本机编辑。使用 AI 时，对话和工具按需读取的内容会发送至你配置的服务。</div>
       <div id="waiting" role="status" hidden>正在准备编辑器…</div>
     </div>
     <dialog id="keys">
@@ -50,6 +52,7 @@
         <h2>键盘快捷键</h2>
         <p>打开文件 <kbd><span class="modifier"></span> + O</kbd></p>
         <p>保存副本 <kbd><span class="modifier"></span> + S</kbd></p>
+        <p>打印预览 <kbd><span class="modifier"></span> + P</kbd></p>
         <p>撤销 <kbd><span class="modifier"></span> + Z</kbd></p>
         <p>重做 <kbd><span class="modifier"></span> + Shift + Z</kbd></p>
         <p>查找文字 <kbd><span class="modifier"></span> + F</kbd></p>
@@ -93,6 +96,11 @@
       <div id="tabs"></div>
       <div id="panel-tools" role="toolbar" aria-label="内容工具栏"></div>
       <div class="space"></div>
+      <button id="collab-open" aria-controls="collaboration" aria-expanded="false" title="协作与版本历史">
+        <span id="collab-avatar" aria-hidden="true">甲</span>协作<span id="collab-pill" hidden>离线</span>
+      </button>
+      <button id="ai-open" aria-controls="assistant" aria-expanded="false" data-icon="批注"><span id="ai-count" aria-live="polite">AI 助手</span></button>
+      <button id="ai-stop-all" hidden>停止 AI</button>
       <button id="search" data-icon="search" title="查找与替换 (Ctrl + F)">查找</button>
     </nav>
     <div id="ribbon" role="toolbar" aria-label="编辑工具"></div>
@@ -102,8 +110,10 @@
       <button data-file="open" data-icon="folder">打开本地文件</button>
       <hr>
       <button id="file-export" data-file="export" data-icon="download">下载 DOCX</button>
-      <button data-file="save" data-icon="save">下载 Word Lite 源文件</button>
+      <button data-file="save" data-icon="save">下载协作稿 (.wordlite)</button>
       <button data-file="png" data-icon="image">下载本页 PNG</button>
+      <button data-file="pdf" data-icon="download">导出 PDF</button>
+      <button data-file="print" data-icon="doc">打印…</button>
       <hr>
       <a href="./licenses/index.html" data-icon="info" target="_blank" rel="noopener">关于与开源许可</a>
     </div>
@@ -118,6 +128,117 @@
       <div id="paper"></div>
       <div id="loading" role="status"><div class="spin"></div>正在准备文档和中文字体…</div>
     </div>
+    <div id="ai-point" hidden>
+      <button id="ai-bind" class="primary" data-icon="批注">问 AI</button>
+    </div>
+    <section id="collaboration" aria-label="协作与版本历史" hidden>
+      <div class="co-heading co-row">
+        <button id="co-top" title="回到编辑视角和提交操作">协作</button>
+        <button id="co-log" class="co-link" aria-controls="co-history">版本历史</button>
+        <span class="space"></span>
+        <button id="co-save" data-icon="save" title="下载包含署名和修订历史的 Word Lite 源文件">下载协作稿</button>
+        <button id="co-close" data-icon="close" title="收起协作面板"></button>
+      </div>
+      <div class="co-scroll">
+        <div class="co-section">
+          <div class="co-row">
+            <b>本机编辑视角</b><span class="space"></span>
+            <button id="co-rename" class="co-link">修改署名</button>
+          </div>
+          <div id="co-sources" role="group" aria-label="切换编辑视角"></div>
+          <div id="co-remote"></div>
+          <div class="co-row co-network">
+            <span id="co-mode"></span><span class="space"></span>
+            <button id="co-offline" class="co-link">离线编辑</button>
+            <button id="co-discard" hidden>放弃草稿</button>
+          </div>
+          <p id="co-hint" class="co-hint"></p>
+          <div class="co-row" id="co-division">
+            <span id="co-area-label">当前段落分工</span>
+            <button id="co-take" class="co-link">我来写</button>
+            <button id="co-return" class="co-link">交回</button>
+          </div>
+        </div>
+        <div id="co-compose" class="co-section">
+          <label class="co-row" for="co-note"><b>提交说明</b><span class="co-hint">可选</span></label>
+          <textarea id="co-note" rows="2" maxlength="1000" placeholder="简述这次修改" autocomplete="off"></textarea>
+          <details id="co-cue">
+            <summary>引用已有版本</summary>
+            <div class="co-row">
+              <input id="co-ref" type="text" aria-label="引用地址" placeholder="从版本预览选择，或粘贴地址" autocomplete="off" spellcheck="false">
+              <button id="co-verify" class="co-link">预览</button>
+            </div>
+          </details>
+          <div class="co-row co-actions">
+            <button id="co-commit" class="primary">提交我的修改</button>
+            <button id="co-all">提交整稿</button>
+            <button id="co-join" class="primary" hidden>重新上线并提交</button>
+          </div>
+        </div>
+        <div class="co-section">
+          <div class="co-row"><b>版本历史</b><span class="space"></span><span id="co-head" class="co-hint"></span></div>
+          <ol id="co-history" aria-label="已提交的版本"></ol>
+        </div>
+      </div>
+      <div id="co-status" role="status">协作稿保留版本和草稿。下载 DOCX 可分享正文。</div>
+    </section>
+    <section id="assistant" aria-label="AI 助手" hidden>
+      <div class="ai-line ai-heading">
+        <span class="ai-badge" aria-hidden="true">AI</span>
+        <div><strong id="ai-title">写作助手</strong><small id="ai-subtitle">未配置模型</small></div>
+        <button id="ai-settings" aria-controls="ai-config" aria-expanded="false">设置</button>
+        <button id="ai-close" data-icon="close" title="收起 AI 助手"></button>
+      </div>
+      <div id="ai-chat">
+        <div id="ai-author-scope">协作编辑 · 当前文档</div>
+        <div id="ai-taken" role="status" hidden></div>
+        <div id="ai-scroll">
+          <div id="ai-author-empty">
+            <strong>一起写这份文档</strong>
+            <p>AI 可按需查阅文档、直接改稿。选中一段，点「我来写」告诉协作者这里由你负责。</p>
+            <button>按题目写一份大纲，放到正文里</button>
+            <button>通读全文，在有歧义的句子上加批注</button>
+            <button>整理标题层级，统一正文格式和行距</button>
+          </div>
+          <div id="ai-history" role="log" aria-label="本次文档对话"></div>
+        </div>
+        <form id="ai-compose" autocomplete="off">
+          <div id="ai-notice" role="status"></div>
+          <textarea id="ai-input" rows="3" maxlength="8192" aria-label="发送给 AI 的消息" placeholder="输入问题或编辑要求…"></textarea>
+          <small id="ai-destination">配置模型后可发送消息</small>
+          <div class="ai-line">
+            <button type="button" id="ai-hold" title="标记光标所在段落或所选段落由你负责">我来写</button>
+            <button type="button" id="ai-return" title="结束当前段落的分工标记">交回 AI</button>
+            <button type="button" id="ai-stop" hidden>停止生成</button>
+            <button class="primary" id="ai-send">发送</button>
+          </div>
+        </form>
+      </div>
+      <form id="ai-config" aria-labelledby="ai-title" autocomplete="off" novalidate hidden>
+        <label>服务地址<input id="ai-endpoint" type="url" required spellcheck="false" autocapitalize="off"></label>
+        <label>模型名称<input id="ai-model" required spellcheck="false" autocapitalize="off"></label>
+        <label>API 密钥<span id="ai-key-status" hidden> · 已设置</span>
+          <input id="ai-key" type="password" autocomplete="off">
+        </label>
+        <div id="ai-protocol" role="radiogroup" aria-label="模型协议">
+          <label title="OpenAI Chat Completions"><input type="radio" name="protocol" value="openai-chat" required>Chat</label>
+          <label title="OpenAI Responses"><input type="radio" name="protocol" value="openai-responses">Responses</label>
+          <label title="Anthropic Messages"><input type="radio" name="protocol" value="anthropic-messages">Anthropic</label>
+        </div>
+        <div class="ai-help">
+          <p>设置和密钥以明文保存在此浏览器中。换地址需重填密钥。</p>
+          <p>发送后，AI 可按需读稿、查批注和版本，直接编辑。</p>
+          <p id="ai-route" role="status"></p>
+          <p id="ai-reset-info" hidden>更换服务、协议、模型或密钥会清空对话。</p>
+        </div>
+        <div class="ai-line">
+          <button type="button" id="ai-clear-key" hidden>清除密钥</button>
+          <button type="button" id="ai-clear" hidden>清除设置</button>
+          <button type="submit" id="ai-apply" class="primary">应用设置</button>
+        </div>
+        <p id="ai-config-error" role="alert"></p>
+      </form>
+    </section>
     <form id="find" hidden>
       <label>查找<input id="query" type="search" required autocomplete="off" aria-label="查找文字"></label>
       <label class="edit">替换<input id="replacement" autocomplete="off" aria-label="替换文字"></label>
@@ -141,7 +262,7 @@
     <label>第 <input id="page" inputmode="numeric" aria-label="转到页码" value="1"> / <span id="count">–</span> 页</label>
     <span class="sep"></span><span id="chars"></span><span id="selected-count" hidden></span>
     <div class="space"></div>
-    <span id="private" data-icon="lock">文件仅在本机处理</span>
+    <span id="private" data-icon="lock">本机编辑</span>
     <span class="sep"></span>
     <button id="smaller" data-icon="minus" title="缩小"></button>
     <input id="zoom" type="range" min="40" max="200" value="100" step="5" aria-label="缩放比例">
@@ -153,6 +274,55 @@
   <input hidden type="file" id="source" accept=".docx,.doc,.odt,.wps,.wpt,.xlsx,.xls,.ods,.et,.ett,.pptx,.ppt,.odp,.dps,.dpt,.wordlite,.json">
   <input hidden type="file" id="picture" accept="image/jpeg,image/png">
   <textarea id="ime" aria-label="文档编辑区" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
+  <dialog id="co-preview" class="co-dialog" aria-labelledby="co-preview-title">
+    <div class="co-row">
+      <h2 id="co-preview-title">查看版本</h2><span class="space"></span>
+      <button id="co-compare" aria-pressed="false">对比上一版</button>
+      <button id="co-preview-close" data-icon="close" title="关闭版本预览"></button>
+    </div>
+    <p id="co-description"></p>
+    <div id="co-text" tabindex="0" aria-label="只读正文"></div>
+    <div id="co-links"></div>
+    <div class="co-row co-address">
+      <input id="co-address" aria-label="当前版本地址" readonly>
+      <button id="co-copy" data-icon="链接">复制地址</button>
+    </div>
+    <div class="co-row">
+      <span id="co-preview-status" role="status"></span><span class="space"></span>
+      <button id="co-cite">引用此处</button>
+      <button id="co-restore" class="primary">恢复到工作稿</button>
+    </div>
+  </dialog>
+  <dialog id="co-resolution" class="co-dialog" aria-labelledby="co-conflict-title">
+    <div class="co-row">
+      <h2 id="co-conflict-title">合并离线修改</h2><span class="space"></span>
+      <button id="co-conflict-close" data-icon="close" title="保留草稿，稍后再改"></button>
+    </div>
+    <p>有内容在离线期间被改过。对照三份文字，在下方写出要提交的完整正文。</p>
+    <div id="co-diff">
+      <label>离线前<textarea id="co-base" readonly></textarea></label>
+      <label>共同稿<textarea id="co-current" readonly></textarea></label>
+      <label>离线草稿<textarea id="co-draft" readonly></textarea></label>
+    </div>
+    <label>合并后的全文<textarea id="co-merged" rows="6"></textarea></label>
+    <div class="co-row">
+      <span id="co-resolution-status" role="status"></span><span class="space"></span>
+      <button id="co-later">稍后再改</button>
+      <button id="co-resolve" class="primary">提交合并稿</button>
+    </div>
+  </dialog>
+  <dialog id="print-preview" aria-labelledby="print-title">
+    <div>
+      <h2 id="print-title">打印预览</h2>
+      <span id="print-name"></span>
+      <a id="print-open" target="_blank" rel="noopener" hidden>新窗口打开</a>
+      <a id="print-download" hidden>下载 PDF</a>
+      <button id="print-now" class="primary" disabled>打印</button>
+      <button id="print-close" data-icon="close" title="关闭打印预览"></button>
+    </div>
+    <p id="print-hint" role="status"></p>
+    <div id="print-host"></div>
+  </dialog>
   <dialog id="prompt">
     <form method="dialog">
       <h2 id="promptTitle"></h2>

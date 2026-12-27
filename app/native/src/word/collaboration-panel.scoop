@@ -1,0 +1,593 @@
+package scoop.examples.wordlite
+
+import scoop.graphics.*
+import scoop.graphics.text.textStyle
+import scoop.math.*
+import scoop.surface.*
+import scoop.text.*
+import scoop.ui.*
+import scoop.ui.text.*
+import scoop.window.*
+
+private val revisionPaper = Color(0.96, 0.969, 0.985)
+
+private val revisionMuted = Color(0.31, 0.38, 0.49)
+
+private val revisionWarning = Color(0.67, 0.24, 0.08)
+
+private fun usable(size: Size): Boolean = size.width >= 296.0 && size.height >= 422.0
+
+private fun displayName(name: String): String = if (name.charLength > 4L)
+    name.substring(0L, 3L) + "…"
+else
+    name
+
+private fun comparisonHeight(h: Double): Double = (h - 294.0) * 0.42
+
+private class CollaborationInput(
+    val field: TextEditHost,
+    val measure: TextEditMeasurement,
+    val rect: Rect
+)
+
+internal class CollaborationLayout : Closeable {
+    private val inputs = ArrayList<CollaborationInput>()
+    fun add(field: TextEditHost, outer: Rect) {
+        val measure = field
+            .measure(Constraints.tight(Size(outer.width - 20.0, outer.height - 14.0)))
+        inputs.add(CollaborationInput(field, measure, outer))
+    }
+    fun place(context: SceneContext) {
+        for (item in inputs) {
+            val r = item.rect
+            val color = if (item.field.area.isFocusActive) wordBlue else rule
+            context
+                .draw { frame ->
+                    frame.canvas.drawRoundRect(r, 7.0, 7.0, Paint(Color.White))
+                    frame.canvas.drawRoundRect(r, 7.0, 7.0, Paint(color, PaintingStyle.Stroke, 1.0))
+                }
+            context
+                .withState { layer ->
+                    layer.translate(r.x + 10.0, r.y + 7.0)
+                    item.field.scene(layer, item.measure)
+                }
+        }
+    }
+    public override fun close() {
+        for (item in inputs)
+            item.measure.close()
+        inputs.clear()
+    }
+}
+
+internal class CollaborationPanel(private val ui: CollaborationUi, scope: ComponentScope) :
+    Element<CollaborationLayout>(scope) {
+    private val panel = CollaborationCanvas(ui)
+    private val buttons = panel.buttons
+    private val appearance = TextEditAppearance(
+        scope.defaultFonts,
+        textStyle {
+            fontSize = 13.5;
+            color = ink
+        },
+        textStyle {
+            fontSize = 13.0;
+            color = faint
+        },
+        caretColor = wordBlue
+    )
+    private val area = scope
+        .createArea(focusable = true) { ctx, event ->
+            if (ctx.phase == RoutedPhase.Capture && !ui.composing)
+                when (event) {
+                    case Keyboard(val k) ->
+                        if (k.state ==
+                            ElementState.Pressed &&
+                            k.logicalKey ==
+                            LogicalKey.Named(NamedKey.Escape)
+                        ) {
+                            ui.back()
+                            if (scope.isMounted) scope.requestLayout()
+                            ctx.consume()
+                        }
+                    case _ -> Unit
+                }
+        }
+    private fun field(
+        text: TextEditorState,
+        hint: String,
+        options: TextEditOptions,
+        enter: String = ""
+    ): TextEditHost {
+        val host = scope.resource { TextEditHost(scope, text, appearance, options) }
+        host.area.scope.parent = Some(area.scope)
+        host
+            .update(
+                text,
+                appearance,
+                options,
+                placeholder = hint,
+                onSubmit = { _ ->
+                    if (enter != "" && !ui.composing)
+                        for (hit in buttons.hits)
+                            if (hit.kind == enter && hit.id == "") {
+                                dispatch(hit)
+                                break
+                            }
+                }
+            )
+        return host
+    }
+    private val oneLine = TextEditOptions(wrap = false)
+    private val message = field(ui.message, "提交说明（可选）", oneLine)
+    private val reference = field(ui.reference, "版本引用（可选）", oneLine, "cue")
+    private val name = field(ui.name, "输入姓名或署名", oneLine, "rename")
+    private val preview = field(
+        ui.preview, "此版没有文字",
+        TextEditOptions(multiline = true, readOnly = true, submit = TextSubmitKeys.None)
+    )
+    private val resolution = field(
+        ui.resolution, "编辑最终的完整正文",
+        TextEditOptions(multiline = true, submit = TextSubmitKeys.None)
+    )
+    private var displayed = -1L
+    private var focusName = false
+
+    private fun dispatch(hit: AssistantHit) {
+        if (ui.composing || !ui.open) return
+        buttons.hot = -1L
+        when (hit.kind) {
+            case "back" -> ui.back()
+            case "cancel" -> ui.back()
+            case "save" -> ui.save()
+            case "close" -> ui.close()
+            case "partner" -> ui.invite()
+
+            case "copy" -> {
+                try {
+                    scope.nativeWindow.clipboard.writeText(hit.id)
+                    ui.inform("已复制版本引用")
+                } catch (_: Throwable) {
+                    ui.inform("无法访问剪贴板", true)
+                }
+            }
+
+            else -> {
+                if (displayed != ui.state.aiLong("version")) {
+                    ui.inform("文档已更新，请确认后再试", true)
+                } else {
+                    displayed = -1L
+                    ui.run(hit.kind, hit.id)
+                    focusName = ui.page == "name"
+                }
+            }
+        }
+        if (scope.isMounted) scope.requestLayout()
+    }
+    public override fun onMount() {
+        ui.repaint = { if (scope.isMounted) scope.requestFrame() }
+        area.scope.defaultAction = { ctx, event ->
+            if (ui.open)
+                when (event) {
+                    case Pointer(
+                        InputPointerEvent.Button(_, MouseButton.Left, ElementState.Pressed, _)
+                    ) -> {
+                        val p = ctx.localPosition
+                        val i = if (p == None) -1L else buttons.hit(p!!)
+                        if (i >= 0L) dispatch(buttons.hits[i])
+                        ctx.consume()
+                    }
+
+                    case Pointer(InputPointerEvent.Moved(_)) -> {
+                        val p = ctx.localPosition
+                        val i = if (p == None) -1L else buttons.hit(p!!)
+                        if (buttons.hot != i) {
+                            buttons.hot = i
+                            scope.requestFrame()
+                        }
+                    }
+
+                    case Pointer(InputPointerEvent.Wheel(_, val delta, _, _)) -> {
+                        panel
+                            .scroll(
+                                when (delta) {
+                                    case Lines(_, val lines) -> -lines * 37.0
+                                    case Pixels(_, val y) -> -y
+                                }
+                            )
+                        buttons.hot = -1L
+                        scope.requestFrame()
+                        ctx.consume()
+                    }
+
+                    case Keyboard(val key) ->
+                        if (key.state == ElementState.Pressed && !ui.composing) {
+                            when (key.logicalKey) {
+                                case Named(NamedKey.Escape) -> ui.back()
+                                case Named(NamedKey.PageUp) -> panel.scroll(-148.0)
+                                case Named(NamedKey.PageDown) -> panel.scroll(148.0)
+                                else -> Unit
+                            }
+                            if (scope.isMounted) scope.requestLayout()
+                        }
+                    case _ -> Unit
+                }
+        }
+    }
+    public override fun onUnmount() {
+        ui.repaint = {}
+    }
+    public override fun measure(context: MeasureContext, constraints: Constraints): LayoutResult<
+        CollaborationLayout
+    > {
+        val size = constraints.constrain(Size(360.0, 720.0))
+        val layout = CollaborationLayout()
+        val w = size.width - 32.0
+        val h = size.height
+        try {
+            if (usable(size))
+                when (ui.page) {
+                    case "history" -> {
+                        layout.add(message, Rect(16.0, 134.0, w, 35.0))
+                        if (!ui.offline) layout.add(reference, Rect(16.0, 177.0, w - 83.0, 35.0))
+                    }
+
+                    case "name" -> layout.add(name, Rect(16.0, 106.0, w, 36.0))
+                    case "preview" -> layout.add(preview, Rect(16.0, 114.0, w, h - 242.0))
+
+                    case "compare" -> {
+                        val upper = comparisonHeight(h)
+                        layout.add(preview, Rect(16.0, 98.0, w, upper))
+                        layout.add(resolution, Rect(16.0, upper + 130.0, w, h - 235.0 - upper))
+                    }
+
+                    else -> Unit
+                }
+            return LayoutResult(LayoutMetrics(size), layout, { layout.close() })
+        } catch (e: Throwable) {
+            layout.close()
+            throw e
+        }
+    }
+    public override fun scene(context: SceneContext, value: CollaborationLayout) {
+        val size = context.size
+        context.place(area, Rect(0.0, 0.0, size.width, size.height))
+        context
+            .draw { frame ->
+                displayed = ui.state.aiLong("version")
+                panel.draw(frame.canvas, size)
+            }
+        value.place(context)
+        if (focusName && ui.page == "name")
+            context
+                .onFrameComplete { frame ->
+                    if (frame.submission == FrameSubmission.Accepted && scope.isMounted && ui.open
+                    ) {
+                        name.area.requestFocus()
+                        focusName = false
+                    }
+                }
+    }
+}
+
+/** The panel never mounts the read-only text as the working Editor. */
+internal class CollaborationCanvas(private val ui: CollaborationUi) {
+    val buttons = AssistantControls(ui.studio)
+    private var limit = 0.0
+    fun scroll(delta: Double) {
+        if (ui.page == "history") ui.scroll = min(limit, max(0.0, ui.scroll + delta))
+    }
+
+    fun draw(c: Canvas, size: Size) {
+        val w = size.width
+        val h = size.height
+        buttons.hits.clear()
+        c.drawRect(Rect(0.0, 0.0, w, h), Paint(revisionPaper))
+        c.drawRect(Rect(0.0, 0.0, w, 52.0), Paint(Color.White))
+        c.drawRect(Rect(0.0, 0.0, 1.0, h), Paint(rule))
+        if (ui.page == "history") {
+            val offline = ui.containsOfflineDraft
+            buttons.label(c, "协作与版本", 16.0, if (offline) 4.0 else 15.0, w - 155.0, ink, 16.0, true)
+            if (offline) buttons.label(c, "保存将包含离线稿", 16.0, 28.0, w - 155.0, revisionWarning, 11.5)
+            if (w >= 245.0)
+                buttons.button(c, "save", "保存协作稿", Rect(w - 145.0, 11.0, 87.0, 30.0), on = true)
+        } else {
+            buttons.button(c, "back", "返回", Rect(14.0, 11.0, 52.0, 30.0))
+            val title = when (ui.page) {
+                case "name" -> "编辑署名"
+                case "compare" -> "对照离线修改"
+                else -> ui.previewTitle
+            }
+            buttons.label(c, title, 78.0, 16.0, w - 142.0, ink, 14.0, true)
+        }
+        buttons.button(c, "close", "×", Rect(max(0.0, w - 54.0), 11.0, 42.0, 30.0))
+        if (!usable(size)) {
+            buttons.label(c, "请放大窗口查看协作记录", 16.0, 68.0, w - 30.0, revisionMuted)
+            return
+        }
+        when (ui.page) {
+            case "preview" -> preview(c, w, h)
+            case "compare" -> compare(c, w, h)
+
+            case "name" -> {
+                buttons.label(c, "新编辑使用此署名，早期版本保持原名。", 16.0, 73.0, w - 32.0, revisionMuted)
+                buttons
+                    .button(c, "rename", "保存署名", Rect(w - 108.0, 160.0, 92.0, 32.0), primary = true)
+            }
+
+            else -> history(c, w, h)
+        }
+        c.drawRect(Rect(1.0, h - 49.0, w - 1.0, 49.0), Paint(Color.White))
+        val help = if (ui.page == "compare")
+            "合稿在本窗口暂存。确认提交后才会加入版本记录。"
+        else if (ui.page == "preview" && !ui.previewPlain)
+            "此处仅预览文字。恢复版本时会同时还原文档对象。"
+        else if (ui.offline) "离线修改暂不进入共同稿，重新上线后再合入。" else "用 .wordlite 保留版本，导出正文可用 DOCX。"
+        val text = if (ui.notice == "") help else ui.notice
+        val wrap = ((w - 32.0) / 12.2).toLong()
+        val inkColor = if (ui.warning) revisionWarning else revisionMuted
+        if (text.charLength <= wrap)
+            buttons.label(c, text, 15.0, h - 32.0, w - 30.0, inkColor)
+        else {
+            buttons.label(c, text.substring(0L, wrap), 15.0, h - 42.0, w - 30.0, inkColor)
+            buttons.label(c, text.substring(wrap), 15.0, h - 24.0, w - 30.0, inkColor)
+        }
+    }
+
+    private fun history(c: Canvas, w: Double, h: Double) {
+        c.drawRect(Rect(1.0, 52.0, w - 1.0, if (ui.offline) 176.0 else 219.0), Paint(Color.White))
+        val width = (w - 103.0) / 2.0
+        for (i in 0L..<2L) {
+            val id = if (i == 0L) "a" else "b"
+            val person = ui.author(id) ?: continue
+            val name = displayName(person.aiString("name"))
+            val pending = person.aiLong("pending")
+            val tag = if (person.aiBool("offline"))
+                "离线"
+            else if (pending > 0L) pending.toString() + " 项" else "在线"
+            buttons
+                .button(
+                    c, "source", name + " · " + tag,
+                    Rect(15.0 + i.toDouble() * (width + 6.0), 57.0, width, 31.0),
+                    on = id == ui.active, id = id
+                )
+        }
+        buttons.button(c, "name", "改署名", Rect(w - 76.0, 57.0, 60.0, 31.0))
+        val mine = ui.author(ui.active)?.aiLong("published") ?: 0L
+        val participants = ui.authors
+        var total = 0L
+        var extra = ""
+        for (i in 0L..<participants.size) {
+            val id = participants[i].aiString("id")
+            val pending = participants[i].aiLong("published")
+            total += pending
+            if (id == "ai" && pending > 0L) extra = id
+        }
+        val head = ui.state.aiString("head")
+        if (ui.offline) {
+            buttons
+                .label(
+                    c, if (ui.conflict) "同一处已有新内容" else "当前作者离线编辑中",
+                    16.0, 103.0, w - 116.0, revisionWarning, 12.5, true
+                )
+            buttons.button(c, "discard", "放弃离线稿", Rect(w - 101.0, 96.0, 85.0, 29.0))
+            if (ui.confirm == "discard") {
+                buttons.button(c, "cancel", "取消", Rect(16.0, 181.0, 64.0, 32.0))
+                buttons
+                    .button(
+                        c,
+                        "discard",
+                        "确认丢弃并回到共同稿",
+                        Rect(w - 187.0, 181.0, 171.0, 32.0),
+                        on = true
+                    )
+            } else if (ui.conflict) {
+                buttons
+                    .button(
+                        c,
+                        "compare",
+                        "对照原文和离线稿",
+                        Rect(16.0, 181.0, w - 132.0, 32.0),
+                        primary = true,
+                        id = "current"
+                    )
+                buttons.button(c, "join", "重新对照", Rect(w - 106.0, 181.0, 90.0, 32.0))
+            } else
+                buttons
+                    .button(c, "join", "重新上线并提交", Rect(16.0, 181.0, w - 32.0, 32.0), primary = true)
+        } else {
+            val counts = if (total == 0L)
+                "已与 " + head + " 同步"
+            else
+                "待提交 " + total.toString() + " 项  ·  我的 " + mine.toString() + " 项"
+            buttons.label(c, counts, 16.0, 103.0, w - 116.0, revisionMuted, 12.5)
+            buttons.button(c, "offline", "离线编辑", Rect(w - 99.0, 96.0, 83.0, 29.0))
+            buttons
+                .button(
+                    c, "cue", "预览引用", Rect(w - 91.0, 177.0, 75.0, 35.0),
+                    enabled = ui.reference.committedText.trim() != ""
+                )
+            val part = (w - 44.0) / 3.0
+            buttons
+                .button(
+                    c, "commit", "提交我的", Rect(16.0, 225.0, part, 32.0), primary = true,
+                    enabled = mine > 0L, id = ui.active
+                )
+            if (extra != "")
+                buttons
+                    .button(
+                        c, "commit", "提交 AI", Rect(22.0 + part, 225.0, part, 32.0),
+                        on = true, id = extra
+                    )
+            else
+                buttons
+                    .button(c, "partner", "AI 协作", Rect(22.0 + part, 225.0, part, 32.0), on = true)
+            buttons
+                .button(
+                    c, "all", "提交整稿", Rect(w - part - 16.0, 225.0, part, 32.0),
+                    on = true, enabled = total > 0L
+                )
+        }
+        val showAreas = !ui.offline && h >= 490.0
+        if (showAreas) {
+            val summary = ui.state.aiString("division")
+            buttons
+                .label(
+                    c,
+                    if (summary == "") "当前段落分工" else summary,
+                    16.0,
+                    274.0,
+                    w - 166.0,
+                    revisionMuted,
+                    12.0
+                )
+            buttons.button(c, "take", "我来写", Rect(w - 148.0, 268.0, 68.0, 29.0))
+            buttons
+                .button(
+                    c,
+                    "return",
+                    "交回",
+                    Rect(w - 74.0, 268.0, 58.0, 29.0),
+                    enabled = ui.state.aiLong("taken") > 0L
+                )
+        }
+        val y = if (ui.offline) 228.0 else if (showAreas) 302.0 else 271.0
+        buttons.label(c, "版本记录", 16.0, y + 10.0, 88.0, ink, 13.5, true)
+        buttons.label(c, "最新  " + head, 104.0, y + 11.0, w - 120.0, wordBlue, 12.0, true)
+        timeline(c, Rect(1.0, y + 37.0, w - 1.0, h - 49.0 - y - 37.0))
+    }
+    private fun timeline(c: Canvas, clip: Rect) {
+        val records = ui.commits
+        val rowHeight = 74.0
+        val extent = records.size.toDouble() * rowHeight
+        limit = max(0.0, extent - clip.height)
+        scroll(0.0)
+        val offset = ui.scroll
+        val first = (offset / rowHeight).toLong()
+        val width = clip.width - 38.0
+        c
+            .withState { layer ->
+                layer.clipRect(clip)
+                layer.drawRect(Rect(17.0, clip.y, 1.5, clip.height), Paint(rule))
+                for (i in first..<records.size) {
+                    val top = clip.y + i.toDouble() * rowHeight - offset
+                    if (top >= clip.y + clip.height) break
+                    val item = records[i]
+                    val id = item.aiString("id")
+                    val name = item.aiString("name")
+                    val note = item.aiString("note")
+                    val cues = item["cues"]
+                    val link = if ((cues?.size ?: 0L) > 0L) cues!![0L].aiString("ref") else ""
+                    val caption = if (note != "")
+                        note
+                    else if (item.aiString("parent") == "") "初始文档" else "未填写说明"
+                    val tone = if (i == 0L) wordBlue else revisionMuted
+                    layer.drawCircle(Point(18.0, top + 18.0), 4.2, Paint(tone))
+                    layer
+                        .drawRoundRect(
+                            Rect(30.0, top, width - 4.0, 65.0),
+                            8.0,
+                            8.0,
+                            Paint(Color.White)
+                        )
+                    buttons
+                        .label(
+                            layer,
+                            id + "   " + name,
+                            40.0,
+                            top + 8.0,
+                            width - 86.0,
+                            tone,
+                            13.5,
+                            true
+                        )
+                    buttons
+                        .label(
+                            layer, caption, 40.0, top + 36.0,
+                            width - (if (link == "") 26.0 else 86.0), revisionMuted
+                        )
+                    if (top + 4.0 >= clip.y && top + 31.0 <= clip.y + clip.height)
+                        buttons
+                            .button(
+                                layer,
+                                "show",
+                                "查看",
+                                Rect(clip.width - 77.0, top + 4.0, 56.0, 27.0),
+                                id = id
+                            )
+                    if (link != "" && top + 33.0 >= clip.y && top + 60.0 <= clip.y + clip.height)
+                        buttons
+                            .button(
+                                layer, "cue", "引用", Rect(clip.width - 77.0, top + 33.0, 56.0, 27.0),
+                                on = true, id = link
+                            )
+                }
+                if (limit > 0.0) {
+                    val thumb = max(18.0, clip.height * clip.height / extent)
+                    layer
+                        .drawRoundRect(
+                            Rect(
+                                clip.width - 5.0, clip.y + (clip.height - thumb) * offset / limit,
+                                3.0, thumb
+                            ),
+                            1.5,
+                            1.5,
+                            Paint(rule)
+                        )
+                }
+                Unit
+            }
+    }
+    private fun preview(c: Canvas, w: Double, h: Double) {
+        buttons.label(c, ui.previewDetail, 16.0, 63.0, w - 32.0, revisionMuted, 12.5)
+        val ref = ui.previewReference
+        val meta = if (ref != ui.targetRef)
+            "将引用选中的文字"
+        else if (ui.previewDate == "") "只读  ·  可选取文字复制" else "只读  ·  " + ui.previewDate
+        buttons.label(c, meta, 16.0, 87.0, w - 32.0, wordBlue, 12.0, true)
+        val at = h - 92.0
+        if (ui.confirm == "restore") {
+            buttons.label(c, "用此版替换当前稿，作为新编辑", 16.0, at - 24.0, w - 32.0, revisionWarning)
+            buttons.button(c, "cancel", "取消", Rect(16.0, at, 64.0, 31.0))
+            buttons.button(c, "restore", "确认恢复", Rect(w - 116.0, at, 100.0, 31.0), on = true)
+        } else {
+            buttons.button(c, "copy", "复制引用", Rect(16.0, at, 76.0, 31.0), id = ref)
+            if (!ui.offline) {
+                buttons.button(c, "use", "附到说明", Rect(99.0, at, 76.0, 31.0), on = true)
+                if (ui.target != "")
+                    buttons.button(c, "restore", "恢复此版", Rect(w - 96.0, at, 80.0, 31.0))
+            }
+        }
+    }
+    private fun compare(c: Canvas, w: Double, h: Double) {
+        val keys = ["base", "current", "draft"]
+        val labels = ["断开前", "共同稿", "离线稿"]
+        val part = (w - 44.0) / 3.0
+        for (i in 0L..<labels.size)
+            buttons
+                .button(
+                    c, "compare", labels[i], Rect(
+                        16.0 + (part + 6.0) * i.toDouble(),
+                        60.0,
+                        part,
+                        29.0
+                    ),
+                    on = keys[i] == ui.compare, id = keys[i]
+                )
+        buttons
+            .label(
+                c, "在此改定全文  ·  改动范围沿用起点格式", 16.0,
+                105.0 + comparisonHeight(h), w - 32.0, revisionMuted
+            )
+        val pos = h - 92.0
+        if (ui.confirm == "resolve") {
+            buttons.button(c, "cancel", "取消", Rect(16.0, pos, 70.0, 31.0))
+            buttons
+                .button(c, "resolve", "确认提交合稿", Rect(w - 132.0, pos, 116.0, 31.0), primary = true)
+        } else {
+            buttons.button(c, "back", "返回离线稿", Rect(16.0, pos, 94.0, 31.0))
+            buttons
+                .button(c, "resolve", "以合稿重新上线", Rect(w - 151.0, pos, 135.0, 31.0), primary = true)
+        }
+    }
+}

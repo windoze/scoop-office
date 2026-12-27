@@ -7,6 +7,8 @@ import scoop.office.xlsx.*
 import scoop.office.pptx.*
 import scoop.office.objects.*
 import scoop.json.*
+import scoop.graphics.text.FontCollection
+import scoop.text.layout.skia.FontPack
 import scoop.io.encoding.Base64
 import scoop.text.*
 import scoop.platform.time.SystemClock
@@ -796,9 +798,9 @@ internal class Panels {
                 }
             )
     }
-    fun save(ext: String, source: String): Array<Byte> {
+    private fun model(source: String): OfficeFile {
         val content = Json.parse(source)
-        val model = if (content["sheets"]?.size != None)
+        return if (content["sheets"]?.size != None)
             OfficeFile
                 .Workbook(
                     calculateXlsx(
@@ -808,6 +810,17 @@ internal class Panels {
                 )
         else
             OfficeFile.Presentation(saveDeck(presentation, content))
-        return writeOffice(model, ext)
+    }
+    fun save(ext: String, source: String): Array<Byte> = writeOffice(model(source), ext)
+    fun pdf(studio: Studio, pack: FontPack, source: String): Array<Byte> = when (model(source)) {
+        case Workbook(val book) -> officeWorkbookPrintDocument(studio, book).pdf()
+        case Presentation(val deck) ->
+            FontCollection(false)
+                .use { fonts ->
+                    for (entry in pack.entries)
+                        fonts.register(entry.data, entry.family, entry.collectionIndex)
+                    officePresentationPrintDocument(fonts, deck).pdf()
+                }
+        else -> throw IllegalArgumentException(Some("请选择工作簿或演示文稿"))
     }
 }

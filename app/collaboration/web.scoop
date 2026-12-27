@@ -1,0 +1,6 @@
+package scoop.examples.wordlite
+
+// Browser commands supply the same identifier and instant to each layout worker.
+internal fun workClock(): String = ""
+
+internal fun workIdentity(): String = "document"

@@ -14,8 +14,10 @@ internal class SuiteRoot(private val suite: Suite, scope: ComponentScope) : Comp
     }
     public override fun onUnmount() {
         suite.redraw = {}
+        suite.printFonts = None
     }
     public override fun render(): View {
+        suite.printFonts = Some(scope.defaultFonts)
         val children: Array<View> = when (suite.tab) {
             case Some(val tab) -> [tab.pane.view()]
             case None -> []
@@ -107,7 +109,11 @@ private class SuiteChrome(private val props: Props<OfficeFrame>, scope: Componen
                 case Pointer(
                     InputPointerEvent.Button(_, MouseButton.Left, ElementState.Pressed, val count)
                 ) -> {
-                    if (dest != "") {
+                    if (dest == "output") {
+                        for (target in actions)
+                            if (target.id == dest) app.outputMenu(target.box)
+                        ctx.consume()
+                    } else if (dest != "") {
                         app.command(dest)
                         ctx.consume()
                     } else if (integrated && (ctx.localPosition?.y ?: headerHeight) < headerHeight
@@ -312,16 +318,17 @@ private class SuiteChrome(private val props: Props<OfficeFrame>, scope: Componen
         val mw = if (!wide) 35.0 else if (reader) 96.0 else 66.0
         right -= mw
         compactButton(c, "read", mode, right, mw, tone, reader)
-        for (id in ["copy", "save", "open", "new"]) {
+        for (id in ["output", "copy", "save", "open", "new"]) {
             if (reader && id == "save") continue
             val label = when (id) {
+                case "output" -> "打印"
                 case "copy" -> "另存为"
                 case "save" -> "保存"
                 case "open" -> "打开"
                 else -> "新建"
             }
             val span = if (roomy) (if (id == "copy") 81.0 else 67.0) else 36.0
-            if (right - span < x + 35.0) continue
+            if (right - span < x + (if (id == "output") 4.0 else 35.0)) continue
             right -= span + 4.0
             compactButton(c, id, label, right, span, tone, id == "save")
         }
@@ -401,13 +408,14 @@ private class SuiteChrome(private val props: Props<OfficeFrame>, scope: Componen
             reader,
             colors[k]
         )
-        if (w >= 528.0) button(c, "copy", "另存为", Rect(right - 166.0, 10.0, 74.0, 34.0))
-        if (!reader && w >= 592.0)
-            button(c, "save", "保存", Rect(right - 238.0, 10.0, 64.0, 34.0), true, colors[k])
-        if (w >= 680.0) button(c, "open", "打开", Rect(right - 310.0, 10.0, 64.0, 34.0))
-        if (w >= 748.0) button(c, "new", "新建", Rect(right - 382.0, 10.0, 64.0, 34.0))
+        if (w >= 460.0) button(c, "output", "打印", Rect(right - 156.0, 10.0, 64.0, 34.0))
+        if (w >= 540.0) button(c, "copy", "另存为", Rect(right - 238.0, 10.0, 74.0, 34.0))
+        if (!reader && w >= 616.0)
+            button(c, "save", "保存", Rect(right - 310.0, 10.0, 64.0, 34.0), true, colors[k])
+        if (w >= 688.0) button(c, "open", "打开", Rect(right - 382.0, 10.0, 64.0, 34.0))
+        if (w >= 760.0) button(c, "new", "新建", Rect(right - 454.0, 10.0, 64.0, 34.0))
         val px = 310.0
-        val available = w - px - 420.0
+        val available = w - px - 492.0
         if (available > 0.0) {
             val note = if (app.message != "")
                 app.message

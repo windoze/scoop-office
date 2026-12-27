@@ -210,16 +210,19 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
     } catch (error) { notify("无法打开文件。" + error.message); return false; }
     finally { busy = false; status(); }
   }
+  function serialize() {
+    const { model } = documents[current];
+    return JSON.stringify(current === "sheet"
+      ? { ...model, localMillis: Date.now() - new Date().getTimezoneOffset() * 60000 }
+      : model);
+  }
   async function download() {
     if (busy) return;
     const doc = documents[current], ext = $("formats").value, point = doc.point;
     busy = true;
     status();
     try {
-      const data = current === "sheet"
-        ? { ...doc.model, localMillis: Date.now() - new Date().getTimezoneOffset() * 60000 }
-        : doc.model;
-      const { bytes } = await call("panelSave", ext, [], JSON.stringify(data));
+      const { bytes } = await call("panelSave", ext, [], serialize());
       if (!bytes?.length) throw new Error("没有可下载的内容");
       const name = ($("name").value.trim() || "Scoop Office") + "." + ext;
       const saved = await exportFile(name, new Blob([bytes], { type:"application/octet-stream" }), notify);
@@ -251,6 +254,7 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
     get current() { return current; }, get busy() { return busy; },
     dirty: () => dirty(current), anyDirty: () => Object.keys(documents).some(dirty),
     open, show, download, redraw, history,
+    pdf: () => call("pdf", current, [], current === "text" ? "" : serialize()),
     revoke(){
       documents.slide?.sources?.revoke();
       documents.sheet?.workbook?.close();

@@ -1,0 +1,19 @@
+package scoop.examples.wordlite
+
+import scoop.document.view.PrintDocument
+import scoop.window.Window
+
+@Extern(name = "office_print_pdf")
+private fun printPdf(data: Ptr<Byte>, size: Long): Int
+
+internal fun officePrintDialog(window: Window, pages: PrintDocument): Int {
+    val pdf = pages.pdf()
+    @Unsafe {
+        return pdf
+            .withDataPointer { p, n ->
+                @Unsafe {
+                    return@withDataPointer printPdf(p, n)
+                }
+            }
+    }
+}

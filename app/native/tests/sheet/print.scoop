@@ -1,0 +1,112 @@
+package scoop.examples.wordlite
+
+import scoop.document.view.PrintDocument
+import scoop.graphics.*
+import scoop.office.xlsx.*
+import scoop.test.*
+
+private fun sheetPreview(document: PrintDocument, page: Long = 0L): Array<Byte> = RasterSurface(
+    410,
+    180
+)
+    .use { surface ->
+        surface.draw { c -> document.draw(c, page) }
+        surface.readPixels()
+    }
+
+private fun sameSheetPixels(expected: Array<Byte>, actual: Array<Byte>) {
+    assertEquals(expected.size, actual.size)
+    for (i in 0L..<expected.size)
+        if (expected[i] != actual[i]) assertEquals(expected[i], actual[i])
+}
+
+@Test
+private class WorkbookPrintTest {
+    @Test fun distantContentDoesNotPrintEmptyIntervals() {
+        Studio()
+            .use { studio ->
+                val first = XlsxCell(0L, 0L, "Near")
+                val far = XlsxCell(sheetRows - 1L, sheetCols - 1L, "Far")
+                val source = XlsxSheet("Data", [first, far])
+                val doc = officeWorkbookPrintDocument(studio, XlsxWorkbook([source]))
+                assertEquals(2L, doc.pageCount)
+                val isolated = XlsxWorkbook([source.{cells: [far]}])
+                val local = XlsxWorkbook([source.{cells: [far.{row: 0L, column: 0L}]}])
+                val one = officeWorkbookPrintDocument(studio, isolated)
+                assertEquals(1L, one.pageCount)
+                val expected = sheetPreview(officeWorkbookPrintDocument(studio, local))
+                sameSheetPixels(expected, sheetPreview(one))
+                sameSheetPixels(expected, sheetPreview(doc, 1L))
+                val empty = source.{cells: [first, far.{value: ""}]}
+                assertEquals(
+                    1L,
+                    officeWorkbookPrintDocument(studio, XlsxWorkbook([empty])).pageCount
+                )
+            }
+    }
+
+    @Test fun mergedCellsHonorHiddenContentDimensionsAndNumberFormats() {
+        Studio()
+            .use { studio ->
+                val style = XlsxStyle(
+                    background = "224466", color = "FFFFFF", numberFormat = "#,##0.00",
+                    alignment = "right", bottom = "thick"
+                )
+                val sheet = XlsxSheet(
+                    "Budget", [
+                        XlsxCell(0L, 0L, "1234.5", "number", "1234+0.5"),
+                        XlsxCell(0L, 2L, "Covered"),
+                        XlsxCell(1L, 120L, "Hidden row"),
+                        XlsxCell(150L, 1L, "Hidden column")
+                    ],
+                    merges = [XlsxMerge(0L, 0L, 2L, 2L)],
+                    columns = [
+                        XlsxColumn(0L, 0L, 17.0),
+                        XlsxColumn(1L, 1L, hidden = true),
+                        XlsxColumn(2L, 2L, 18.0)
+                    ],
+                    rows = [XlsxRow(1L, hidden = true), XlsxRow(2L, 45.0)]
+                )
+                val book = XlsxWorkbook(
+                    [sheet, XlsxSheet("Empty"), sheet.{name: "Hidden", hidden: true}],
+                    [style]
+                )
+                val doc = officeWorkbookPrintDocument(studio, book)
+                assertEquals(1L, doc.pageCount)
+                val equivalent = XlsxSheet(
+                    "Budget", [XlsxCell(0L, 0L, "1,234.50")],
+                    columns = [XlsxColumn(0L, 0L, 36.75)], rows = [XlsxRow(0L, 67.5)]
+                )
+                val plain = officeWorkbookPrintDocument(studio, XlsxWorkbook([equivalent], [style]))
+                val actual = sheetPreview(doc)
+                sameSheetPixels(sheetPreview(plain), actual)
+                assertEquals(68.toByte(), actual[4L * (140L * 410L + 340L) + 1L])
+                assertEquals(255.toByte(), actual[4L * (151L * 410L + 340L) + 1L])
+                assertEquals(255.toByte(), actual[4L * (140L * 410L + 351L) + 1L])
+            }
+    }
+
+    @Test fun pageBreaksAndOrientationFollowTheVisibleData() {
+        Studio()
+            .use { studio ->
+                val rows = Array<XlsxCell>(70L) { i -> XlsxCell(i, 0L, i.toString()) }
+                val tall = XlsxSheet("Tall", rows)
+                val wide = XlsxSheet(
+                    "Wide",
+                    Array<XlsxCell>(18L) { i -> XlsxCell(0L, i, i.toString()) }
+                )
+                val doc = officeWorkbookPrintDocument(studio, XlsxWorkbook([tall, wide]))
+                assertEquals(5L, doc.pageCount)
+                assertTrue(doc.size(0L).height > doc.size(0L).width)
+                assertTrue(doc.size(3L).height < doc.size(3L).width)
+                assertEquals(1L, officeWorkbookPrintDocument(studio, sheetExample(true)).pageCount)
+                val sample = officeWorkbookPrintDocument(studio, sheetExample())
+                assertEquals(2L, sample.pageCount)
+                assertTrue(sample.size(0L).width > sample.size(0L).height)
+                assertTrue(sample.size(1L).width < sample.size(1L).height)
+                val bytes = sample.pdf()
+                assertTrue(bytes.size > 100L)
+                assertEquals(37.toByte(), bytes[0L])
+            }
+    }
+}

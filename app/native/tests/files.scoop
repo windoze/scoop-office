@@ -1,12 +1,54 @@
 package scoop.examples.wordlite
 
+import scoop.collections.*
 import scoop.office.*
 import scoop.office.xlsx.*
 import scoop.platform.fs.*
 import scoop.test.*
+import scoop.text.Position
 
 @Test
 private class NativeFiles {
+    @Test
+    fun exportPdfLeavesTheDocumentAndSavePointAlone() {
+        assertEquals("预算.v2.pdf", officePdfName("预算.v2.XLSX"))
+        assertEquals("未命名.pdf", officePdfName("未命名"))
+        val dir = createTempDirectory(prefix = "scoop-office-pdf-")
+        val pdf = dir.resolve(Path.fromString("输出.PDF"))
+        val source = dir.resolve(Path.fromString("原文.docx"))
+        try {
+            source.writeText("keep")
+            pdf.writeText("keep")
+            assertFailsWith<IllegalArgumentException> { saveOfficePdf([], source) }
+            assertFailsWith<IllegalStateException> { saveOfficePdf([], pdf) }
+            assertEquals("keep", pdf.readText())
+            Studio()
+                .use { studio ->
+                    val doc = WordEdits(wordExample(true))
+                    doc.editor.saveHistory.markSaved()
+                    doc.editor.type("未保存的文字")
+                    val _ = doc.consumeChange()
+                    val pages = studio
+                        .printDocument(Typesetter(studio.layout, doc.committed).layout())
+                    saveOfficePdf(pages.pdf(), pdf)
+                    val bytes = pdf.readAllBytes()
+                    assertTrue(bytes.size > 128L)
+                    assertEquals(37.toByte(), bytes[0L])
+                    assertEquals(80.toByte(), bytes[1L])
+                    assertEquals(68.toByte(), bytes[2L])
+                    assertEquals(70.toByte(), bytes[3L])
+                    assertTrue(doc.editor.saveHistory.isDirty)
+                    assertEquals("未保存的文字", doc.editor.doc.text())
+                    assertFalse(doc.consumeChange())
+                    assertEquals("keep", source.readText())
+                }
+        } finally {
+            if (source.exists()) source.delete()
+            if (pdf.exists()) pdf.delete()
+            dir.delete()
+        }
+    }
+
     @Test
     fun nativeExtensionsAndLimits() {
         assertEquals(0L, officeKind(officeSuffix(Path.fromString("a.b.DoCx"))))
@@ -16,10 +58,17 @@ private class NativeFiles {
         assertEquals(0L, officeKind("WPT"))
         assertEquals(1L, officeKind("ett"))
         assertEquals(2L, officeKind("dpt"))
+        assertEquals(0L, officeKind("WORDLITE"))
+        assertEquals("风起五丈原.wordlite", collaborationName("风起五丈原.docx"))
+        assertEquals("初稿.wordlite", collaborationName("初稿"))
+        assertTrue(officeSaveExtensions(0L).contains(collaborationSuffix))
+        assertEquals("docx", officeSaveExtensions(0L)[0L])
+        assertEquals(collaborationSuffix, officeSaveExtensions(0L, true)[0L])
+        assertFalse(officeSaveExtensions(1L).contains(collaborationSuffix))
         assertEquals("预算.v2 - 副本.wps", officeCopyName("预算.v2.WPT", "wpt"))
         assertEquals("培训 - 副本.dps", officeCopyName("培训.dpt", "dpt"))
         assertTrue(officeImportLimit >= 96L * 1024L * 1024L)
-        assertEquals(15L, officeOpenExtensions.size)
+        assertEquals(16L, officeOpenExtensions.size)
         assertEquals(12L, officeExtensions.size)
         val p = createTempFile(prefix = "scoop-office-size-")
         try {
@@ -28,6 +77,51 @@ private class NativeFiles {
             assertFailsWith<IllegalArgumentException> { officeRead(p, 3L) }
         } finally {
             p.delete()
+        }
+    }
+
+    @Test
+    fun savedReviewFileRetainsPendingWorkAndHistoricalAuthor() {
+        val dir = createTempDirectory(prefix = "scoop-office-coauthors-")
+        val file = dir.resolve(Path.fromString("风起五丈原.wordlite"))
+        val docx = dir.resolve(Path.fromString("风起五丈原.docx"))
+        try {
+            Studio()
+                .use { studio ->
+                    val author = WordEdits(wordExample(true)).editor
+                    author.type("魏延下令撤军。")
+                    assertTrue(author.cooperate("commit", "a", "第一段").aiBool("ok"))
+                    assertTrue(author.cooperate("source", "b").aiBool("ok"))
+                    author.select(Position(author.doc.length), Position(author.doc.length))
+                    author.type("\n桥上还有人。")
+                    val first = author.saveCollaboration()
+                    saveCollaborationFile(first, file, false)
+                    docx.writeText("unrelated")
+                    assertFailsWith<IllegalArgumentException> {
+                        saveCollaborationFile(first, docx, true)
+                    }
+                    assertEquals("unrelated", docx.readText())
+                    val edits = openCollaboration(file.readText(), studio)
+                    assertEquals("魏延下令撤军。\n桥上还有人。", edits.committed.text())
+                    val reloaded = edits.editor
+                    assertFalse(reloaded.saveHistory.isDirty)
+                    assertEquals("C1", reloaded.cooperate().aiString("head"))
+                    assertEquals("魏延下令撤军。", reloaded.cooperate("show", "C1").aiString("preview"))
+                    assertEquals("C2", reloaded.cooperate("commit", "b").aiString("head"))
+                    assertEquals("乙", reloaded.cooperate()["commits"]!![0L].aiString("name"))
+                    saveCollaborationFile(reloaded.saveCollaboration(), file, true)
+                    assertEquals(
+                        "C2",
+                        openCollaboration(file.readText(), studio)
+                            .editor
+                            .cooperate()
+                            .aiString("head")
+                    )
+                }
+        } finally {
+            if (docx.exists()) docx.delete()
+            if (file.exists()) file.delete()
+            dir.delete()
         }
     }
 

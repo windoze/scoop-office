@@ -14,13 +14,37 @@
 
 | 工作区 | 可打开和生成 | 常用功能 |
 | --- | --- | --- |
-| [文字](docs/text.png) | DOCX、DOC、ODT、WPS | 分页、查找替换、表格、浮图和嵌入组件、样式与列表、公式、批注、修订与校对 |
+| [文字](docs/text.png) | DOCX、DOC、ODT、WPS、Word Lite | 分页、查找替换、表格、浮图和嵌入组件、样式与列表、公式、批注、修订与校对、协作与版本历史 |
 | [表格](docs/sheet.png) | XLSX、XLS、ODS、ET | 工作表和行列编辑、数字与条件格式、跨表公式、动态数组、透视表、可编辑的 XLSX 图表 |
 | [演示](docs/slide.png) | PPTX、PPT、ODP、DPS | 分节、主题和版式、多对象排列、表格、动画、切换、演讲备注与放映 |
 
 桌面和网页都支持只读。文字工作区优先排版可见页，其余部分由后台任务继续处理。桌面使用系统字体，网页文字工作区内置 Noto Sans CJK SC、DejaVu Sans、DejaVu Serif 和 DejaVu Sans Mono。字体不同会影响换行和分页。网页还可以导入和下载 Word Lite 源文件、导出单页 PNG。可用 `?app=text`、`?app=sheet`、`?app=slide` 直达网页工作区，附加 `&readonly=1` 进入只读。
 
 **请保留原件。** 保存会按模型重新生成文件，部分复杂样式、域、修订、嵌入对象和厂商扩展可能丢失。只处理可识别的 WPS 兼容格式，不执行宏或 ActiveX。浏览器显示下载请求并不代表文件已写入磁盘。会话保存在内存中，关闭前请保存。
+
+## 协作与版本历史
+
+在桌面或网页的文字工作区打开[《风起五丈原》协作稿](docs/examples/风起五丈原.wordlite)，点「协作」。在同一窗口切换甲、乙，继续编辑同一份稿子。每位作者保留自己的光标，AI 写入也会独立署名。可以分别提交各自的修改，查看某一版的全文，或对照两份稿子合并离线修改。
+
+要保留署名、版本、待提交修改和离线稿，请在协作面板保存或下载 `.wordlite`。只需分享正文可导出 DOCX。详见[协作试用指南与三份样稿](docs/collaboration.md)。
+
+## 和 AI 一起写稿
+
+桌面和网页版的文字工作区都可以直接打开「AI 助手」。打开[《风起五丈原》设问稿](docs/examples/风起五丈原-设问.wordlite)，选中第二段，发「对，写个大纲」。模型可以调用工具读题、了解分工，把大纲写在设问之后。点击回执的「查看版本」就能核对署名和正文。
+
+编辑器会用不同颜色显示协作者的光标和近期修改。上文发生变化时，编辑器尽量保持你正在阅读的行的位置。
+
+桌面和网页都可以选 Chat Completions、Responses 或 Anthropic Messages。点「设置」在侧栏配置模型。网页首次打开留空，应用后会在当前浏览器中明文保存设置和密钥，再次打开同一网页即可复用。可随时清除密钥或全部设置。模型不允许跨域访问时，使用[本机同源代理](docs/assistant.md#在本机运行网页版)。
+
+「我来写」标明你负责当前段落，选中相应段落后可以交回。人与 AI 使用同一套分工标记。标记没有锁定作用，助手依靠提示词和协作动态判断如何避让。需要讨论时可以直接说「先聊思路，别改稿」。详见[共同写作和模型配置](docs/assistant.md)。
+
+## 导出 PDF 和打印
+
+桌面端的打印菜单和网页端的文件菜单均可导出 PDF 或打印。按 Ctrl+P 或 ⌘P 打印，桌面端加 Shift 可直接导出 PDF。PDF 使用当前文档内容，原文件名、保存点和撤销记录不变。网页端先生成 PDF，再从预览打印。浏览器无法直接打印时可以打开或下载 PDF。
+
+文字输出完整分页并排除选区、光标和临时检查标记。演示按原始尺寸每张一页，跳过隐藏页，使用静态画面。字体和文件导入差异可能影响排版。
+
+工作簿按可见且有内容的区域自动分页，选择横向或纵向 A4。桌面编辑器使用当前工作簿的计算结果，网页端在输出前重算支持的公式。命令行 `--convert` 直接读取源文件中缓存的公式结果。若缓存已过期，请先在编辑器中重新计算并保存工作簿。
 
 ## 使用功能区
 
@@ -38,7 +62,7 @@
 
 ## 构建原生应用
 
-使用 Scoop 0.1.12、Python 3.11 以上版本、Git 和对应平台的编译环境。Windows 使用 MSVC 开发者终端和 `sco`。Linux 桌面链接依赖和安装包工具见 [CI](.github/workflows/ci.yml)。SDK 缺少 Skia 头文件时，脚本优先读取已解析版本的包缓存，也可以用 `--ui ../scoop-ui` 指定头文件辅助脚本。
+使用 Scoop 0.1.14、Python 3.11 以上版本、Git 和对应平台的编译环境。Windows 使用 MSVC 开发者终端和 `sco`。Linux 桌面链接依赖和安装包工具见 [CI](.github/workflows/ci.yml)。SDK 缺少 Skia 头文件时，脚本优先读取已解析版本的包缓存，也可以用 `--ui ../scoop-ui` 指定头文件辅助脚本。
 
 ```sh
 git submodule update --init
@@ -47,17 +71,18 @@ python3 scripts/native.py --build
 python3 scripts/native.py --sample text
 python3 scripts/native.py --read-only --open report.docx
 python3 scripts/native.py --convert input.xlsx output.ods
+python3 scripts/native.py --convert input.docx output.pdf
 scoop install scoop:scoop-bundle:0.1.1
 python3 scripts/native.py --bundle
 ```
 
-`--sample` 和 `--new` 接受 text、sheet、slides。`--convert` 限同类格式，输出文件必须不存在。也可以从 `build/native-<target>` 直接启动程序。`--smoke` 自动切换并渲染三个工作区和只读视图。用 Ctrl 或 Command 加 0 至 3 切换工作区，加 O 打开、S 保存、Shift+S 另存为。
+`--sample` 和 `--new` 接受 text、sheet、slides。`--convert` 支持同类格式互转和三种工作区导出 PDF，输出文件必须不存在。也可以从 `build/native-<target>` 直接启动程序。`--smoke` 自动切换并渲染三个工作区和只读视图。用 Ctrl 或 Command 加 0 至 3 切换工作区，加 O 打开、S 保存、Shift+S 另存为。
 
 [Bundle 配置](packaging/Bundle.toml) 供 [本机打包脚本](scripts/package.py) 使用。脚本在当前平台检查转换和实际启动，向 artifacts 输出 Apple Silicon 应用压缩包、Windows x64 NSIS 安装程序或 Linux x64 deb 与 AppImage。macOS 本地包只做临时签名。公开分发使用 [Release 签名与公证流程](docs/release.md)。
 
 ## Web 构建和验证
 
-使用 Node.js、Chrome、Scoop 的 wasm32-unknown-wasmgc 目标与 Emscripten 7.0.5。
+使用 Node.js、Chrome、Scoop 0.1.14 的 wasm32-unknown-wasmgc 目标与 Emscripten 7.0.5。
 
 ```sh
 npm ci --ignore-scripts
@@ -77,6 +102,8 @@ python3 -m http.server --directory build/web
 ## 代码分层
 
 - [共享模型与格式](vendor/scoop-text) 提供文档历史、协作接口、排版和导入导出。
+- [协作编辑](app/collaboration/src) 提供署名、分工、版本、提交和离线合稿。桌面与网页共用[模型工具和提示词](app/collaboration/src/partner-tools.scoop)，对话不进入文档历史。
+- [模型客户端](app/assistant/client.scoop) 在桌面和网页复用协议、工具历史和流式请求。浏览器端在独立 Worker 运行 Wasm 客户端。
 - [原生工作区](app/native/src) 分为文字、表格、演示三个模块，窗口负责调度、系统文件对话框和异步读写。关闭前逐文档核对保存点。
 - [网页工作区](app/web) 独立管理浏览器输入、下载、后台任务和多工作区交互。网页按发起下载的快照设置保存点。
 - [素材声明](NOTICE.md) 和 [发布工作流](.github/workflows/release.yml)。

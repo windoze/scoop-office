@@ -1,0 +1,167 @@
+package scoop.examples.wordlite
+
+import scoop.collections.*
+import scoop.document.editing.*
+import scoop.json.*
+import scoop.text.*
+import scoop.text.layout.*
+
+internal fun paragraphSpan(doc: Story, range: ByteRange): ByteRange {
+    val rows = paragraphs(doc.input)
+    val first = blockAt(rows, range.start)
+    val last = blockAt(rows, maxSize(range.start, range.end - 1L))
+    return ByteRange(rows[first].start, rows[last].end)
+}
+
+internal fun intersectsArea(range: ByteRange, marks: Array<ByteRange>): Boolean {
+    for (mark in marks)
+        if (mark.start <= range.end && range.start <= mark.end) return true
+    return false
+}
+
+internal fun shiftAreas(marks: Array<ByteRange>, d: TextSplice): Array<ByteRange> {
+    if (marks.size == 0L) return marks
+    return Array<ByteRange>(marks.size) { i ->
+        val a = marks[i]
+        d.untouched(a) ?: ByteRange(d.map(a.start, Affinity.Upstream), d.map(a.end))
+    }
+}
+
+// Transient presence per contributor. It never grants or denies edits and
+// it is not part of the document content, undo stack or saved history.
+internal class ContributorActivity {
+    var areas: Array<ByteRange> = []
+    var recent: Array<ByteRange> = []
+    val ink = ContributionInk()
+    var present = false
+    var revision = -1L
+    fun move(steps: Array<TextSplice>) {
+        for (d in steps) {
+            ink.move(d)
+            areas = shiftAreas(areas, d)
+            recent = shiftAreas(recent, d)
+        }
+    }
+
+    fun claim(r: ByteRange, take: Boolean) {
+        val keep = ArrayList<ByteRange>()
+        for (mark in areas) {
+            if (!intersectsArea(r, [mark])) {
+                keep.add(mark)
+                continue
+            }
+            if (mark.start < r.start) keep.add(ByteRange(mark.start, r.start - 1L))
+            if (mark.end > r.end) keep.add(ByteRange(r.end + 1L, mark.end))
+        }
+        if (take) keep.add(r)
+        areas = keep.toArray()
+    }
+}
+
+internal fun WordLog.assign(owner: Contributor, selection: ByteRange, action: String): JsonValue {
+    val take = action == "take"
+    owner.activity.claim(paragraphSpan(live, selection), take)
+    return jsonObject {
+        add("ok", aiFlag(true))
+        add("taken", aiNumber(owner.activity.areas.size))
+        add("message", aiText(if (take) "已标记由你负责，其他协作者可以看到分工" else "已交回所选段落"))
+    }
+}
+
+private fun location(rows: Array<ByteRange>, r: ByteRange): JsonValue = jsonObject {
+    add("from", aiNumber(blockAt(rows, r.start) + 1L))
+    add("through", aiNumber(blockAt(rows, maxSize(r.start, r.end - 1L)) + 1L))
+}
+
+internal fun WordLog.activity(selection: ByteRange, since: Long): JsonValue {
+    val rows = paragraphs(live.input)
+    val work = this
+    return jsonObject {
+        add("version", aiNumber(work.line.revision))
+        add("total", aiNumber(rows.size))
+        add(
+            "contributors",
+            jsonArray {
+                for (person in work.authors) {
+                    if (person.local?.start != None) continue
+                    val info = person.activity
+                    if (person !== work.active && info.revision < 0L && info.areas.size == 0L)
+                        continue
+                    add(
+                        jsonObject {
+                            add("id", aiText(person.id))
+                            add("name", aiText(person.name))
+                            if (person === work.active)
+                                add(
+                                    if (selection.start == selection.end) "cursor" else "selection",
+                                    location(rows, selection)
+                                )
+                            if (info.revision >= 0L) {
+                                add("last_edit_version", aiNumber(info.revision))
+                                add("edited_this_turn", aiFlag(info.revision > since))
+                                add(
+                                    "last_edit",
+                                    jsonArray {
+                                        for (r in info.recent)
+                                            add(location(rows, r))
+                                    }
+                                )
+                            }
+                            add(
+                                "responsible_for",
+                                jsonArray {
+                                    for (r in info.areas)
+                                        add(location(rows, r))
+                                }
+                            )
+                        }
+                    )
+                }
+            }
+        )
+    }
+}
+
+// A contributor declares responsibility only for their own work. Overlaps
+// are visible to all contributors and never change edit permissions.
+internal fun WordLog.reportWork(selection: ByteRange, since: Long, args: JsonValue): JsonValue {
+    args.aiFields(["action", "from", "through", "version"])
+    val action = args.aiString("action")
+    if (action == "" || action == "read") return activity(selection, since)
+    requireWork(action == "take" || action == "return", "action 可选 read、take、return")
+    requireWork(args.aiLong("version") == line.revision, "请先核对当前版本和段号")
+    val rows = paragraphs(live.input)
+    val from = args.aiLong("from")
+    val last = if (args.containsKey("through")) args.aiLong("through") else from
+    requireWork(from > 0L && last >= from && last <= rows.size, "请指定有效段号 from 和 through")
+    val result = assign(
+        byline("assistant-author"),
+        ByteRange(rows[from - 1L].start, rows[last - 1L].end),
+        action
+    )
+    val info = activity(selection, since)
+    return jsonObject {
+        add("ok", aiFlag(true))
+        add("assignment_changed", aiFlag(true))
+        add("message", aiText(result.aiString("message")))
+        add("activity", info)
+    }
+}
+
+internal fun WordLog.division(): String {
+    var text = ""
+    for (person in authors) {
+        val areas = person.activity.areas
+        if (person.local?.start != None || areas.size == 0L) continue
+        val rows = paragraphs(live.input)
+        val first = areas[0L]
+        val a = blockAt(rows, first.start) + 1L
+        val b = blockAt(rows, maxSize(first.start, first.end - 1L)) + 1L
+        if (text != "") text += " · "
+        text += person.name + " 第" + a.toString()
+        if (a != b) text += "–" + b.toString()
+        text += "段"
+        if (areas.size > 1L) text += "等" + areas.size.toString() + "处"
+    }
+    return text
+}

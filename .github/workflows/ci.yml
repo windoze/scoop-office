@@ -28,13 +28,13 @@ jobs:
           cache: npm
       - uses: scoop-lang/scoop-base-cones/.github/actions/install-scoop@151c2248196a7ef5790cd40433bb9788330a51d84f6126f37c95fb919e4df7b3
         with:
-          version: 0.1.12
+          version: 0.1.14
           target: wasm32-unknown-wasmgc
       - uses: scoop-lang/scoop-base-cones/.github/actions/install-emscripten@151c2248196a7ef5790cd40433bb9788330a51d84f6126f37c95fb919e4df7b3
       - name: Validate browser code and signing orchestration
         run: |
           npm ci --ignore-scripts
-          scoop fmt --check app/web/src/*.scoop
+          scoop fmt --check app/web/src/*.scoop app/assistant/*.scoop app/assistant/wasm/src/*.scoop
           for file in app/web/web/*.mjs scripts/*.mjs tests/*.mjs; do node --check "$file"; done
           npm test
       - name: Compile the editor, Skia and format libraries
@@ -109,7 +109,7 @@ jobs:
           python-version: '3.13'
       - uses: scoop-lang/scoop-base-cones/.github/actions/install-scoop@151c2248196a7ef5790cd40433bb9788330a51d84f6126f37c95fb919e4df7b3
         with:
-          version: 0.1.12
+          version: 0.1.14
       - name: Set up Linux packaging tools
         if: runner.os == 'Linux'
         shell: bash

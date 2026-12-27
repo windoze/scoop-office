@@ -1,0 +1,193 @@
+package scoop.examples.wordlite
+
+import scoop.graphics.*
+import scoop.graphics.text.*
+import scoop.math.*
+
+internal val assistantTint = Color(0.895, 0.935, 1.0)
+
+private val aiAfter = Color(0.025, 0.38, 0.255)
+
+private val aiPaper = Color(0.958, 0.968, 0.983)
+
+internal struct AssistantHit(
+    val kind: String,
+    val rect: Rect,
+    val id: String = "",
+    val payload: String = ""
+)
+
+internal class AssistantControls(private val studio: Studio) {
+    val hits = ArrayList<AssistantHit>()
+    var hot = -1L
+    fun hit(p: Point): Long {
+        for (i in 0L..<hits.size)
+            if (hits[i].rect.contains(p)) return i
+        return -1L
+    }
+    fun label(
+        c: Canvas,
+        value: String,
+        x: Double,
+        y: Double,
+        w: Double,
+        tone: Color,
+        size: Double = 12.0,
+        bold: Boolean = false
+    ) {
+        if (w <= 0.0 || value == "") return
+        c
+            .withState { layer ->
+                layer.clipRect(Rect(x, y, w, size * 1.6))
+                studio.label(layer, value, x, y, size, tone, bold)
+            }
+    }
+    fun button(
+        c: Canvas,
+        kind: String,
+        title: String,
+        box: Rect,
+        primary: Boolean = false,
+        on: Boolean = false,
+        enabled: Boolean = true,
+        id: String = "",
+        payload: String = ""
+    ) {
+        val hover = enabled && hot == hits.size
+        if (enabled) hits.add(AssistantHit(kind, box, id, payload))
+        val fill = if (!enabled)
+            aiPaper
+        else if (primary) {
+            if (hover) ink else wordBlue
+        } else if (hover || on) assistantTint else aiPaper
+        c.drawRoundRect(box, 6.0, 6.0, Paint(fill))
+        val color = if (!enabled)
+            Color(0.58, 0.62, 0.68)
+        else if (primary) Color.White else if (hover || on) wordBlue else ink
+        var width = 0.0
+        for (ch in title)
+            width += if (ch.code > 255) 12.5 else 6.5
+        val inset = max(2.0, (box.width - width) / 2.0)
+        label(
+            c,
+            title,
+            box.x + inset,
+            box.y + (box.height - 17.0) / 2.0,
+            box.width - inset,
+            color,
+            12.5,
+            on || primary
+        )
+    }
+}
+
+private class AssistantBubble(val row: AssistantRow, val width: Double, fonts: FontCollection) :
+    Closeable {
+    private val user = row.role == "user"
+    private val receipt = row.role == "note"
+    private val left = if (user) 40.0 else 14.0
+    private val w = width - left - 14.0
+    private val text = Paragraph(
+        fonts,
+        row.text,
+        textStyle {
+            fontSize = 14.0
+            color = ink
+        }
+    )
+        .use { p -> p.layout(max(1.0, w - 26.0)) }
+    private val copy = row.role == "assistant" && row.text != ""
+    val height = text.size.height + (if (copy) 81.0 else 48.0)
+
+    fun draw(c: Canvas, buttons: AssistantControls, y: Double, clip: Rect) {
+        val paper = if (user) assistantTint else Color.White
+        c.drawRoundRect(Rect(left, y, w, height), 10.0, 10.0, Paint(paper))
+        val title = if (user)
+            "你"
+        else if (!receipt) "AI 助手" else if (row.id == "") "协作记录" else "已提交 " + row.id
+        buttons
+            .label(
+                c,
+                title,
+                left + 13.0,
+                y + 10.0,
+                w - 105.0,
+                if (receipt) aiAfter else wordBlue,
+                12.0,
+                true
+            )
+        c.drawText(text, Point(left + 13.0, y + 33.0))
+        if (receipt && row.id != "") {
+            val box = Rect(left + w - 85.0, y + 4.0, 74.0, 27.0)
+            if (box.y >= clip.y && box.y + box.height <= clip.y + clip.height)
+                buttons.button(c, "version", "查看版本", box, id = row.id)
+        }
+        if (copy) {
+            val box = Rect(left + 13.0, y + height - 38.0, 52.0, 27.0)
+            if (box.y >= clip.y && box.y + box.height <= clip.y + clip.height)
+                buttons.button(c, "copy", "复制", box, payload = row.text)
+        }
+    }
+    public override fun close() {
+        text.close()
+    }
+}
+
+internal class AssistantHistory(private val fonts: FontCollection) : Closeable {
+    private val cards = ArrayList<AssistantBubble>()
+    private var offset = 0.0
+    private var limit = 0.0
+    private var follow = true
+    fun scroll(delta: Double) {
+        offset = min(limit, max(0.0, offset + delta))
+        follow = offset >= limit - 1.0
+    }
+    fun end() {
+        follow = true
+    }
+    fun draw(
+        c: Canvas,
+        buttons: AssistantControls,
+        rows: Array<AssistantRow>,
+        clip: Rect
+    ) {
+        while (cards.size > rows.size)
+            cards.removeAt(cards.size - 1L).close()
+        var length = 12.0
+        for (i in 0L..<rows.size) {
+            val row = rows[i]
+            if (i >= cards.size)
+                cards.add(AssistantBubble(row, clip.width, fonts))
+            else if (cards[i].width != clip.width || cards[i].row != row) {
+                val next = AssistantBubble(row, clip.width, fonts)
+                cards[i].close()
+                cards[i] = next
+            }
+            length += cards[i].height + 10.0
+        }
+        val contentHeight = length
+        limit = max(0.0, length - clip.height)
+        offset = if (follow) limit else min(limit, offset)
+        c
+            .withState { layer ->
+                layer.clipRect(clip)
+                var y = clip.y + 12.0 - offset
+                for (card in cards) {
+                    if (y > clip.y + clip.height) break
+                    if (y + card.height > clip.y) card.draw(layer, buttons, y, clip)
+                    y += card.height + 10.0
+                }
+                if (limit > 0.0) {
+                    val h = max(18.0, clip.height * clip.height / contentHeight)
+                    val top = clip.y + (clip.height - h) * offset / limit
+                    layer.drawRoundRect(Rect(clip.width - 6.0, top, 3.0, h), 1.5, 1.5, Paint(rule))
+                }
+                Unit
+            }
+    }
+    public override fun close() {
+        for (card in cards)
+            card.close()
+        cards.clear()
+    }
+}

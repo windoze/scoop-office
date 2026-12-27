@@ -1,0 +1,535 @@
+package scoop.examples.wordlite
+
+import scoop.graphics.*
+import scoop.graphics.text.textStyle
+import scoop.math.*
+import scoop.surface.*
+import scoop.text.*
+import scoop.ui.*
+import scoop.ui.text.*
+import scoop.window.*
+
+internal class AssistantFields : Closeable {
+    val fields = ArrayList<TextEditMeasurement>()
+    public override fun close() {
+        for (field in fields)
+            field.close()
+        fields.clear()
+    }
+}
+
+private val panePaper = Color(0.965, 0.972, 0.985)
+
+private val paneLine = Color(0.86, 0.89, 0.93)
+
+private val paneRed = Color(0.67, 0.20, 0.18)
+
+private val paneMuted = Color(0.33, 0.39, 0.48)
+
+private fun composerHeight(h: Double): Double = if (h < 465.0) 156.0 else 184.0
+
+internal fun assistantComposer(c: Canvas, buttons: AssistantControls, ui: AssistantUi, size: Size) {
+    val w = size.width
+    val h = size.height
+    val height = composerHeight(h)
+    val top = h - height
+    val host = ui.host
+    c.drawRect(Rect(1.0, top, max(0.0, w - 1.0), height), Paint(Color.White))
+    c.drawRect(Rect(0.0, top, w, 1.0), Paint(paneLine))
+    val status = if (ui.notice != "")
+        ui.notice
+    else if (host.status != "")
+        host.status
+    else if (host.busy) "正在协作…" else "Enter 发送 · Shift + Enter 换行"
+    buttons.label(c, status, 16.0, top + 8.0, w - 32.0, if (host.busy) wordBlue else paneMuted)
+    val y = h - 45.0
+    buttons.label(c, "按需读稿 · 修改会署名，可撤销", 16.0, h - 70.0, w - 32.0, paneMuted)
+    val span = min(95.0, (w - 46.0) / 3.0)
+    buttons.button(c, "takeHere", "我来写", Rect(16.0, y, span, 32.0), enabled = ui.canAct)
+    buttons
+        .button(
+            c,
+            "handBack",
+            "交回 AI",
+            Rect(23.0 + span, y, span, 32.0),
+            enabled = ui.canAct && host.takenCount > 0L
+        )
+    val last = Rect(w - 16.0 - span, y, span, 32.0)
+    if (host.busy)
+        buttons.button(c, "stop", "停止", last, on = true)
+    else
+        buttons
+            .button(
+                c,
+                "send",
+                "发送",
+                last,
+                primary = true,
+                enabled = ui.canAct && host.canSend(ui.draft.committedText)
+            )
+}
+
+internal class AssistantPanel(private val ui: AssistantUi, scope: ComponentScope) :
+    Element<AssistantFields>(scope) {
+    private val host = ui.host
+    private val buttons = AssistantControls(ui.studio)
+    private val history = scope.resource { AssistantHistory(scope.defaultFonts) }
+    private val model = TextEditorState()
+    private val endpoint = TextEditorState()
+    private val key = TextEditorState()
+    private var shownRange = ui.editor.range
+    private var shownRevision = ui.editor.journal.revision
+    private var settings = false
+    private var protocol = "openai-chat"
+    private var focusSettings = false
+    private var configError = ""
+    private val composing: Boolean
+        get() = ui.draft.isComposing || model.isComposing || endpoint.isComposing || key.isComposing
+    private val appearance = TextEditAppearance(
+        scope.defaultFonts,
+        textStyle {
+            fontSize = 14.0;
+            color = ink
+        },
+        textStyle {
+            fontSize = 13.0;
+            color = faint
+        },
+        caretColor = wordBlue
+    )
+    private val area = scope
+        .createArea(focusable = true) { ctx, event ->
+            if (ctx.phase == RoutedPhase.Capture && !composing)
+                when (event) {
+                    case Keyboard(val k) ->
+                        if (k.state ==
+                            ElementState.Pressed &&
+                            k.logicalKey ==
+                            LogicalKey.Named(NamedKey.Escape)
+                        ) {
+                            escape()
+                            ctx.consume()
+                        }
+                    case _ -> Unit
+                }
+        }
+    private fun field(
+        text: TextEditorState,
+        hint: String,
+        options: TextEditOptions,
+        submit: () -> Unit
+    ): TextEditHost {
+        val control = scope.resource { TextEditHost(scope, text, appearance, options) }
+        control.area.scope.parent = Some(area.scope)
+        control
+            .update(
+                text,
+                appearance,
+                options,
+                placeholder = hint,
+                onSubmit = { _ -> if (!composing) submit() }
+            )
+        return control
+    }
+    private val draft = field(ui.draft, "输入问题或编辑要求…", TextEditOptions(multiline = true)) { send() }
+    private val composer: TextEditHost get() = draft
+    private val singleLine = TextEditOptions(wrap = false)
+    private val address = field(endpoint, "服务地址，如 https://api.openai.com/v1", singleLine) {
+        modelInput.area.requestFocus()
+    }
+    private val modelInput = field(model, "输入服务提供的模型名称", singleLine) { secret.area.requestFocus() }
+    // A key has a separate, short-lived edit history. Never put it in a label, log or message.
+    private val secret = field(
+        key, "留空可使用无密钥服务",
+        TextEditOptions(
+            wrap = false,
+            projection = textMask(),
+            protectedText = true,
+            inputPurpose = TextInputPurpose.Password,
+            copy = TextCopyPolicy.Deny
+        )
+    ) { applySettings() }
+
+    public override fun onMount() {
+        ui.repaintPanel = { if (scope.isMounted) scope.requestFrame() }
+        area.scope.defaultAction = { ctx, event ->
+            if (ui.open)
+                when (event) {
+                    case Pointer(
+                        InputPointerEvent.Button(_, MouseButton.Left, ElementState.Pressed, _)
+                    ) -> {
+                        val index = when (ctx.localPosition) {
+                            case Some(val p) -> buttons.hit(p)
+                            case None -> -1L
+                        }
+                        if (index >= 0L) dispatch(buttons.hits[index])
+                        ctx.consume()
+                    }
+
+                    case Pointer(InputPointerEvent.Moved(_)) -> {
+                        val p = ctx.localPosition
+                        val next = if (p == None) -1L else buttons.hit(p!!)
+                        if (buttons.hot != next) {
+                            buttons.hot = next
+                            scope.requestFrame()
+                        }
+                    }
+
+                    case Pointer(InputPointerEvent.Wheel(_, val delta, _, _)) -> {
+                        if (!settings) {
+                            history
+                                .scroll(
+                                    when (delta) {
+                                        case Lines(_, val v) -> -v * 40.0
+                                        case Pixels(_, val v) -> -v
+                                    }
+                                )
+                            buttons.hot = -1L
+                            scope.requestFrame()
+                        }
+                        ctx.consume()
+                    }
+
+                    case Keyboard(val k) ->
+                        if (k.state == ElementState.Pressed && !composing) {
+                            when (k.logicalKey) {
+                                case Named(NamedKey.Escape) -> escape()
+                                case Named(NamedKey.PageUp) -> history.scroll(-220.0)
+                                case Named(NamedKey.PageDown) -> history.scroll(220.0)
+                                case Named(NamedKey.End) -> history.end()
+                                case _ -> Unit
+                            }
+                            scope.requestFrame()
+                        }
+                    case _ -> Unit
+                }
+        }
+    }
+
+    public override fun onUnmount() {
+        ui.repaintPanel = {}
+    }
+
+    private fun escape() {
+        if (composing) return
+        if (settings) toggleSettings(false) else ui.hide()
+    }
+
+    private fun toggleSettings(open: Boolean) {
+        if (composing) return
+        settings = open
+        ui.notice = ""
+        configError = ""
+        key.replaceAll("")
+        if (open) {
+            protocol = host.protocol
+            model.replaceAll(host.model)
+            endpoint.replaceAll(host.endpoint)
+        }
+        ui.focusDraft = !open
+        focusSettings = open
+        scope.requestLayout()
+    }
+
+    private fun applySettings() {
+        if (composing || !settings || host.busy) return
+        val url = endpoint.committedText.trim()
+        val name = model.committedText.trim()
+        if (url == "" || name == "") {
+            configError = "请填写服务地址和模型名称"
+            scope.requestFrame()
+            return
+        }
+        host.configure(url, name, key.committedText.trim(), protocol)
+        if (host.endpoint != url || host.model != name) {
+            configError = host.status
+            scope.requestFrame()
+            return
+        }
+        key.replaceAll("")
+        toggleSettings(false)
+    }
+
+    private fun send() {
+        if (composing || settings || !ui.canAct || !host.canSend(ui.draft.committedText)) return
+        ui.send()
+        if (ui.draft.committedText == "")
+            history.end()
+        else if (host.endpoint == "" || host.model == "") toggleSettings(true)
+        ui.focusDraft = !settings
+        scope.requestLayout()
+    }
+
+    private fun dispatch(item: AssistantHit) {
+        if (composing && item.kind != "stop") return
+        val usesRange = item.kind == "takeHere" || item.kind == "handBack"
+        if (usesRange && !ui.canAct) return
+        if (usesRange &&
+            (ui.editor.range != shownRange || ui.editor.journal.revision != shownRevision)
+        ) {
+            ui.notice = "位置已变化，请核对后再试"
+            scope.requestFrame()
+            return
+        }
+        buttons.hot = -1L
+        ui.notice = ""
+        when (item.kind) {
+            case "settings" -> toggleSettings(!settings)
+            case "save" -> applySettings()
+
+            case "protocol" -> {
+                protocol = item.payload
+                scope.requestFrame()
+            }
+
+            case "forget" -> {
+                key.replaceAll("")
+                host.clearKey()
+            }
+
+            case "close" -> ui.hide()
+
+            case "takeHere" -> host.handoff("take")
+            case "handBack" -> host.handoff("return")
+            case "version" -> if (ui.canAct) ui.viewVersion(item.id)
+
+            case "copy" -> {
+                try {
+                    scope.nativeWindow.clipboard.writeText(item.payload)
+                    ui.notice = "已复制回复"
+                } catch (_: Throwable) {
+                    ui.notice = "无法访问系统剪贴板"
+                }
+            }
+
+            case "template" ->
+                if (ui.canAct && ui.draft.committedText == "") {
+                    ui.draft.replaceAll(item.payload)
+                    ui.focusDraft = true
+                }
+            case "send" -> send()
+            case "stop" -> host.stop()
+            case _ -> Unit
+        }
+        if (scope.isMounted) scope.requestFrame()
+    }
+
+    public override fun measure(context: MeasureContext, constraints: Constraints): LayoutResult<
+        AssistantFields
+    > {
+        val size = constraints.constrain(Size(360.0, 720.0))
+        val fields = AssistantFields()
+        val width = max(1.0, size.width - 54.0)
+        try {
+            if (settings) {
+                val single = Constraints.tight(Size(width, 22.0))
+                fields.fields.add(address.measure(single))
+                fields.fields.add(modelInput.measure(single))
+                fields.fields.add(secret.measure(single))
+            } else
+                fields
+                    .fields
+                    .add(
+                        composer
+                            .measure(
+                                Constraints.tight(Size(width, composerHeight(size.height) - 128.0))
+                            )
+                    )
+            return LayoutResult(LayoutMetrics(size), fields, { fields.close() })
+        } catch (err: Throwable) {
+            fields.close()
+            throw err
+        }
+    }
+
+    private fun input(
+        context: SceneContext,
+        field: TextEditHost,
+        measure: TextEditMeasurement,
+        y: Double
+    ) {
+        val outer = Rect(
+            16.0,
+            y,
+            max(1.0, context.size.width - 32.0),
+            measure.metrics.size.height + 16.0
+        )
+        val active = field.area.isFocusActive
+        context
+            .draw { frame ->
+                frame.canvas.drawRoundRect(outer, 7.0, 7.0, Paint(Color.White))
+                frame
+                    .canvas
+                    .drawRoundRect(
+                        outer, 7.0, 7.0,
+                        Paint(if (active) wordBlue else rule, PaintingStyle.Stroke, 1.0)
+                    )
+            }
+        context
+            .withState { layer ->
+                layer.translate(27.0, y + 8.0)
+                field.scene(layer, measure)
+            }
+    }
+
+    public override fun scene(context: SceneContext, result: AssistantFields) {
+        val size = context.size
+        context.place(area, Rect(0.0, 0.0, size.width, size.height))
+        context.draw { p -> paint(p.canvas, size) }
+        if (settings && result.fields.size == 3L) {
+            input(context, address, result.fields[0L], 102.0)
+            input(context, modelInput, result.fields[1L], 179.0)
+            input(context, secret, result.fields[2L], 256.0)
+        } else if (!settings &&
+            result.fields.size ==
+            1L &&
+            size.width >=
+            230.0 &&
+            size.height >=
+            340.0
+        )
+            input(
+                context,
+                composer,
+                result.fields[0L],
+                size.height - composerHeight(size.height) + 34.0
+            )
+        if (focusSettings || ui.focusDraft)
+            context
+                .onFrameComplete { frame ->
+                    if (frame.submission == FrameSubmission.Accepted && scope.isMounted && ui.open
+                    ) {
+                        if (focusSettings && settings) address.area.requestFocus()
+                        if (ui.focusDraft && !settings && ui.ready) composer.area.requestFocus()
+                        ui.focusDraft = false
+                        focusSettings = false
+                    }
+                }
+    }
+
+    private fun paint(c: Canvas, size: Size) {
+        val w = size.width
+        val h = size.height
+        buttons.hits.clear()
+        shownRange = ui.editor.range
+        shownRevision = ui.editor.journal.revision
+        c.drawRect(Rect(0.0, 0.0, w, h), Paint(panePaper))
+        c.drawRect(Rect(0.0, 0.0, w, 57.0), Paint(Color.White))
+        c.drawRect(Rect(0.0, 0.0, 1.0, h), Paint(paneLine))
+        c.drawRect(Rect(0.0, 56.0, w, 1.0), Paint(paneLine))
+        val left = if (w >= 320.0) 55.0 else 16.0
+        if (left > 16.0) {
+            c.drawRoundRect(Rect(16.0, 13.0, 29.0, 29.0), 8.0, 8.0, Paint(wordBlue))
+            ui.studio.label(c, "AI", 23.5, 18.0, 13.5, Color.White, true)
+        }
+        val titleWidth = w - left - 109.0
+        val title = if (titleWidth < 32.0)
+            "AI"
+        else if (titleWidth < 62.0) {
+            if (settings) "设置" else "助手"
+        } else if (settings) "模型设置" else "写作助手"
+        buttons.label(c, title, left, 6.0, titleWidth, ink, 15.0, true)
+        buttons
+            .label(
+                c,
+                if (settings) "当前文档" else if (host.model == "") "未配置模型" else host.model,
+                left,
+                33.0,
+                w - left - 16.0,
+                faint,
+                11.5
+            )
+        buttons
+            .button(
+                c,
+                "settings",
+                if (settings) "返回" else "设置",
+                Rect(w - 102.0, 5.0, 48.0, 27.0),
+                enabled = !host.busy
+            )
+        buttons.button(c, "close", "×", Rect(w - 48.0, 5.0, 32.0, 27.0))
+        if (settings) {
+            paintSettings(c, w)
+            return
+        }
+        if (w < 230.0 || h < 340.0) {
+            buttons.label(c, "请放大窗口以使用写作助手", 16.0, 72.0, w - 32.0, paneMuted)
+            return
+        }
+        val rows = host.rows
+        val top = 96.0
+        c.drawRect(Rect(1.0, 57.0, w - 1.0, top - 57.0), Paint(Color.White))
+        c.drawRect(Rect(0.0, top - 1.0, w, 1.0), Paint(paneLine))
+        val focus = if (ui.selected)
+            "已选 " + ui.editor.doc.text(shownRange).charLength.toString() + " 字"
+        else
+            "当前文档"
+        val division = ui.editor.contributions.division()
+        val summary = if (division == "") "协作编辑 · " + focus else focus + " · " + division
+        buttons.label(c, summary, 16.0, 67.0, w - 32.0, wordBlue, 12.5, true)
+        val clip = Rect(0.0, top, w, max(0.0, h - composerHeight(h) - top))
+        if (rows.size == 0L) {
+            c
+                .withState { layer ->
+                    layer.clipRect(clip)
+                    empty(layer, w, clip)
+                }
+        } else
+            history.draw(c, buttons, rows, clip)
+        assistantComposer(c, buttons, ui, size)
+    }
+
+    private fun paintSettings(c: Canvas, width: Double) {
+        val w = width - 34.0
+        buttons.label(c, "服务地址", 17.0, 76.0, w, paneMuted, 13.0, true)
+        buttons.label(c, "模型名称", 17.0, 153.0, w, paneMuted, 13.0, true)
+        buttons
+            .label(
+                c,
+                if (host.hasKey) "API 密钥  ·  已设置" else "API 密钥",
+                17.0,
+                230.0,
+                w,
+                paneMuted,
+                13.0,
+                true
+            )
+        val names = ["Chat", "Responses", "Anthropic"]
+        val values = ["openai-chat", "openai-responses", "anthropic-messages"]
+        val third = (w - 8.0) / 3.0
+        for (i in 0L..<3L)
+            buttons
+                .button(
+                    c,
+                    "protocol",
+                    names[i],
+                    Rect(17.0 + i.toDouble() * (third + 4.0), 304.0, third, 28.0),
+                    on = protocol == values[i],
+                    payload = values[i]
+                )
+        buttons.label(c, "仅本次会话有效，换地址需重填密钥。", 17.0, 341.0, w, faint)
+        buttons.label(c, "发送后，服务可读取正文、选区、批注和版本。", 17.0, 361.0, w, faint)
+        buttons.label(c, "HTTP 不会加密内容或密钥。", 17.0, 381.0, w, faint)
+        if (host.hasKey) buttons.button(c, "forget", "清除会话密钥", Rect(17.0, 406.0, 108.0, 32.0))
+        buttons.button(c, "save", "应用设置", Rect(width - 113.0, 406.0, 96.0, 32.0), primary = true)
+        buttons.label(c, configError, 17.0, 454.0, w, paneRed)
+        if (host.rows.size > 0L) buttons.label(c, "更换模型或密钥将清除本次对话。", 17.0, 478.0, w, paneRed)
+    }
+
+    private fun empty(c: Canvas, w: Double, clip: Rect) {
+        val top = clip.y + 27.0
+        buttons.label(c, "一起写这份文档", 22.0, top, w - 42.0, ink, 17.5, true)
+        buttons.label(c, "AI 可按需读稿，直接修改正文。", 22.0, top + 40.0, w - 42.0, paneMuted, 13.0)
+        buttons.label(c, "选中一段，点「我来写」可接手。", 22.0, top + 65.0, w - 42.0, paneMuted, 13.0)
+        val templates = ["按题目写一份大纲，放到正文里", "通读全文，在有歧义的句子上加批注", "整理标题层级，统一正文格式和行距"]
+        for (i in 0L..<templates.size) {
+            val y = top + 108.0 + 44.0 * i.toDouble()
+            if (y + 36.0 > clip.y + clip.height) break
+            buttons
+                .button(
+                    c, "template", templates[i], Rect(20.0, y, w - 40.0, 36.0),
+                    on = true, enabled = ui.draft.committedText == "", payload = templates[i]
+                )
+        }
+    }
+}

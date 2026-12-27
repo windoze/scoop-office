@@ -74,7 +74,7 @@ void word_bytes(const uint8_t *p, int length, int bodyPage) { send_bytes(p, leng
 
 EM_JS(void, send_string, (int field, const uint8_t *bytes, int length), {
     const port = globalThis["wordLitePort"];
-    const keys = ["message", "selected", "error", "source", "historyId", "family"];
+    const keys = ["message", "selected", "error", "source", "historyId", "family", "revision", "collaborationVersion", "observerName", "anchorVersion", "pageMargin"];
     port.output[keys[field]] = port.decoder.decode(HEAPU8.subarray(bytes, bytes + length));
 });
 void word_string(int field, const uint8_t *p, int length) { send_string(field, p, length); }
@@ -82,7 +82,12 @@ void word_string(int field, const uint8_t *p, int length) { send_string(field, p
 EM_JS(void, send_rect, (int caret, int page, double x, double y, double w, double h), {
     const out = globalThis["wordLitePort"].output;
     const box = { page, x, y, w, h };
-    if (caret) out.caret = box;
+    if (caret > 1) {
+        const cursor = !!(caret & 1);
+        const tone = (caret >> 1) - 1;
+        const name = cursor ? out.observerName : "";
+        (out.presence || (out.presence = [])).push({ ...box, cursor, tone, name, margin: Number(out.pageMargin) });
+    } else if (caret) out.caret = box;
     else out.boxes.push(box);
 });
 void word_rect(int caret, int page, double x, double y, double w, double h) {

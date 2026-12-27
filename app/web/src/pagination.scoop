@@ -236,11 +236,11 @@ internal class WebPages(private val studio: Studio) {
         return Some(preview)
     }
 
-    fun anchor(page: Long, offset: Double, height: Double, extent: Double) {
+    fun anchor(page: Long, offset: Double, height: Double, extent: Double, stable: Boolean) {
         val book = lookup(page) ?: return
-        if (!book.preview) return
+        if (!stable && !book.preview) return
         val viewport = PageViewport(book.count, height, extent, 24.0, offset)
-        val point = readingAnchor(book, viewport) ?: return
+        val point = readingAnchor(book, viewport, stable) ?: return
         @Unsafe {
             anchorInfo(point.offset.toInt(), point.fraction)
         }

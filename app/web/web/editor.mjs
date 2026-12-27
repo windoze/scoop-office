@@ -2,6 +2,9 @@ import { fontPicker, syncFont } from "./type-controls.mjs";
 import { createHome, exportFile } from "./home.mjs";
 import { createWorkspace, documentFormat, documentName, familyOf } from "./workspace.mjs";
 import { textConnections } from "./text-sources.mjs";
+import { createAssistant } from "./assistant.mjs";
+import { createCollaboration } from "./collaboration.mjs";
+import { createPrinter } from "./print.mjs";
 import { Session, screenCachePages } from "./session.mjs";
 import { decorate } from "./icons.mjs";
 
@@ -12,12 +15,23 @@ const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 for (const element of document.querySelectorAll("[data-icon]")) decorate(element);
 
-let savedHistoryId = "0";
+let savedHistoryId = "0", savedCollaborationVersion = "0";
+let wordLiteFile = false;
 let state, changed = false, reading = false, current = 0, scale = 1;
 let fit = small.matches, timer, fileBusy = false, composing = false;
 let stopped = false;
-const session = new Session({ progress, complete, ink, fail, warn: notify });
-const call = (kind, text = "", args = [], data = "") => session.request({kind, text, args, data});
+const session = new Session({ progress, complete, ink, fail, warn: notify,
+  presenceChanged: () => { if (state && !stopped) refreshGeometry(); },
+  readingPoint: () => {
+    if (!state || workspace.current !== "text" || !viewport.clientHeight) return;
+    const top = viewport.scrollTop;
+    if (state.readingPoint?.navigation === navigation && state.readingPoint.top === top)
+      return state.readingPoint;
+    return { top, navigation, args:[current, Math.max(0, top - inset), pageHeight, viewport.clientHeight] };
+  },
+});
+const call = (kind, text = "", args = [], data = "", allowed) =>
+  session.request({kind, text, args, data}, allowed);
 function notify(message) {
   clearTimeout(timer);
   $("toast").textContent = message;
@@ -27,6 +41,7 @@ function notify(message) {
 function fail(error) {
   if (stopped) return;
   stopped = true;
+  assistant.release(true);
   $("status").textContent = "加载失败";
   $("loading").hidden = false;
   $("loading").textContent = "请使用支持 WebAssembly GC 的新版浏览器，检查网络并刷新。";
@@ -36,14 +51,16 @@ const workspace = createWorkspace({
   notify, call, status, focus: focusEditor, reading: () => reading,
   wordHistory: redo => action(redo ? "重做" : "撤销"),
   wordChanged: () => changed, onSwitch: kind => {
+    assistant.resume();
     if (kind === "text") { updateControls(); resize(); schedule(); }
     else ime.blur();
   }
 });
+let collaboration;
 const wordSources=textConnections({
   call,apply,version:()=>state?.generation,
   diagnose:payload=>session.view.run({kind:"diagnose",data:JSON.stringify(payload)}),
-  blocked:()=>!state||reading||fileBusy||composing||stopped||workspace.current!=="text"
+  blocked:()=>!state||reading||fileBusy||composing||stopped||collaboration?.offline||workspace.current!=="text"
 });
 export const connectText=wordSources.connect;
 export function connectWorkbook(source,access){
@@ -53,9 +70,32 @@ export function connectWorkbook(source,access){
 export function connectPresentation(source, access) {
   return workspace.connectPresentation(source, access);
 }
+const assistant = createAssistant({
+  call, apply, focus:focusEditor,
+  onOpen: () => collaboration?.close(),
+  viewVersion: id => collaboration?.inspectVersion(id),
+  handoff: action => collaboration.handoff(action),
+  refreshActivity: () => collaboration.refresh(),
+  refreshGeometry,
+  editor: () => ({
+    selected: state?.selected || "", division:collaboration?.division, taken:collaboration?.taken,
+    editing: document.activeElement === ime, busy:fileBusy || workspace.busy || stopped || !!collaboration?.offline, reading, composing,
+    active: workspace.current === "text" && $("home").hidden && !stopped,
+  }),
+});
+collaboration = createCollaboration({
+  call, apply, focus: focusEditor, save: () => save("save"),
+  editor: () => ({ active: workspace.current === "text" && !stopped,
+    busy: fileBusy || workspace.busy || stopped, reading, composing }),
+  pauseSources: () => { assistant.release(); wordSources.revoke(); },
+  updateAssistant: () => assistant.update(),
+  invite: () => assistant.invite(),
+});
 const home = createHome({ workspace, focus:focusEditor, status, notify, onOpen:openFile,
+  onVisibility: () => assistant.resume(),
   reset: key => key === "text" ? replaceDocument("new") : workspace.reset(true, key)
 });
+const printDocument = createPrinter({ workspace, notify, enabled: () => !!state && !fileBusy && !composing && !stopped });
 call("state").then(async result => {
   apply(result, true);
   $("loading").hidden = true;
@@ -68,13 +108,15 @@ call("state").then(async result => {
   if (!small.matches) focusEditor();
 }).catch(error => fail(error.message));
 function focusEditor() {
-  if (home.visible || !state || workspace.current !== "text" || $("prompt").open || fileBusy) return;
+  if (home.visible || !state || workspace.current !== "text" || document.querySelector("dialog[open]") || fileBusy) return;
   placeInput();
   ime.focus({ preventScroll: true });
 }
 function status() {
   const dirty = workspace.dirty();
   const busy = fileBusy || workspace.busy;
+  assistant.update();
+  collaboration.controls();
   $("go-home").disabled = busy;
   $("switches").inert = busy;
   $("surface").inert = busy;
@@ -86,10 +128,14 @@ function status() {
 }
 function apply(next, reset = false, reveal = false) {
   const redraw = next.generation !== state?.generation;
+  const committed = !reset && next.revision !== state?.revision;
   const wasDirty = changed;
   // Raster generations are monotonic even when undo returns to the saved node.
-  if (reset || !state) savedHistoryId = next.historyId;
-  changed = next.historyId !== savedHistoryId;
+  if (reset || !state) {
+    savedHistoryId = next.historyId;
+    savedCollaborationVersion = next.collaborationVersion;
+  }
+  changed = next.historyId !== savedHistoryId || next.collaborationVersion !== savedCollaborationVersion;
   if (changed) workspace.setSample(false);
   next.count = reset ? 1 : state.count;
   // A new file has no trusted extent. An edit does: retain the last
@@ -98,7 +144,12 @@ function apply(next, reset = false, reveal = false) {
   next.complete = !redraw && state.complete;
   next.closed = redraw ? 0 : state.closed;
   next.reveal = reveal;
+  if (!redraw && !reveal && !reset) next.readingPoint = state?.readingPoint;
   state = next;
+  collaboration.changed(reset, committed);
+  if (committed) {
+    wordSources.committed();
+  }
   if (reset) {
     current = 0;
     viewport.scrollTo(0, 0);
@@ -130,6 +181,7 @@ function updateSelection(){
   const text=state.selected||"";
   if(text===lastSelection)return;
   lastSelection=text;
+  assistant.update();
   const hint=$("selected-count");
   hint.hidden=!text;
   if(!text)return;
@@ -167,13 +219,18 @@ async function complete(result) {
   const top = viewport.scrollTop, page = current;
   const initial = bitmaps.get(page);
   let correction;
-  if (initial?.generation === result.generation && initial.preview) {
+  const held = state.readingPoint;
+  if (held && held.navigation === navigation && held.top === top) {
+    try { correction = await session.restoreReading(held, pageHeight, viewport.clientHeight); }
+    catch { /* Keep the current scroll offset if this line no longer exists. */ }
+  } else if (initial?.generation === result.generation && initial.preview) {
     try {
       correction = await session.correction(page, Math.max(0, top - inset), pageHeight, viewport.clientHeight);
     } catch (error) { notify(error.message); }
   }
   if (result.generation !== state.generation) return;
-  const follow = current === page && viewport.scrollTop === top;
+  const follow = current === page && viewport.scrollTop === top && (!held || held.navigation === navigation);
+  state.readingPoint = undefined;
   state.confirmed = state.complete = true;
   state.count = state.closed = result.count;
   if (pages.length !== result.count) syncPages(false);
@@ -242,6 +299,7 @@ async function refreshGeometry() {
 function showGeometry(owner, result) {
   owner.caret = result.caret;
   owner.boxes = result.boxes;
+  owner.presence = result.presence;
   overlay();
   revealCaret(owner, result.caret);
 }
@@ -351,6 +409,7 @@ function resize() {
   paper.style.setProperty("--page-width", state.width * scale + "px");
   paper.style.setProperty("--page-height", pageHeight + "px");
   $("thumbs").style.setProperty("--page-ratio", ratio);
+  if (state.presence?.length) overlay();
   $("scale").textContent = Math.round(scale * 100) + "%";
   $("zoom").value = Math.round(scale * 100);
   $("fit").classList.toggle("active",!!fit&&fit!=="page");
@@ -406,7 +465,7 @@ function schedule() {
     const top = viewport.scrollTop - inset;
     const next = clamp(Math.floor((top + Math.min(viewport.clientHeight, pageHeight) * .5 + gap / 2) /
       (pageHeight + gap)), 0, pages.length - 1);
-    if (current !== next) markPage(next);
+    if (current !== next) { markPage(next); refreshGeometry(); }
     placeInput();
     paint(top);
   });
@@ -499,7 +558,7 @@ async function paint(top) {
   if (i === undefined) return;
   rendering.add(exact);
   try {
-    const withCaret = i === current;
+    const withCaret = i === current, requestedGeometry = geometryTicket;
     const result = await session.render(i, generation, exact, true, withCaret);
     if (generation !== state.generation || exact !== state.complete || !pages[i]) return;
     if (!exact && !result.pixels) {
@@ -511,8 +570,9 @@ async function paint(top) {
     bitmaps.set(i, { generation, exact, ready:true, preview:result.start > 0, bodyPage:result.bodyPage });
     pages[i].sheet.dataset.raster = generation + (exact ? "-final" : "-preview");
     if (i === current) {
-      // Movement or selection can change without a new document version.
-      if (state === owner && withCaret) {
+      // A peer can move while the page is being rasterized without changing
+      // the document generation. Never supersede a newer cursor request.
+      if (state === owner && withCaret && requestedGeometry === geometryTicket) {
         geometryTicket++;
         showGeometry(owner, result);
       } else refreshGeometry();
@@ -541,8 +601,10 @@ $("thumbs").addEventListener("scroll", schedule, { passive: true });
 new ResizeObserver(resize).observe(viewport);
 small.onchange = () => { fold(small.matches); zoom(small.matches ? "fit" : 1); };
 
+// Page-relative coordinates survive zoom and sidebar resize. Markers never
+// touch the page canvas, thumbnails, export buffers or editor history.
 function overlay() {
-  for (const node of paper.querySelectorAll(".selection,.caret")) node.remove();
+  for (const node of paper.querySelectorAll(".selection,.caret,.peer-ink,.peer-caret,.peer-name")) node.remove();
   const add = (box, cls) => {
     const node = document.createElement("div");
     node.className = cls;
@@ -551,19 +613,44 @@ function overlay() {
       width: box.w * 100 / state.width + "%", height: box.h * 100 / state.height + "%",
     });
     pages[box.page]?.sheet.append(node);
+    return node;
   };
+  for (const box of state.presence ?? []) {
+    const node = add(box, box.cursor ? "peer-caret" : "peer-ink");
+    node.dataset.tone = box.tone;
+    node.setAttribute("aria-hidden", "true");
+    if (!box.cursor) continue;
+    const name = add(box, "peer-name");
+    name.dataset.tone = box.tone;
+    const space = Math.min(box.margin ?? 54, box.x) * scale - 8;
+    name.hidden = space < 23;
+    name.textContent = space < 45 && box.name === "AI 助手" ? "AI" : box.name;
+    name.style.maxWidth = Math.max(0, space) + "px";
+    name.style.transform = "translateY(" + ((box.h * scale - 17) / 2) + "px)";
+  }
   for (const box of state.boxes) add(box, "selection");
   if (state.caret) add(state.caret, "caret");
   placeInput();
 }
 function placeInput() {
   const caret = paper.querySelector(".caret");
+  const bind = $("ai-point");
+  bind.hidden = true;
   if (!caret) return;
   const rect = caret.getBoundingClientRect();
+  if (state?.selected && !composing && !reading && !drag && !fileBusy && rect.height) {
+    const view = viewport.getBoundingClientRect();
+    if (rect.top >= view.top && rect.bottom <= view.bottom && rect.left >= view.left && rect.left <= view.right) {
+      bind.style.left = clamp(rect.left, view.left + 4, view.right - 100) + "px";
+      bind.style.top = (rect.top - view.top > 42 ? rect.top - 38 : rect.bottom + 6) + "px";
+      bind.hidden = false;
+    }
+  }
   ime.style.left = clamp(rect.left, 0, innerWidth - (composing ? ime.offsetWidth : 2)) + "px";
   ime.style.top = clamp(rect.top, 0, innerHeight - 35) + "px";
 }
 let drag, latest, locating = false;
+ime.addEventListener("focus", placeInput);
 async function hit(event, extend) {
   const sheet = document.elementFromPoint(event.clientX, event.clientY)?.closest(".sheet");
   if (!sheet || !bitmaps.get(+sheet.dataset.page)?.ready) return;
@@ -590,15 +677,23 @@ paper.onpointerdown = event => {
 paper.onpointermove = event => {
   if (drag === event.pointerId && event.pointerType !== "touch") hit(event, true);
 };
-paper.onlostpointercapture = () => { drag = null; };
+paper.onlostpointercapture = () => { drag = null; placeInput(); };
 
 const type = text => { if (text) edit("type", text.replace(/\r\n?/g, "\n")); };
-ime.addEventListener("compositionstart", () => { composing = true; ime.classList.add("composing"); placeInput(); });
+ime.addEventListener("compositionstart", () => {
+  composing = true;
+  assistant.update();
+  collaboration.controls();
+  ime.classList.add("composing");
+  placeInput();
+});
 ime.addEventListener("compositionend", event => {
   composing = false;
   ime.classList.remove("composing");
   type(event.data);
   ime.value = "";
+  assistant.resume();
+  collaboration.controls();
 });
 ime.onbeforeinput = event => {
   if (event.isComposing || composing) return;
@@ -627,8 +722,14 @@ ime.oncopy = ime.oncut = event => {
 // Absolute objects use body page numbers, excluding generated contents pages.
 const command = (name, data = "") => edit("command", name, [bitmaps.get(current)?.bodyPage ?? current], data);
 document.addEventListener("keydown", event => {
-  if (event.isComposing || composing || event.keyCode === 229 || $("prompt").open) return;
+  if (event.isComposing || composing || event.keyCode === 229 || document.querySelector("dialog[open]")) return;
   const key = event.key, letter = key.toLowerCase(), mod = event.ctrlKey || event.metaKey;
+  if (mod && !event.altKey && !event.shiftKey && letter === "p") {
+    event.preventDefault();
+    menu(false);
+    printDocument(true);
+    return;
+  }
   if (workspace.current !== "text") {
     if (key === "Escape") menu(false);
     if (mod && ["s","o"].includes(letter)) {
@@ -646,7 +747,7 @@ document.addEventListener("keydown", event => {
   }
   if (mod && (["s", "o", "f"].includes(letter) || (!reading && letter === "h"))) {
     event.preventDefault();
-    if (letter === "s") save("export");
+    if (letter === "s") save(wordLiteFile || state?.collaborationVersion !== savedCollaborationVersion ? "save" : "export");
     if (letter === "o") $("source").click();
     if (letter === "f" || letter === "h") showSearch();
     if (letter === "h" && $("query").value) $("replacement").select();
@@ -795,6 +896,7 @@ tab("开始");
 $("mode").onclick = () => {
   reading = !reading;
   if(reading){
+    assistant.release();
     wordSources.revoke();
     workspace.revoke();
   }
@@ -802,6 +904,8 @@ $("mode").onclick = () => {
   $("mode").setAttribute("aria-pressed", reading);
   document.body.classList.toggle("reading", reading);
   workspace.redraw();
+  assistant.update();
+  collaboration.controls();
   updateControls();
   focusEditor();
 };
@@ -848,6 +952,7 @@ async function replaceDocument(kind, file, ext = "") {
   try {
     const data = file ? new Uint8Array(await file.arrayBuffer()) : "";
     const next = await call(kind, ext, [], data);
+    assistant.release(true);
     wordSources.revoke(true);
     if (workspace.current !== "text") workspace.show("text");
     $("formats").value = kind === "open" ? documentFormat(ext) : "docx";
@@ -855,6 +960,7 @@ async function replaceDocument(kind, file, ext = "") {
     $("name").value = file ? documentName(file, ext) :
       kind === "new" ? "未命名文档" : "河岸街区观察笔记";
     workspace.setSample(kind === "example");
+    wordLiteFile = kind === "load";
     apply(next, true);
   } catch (error) {
     notify("无法打开该文件。请检查文件格式，原文档仍然保留。");
@@ -896,7 +1002,12 @@ async function save(kind) {
     const saved = await exportFile(name, new Blob([content], { type }), notify);
     if (saved && !png) {
       savedHistoryId = result.historyId;
-      changed = state.historyId !== savedHistoryId;
+      if (source) {
+        wordLiteFile = true;
+        savedCollaborationVersion = result.collaborationVersion;
+      }
+      changed = state.historyId !== savedHistoryId || state.collaborationVersion !== savedCollaborationVersion;
+      if (!source && changed) notify("已请求下载正文。请在「协作」中下载协作稿以保留完整历史。");
     }
   } catch (error) { notify("保存失败，" + error.message); }
   finally { fileBusy = false; status(); focusEditor(); }
@@ -920,6 +1031,7 @@ $("fileMenu").onclick = event => {
   const kind = event.target.closest("[data-file]")?.dataset.file;
   menu(false);
   if (kind === "open") $("source").click();
+  else if (kind === "pdf" || kind === "print") printDocument(kind === "print");
   else if (kind === "new" || kind === "example") {
     if (workspace.current === "text") replaceDocument(kind);
     else workspace.reset(kind === "new");
@@ -929,3 +1041,4 @@ $("fileMenu").onclick = event => {
 window.onbeforeunload = event => {
   if (workspace.anyDirty()) { event.preventDefault(); event.returnValue = ""; }
 };
+window.addEventListener("pagehide", () => assistant.release(true));

@@ -7,6 +7,8 @@ import { pathToFileURL } from "node:url";
 import { checkPaging, checkPageBodies } from "./tests/paging.mjs";
 import { checkFormats } from "./tests/formats.mjs";
 import { checkInk } from "./tests/ink.mjs";
+import { checkText } from "./tests/text.mjs";
+import { checkCollaboration } from "./tests/collaboration.mjs";
 import "./tests/calculate.mjs";
 
 const root = pathToFileURL(resolve(process.argv[2], "index.html"));
@@ -107,6 +109,8 @@ try {
   assert(files >= 10);
   console.log("Verified editing, failed-open recovery and DOCX round trips", {files, pages});
   await checkFormats(run,base);
+  await checkText(run,base);
+  await checkCollaboration(run,base);
   if (process.argv.includes("--all-pages")) await checkPageBodies(run);
 } finally {
   engine.close();

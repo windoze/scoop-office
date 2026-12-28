@@ -472,17 +472,6 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
         }
     }
 
-    private fun selectUsed() {
-        var bottom = 0L
-        var right = 0L
-        for (k in p.keys()) {
-            if (k / sheetCols > bottom) bottom = k / sheetCols
-            if (k % sheetCols > right) right = k % sheetCols
-        }
-        p.select(0L, 0L)
-        p.select(bottom, right, true)
-    }
-
     private fun accept(rows: Long, columns: Long) {
         val go = state.target != SheetInput.Cell
         if (sheetComposing(state.draft)) return
@@ -537,7 +526,7 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
                     case Move(val direction, val extend) -> navigate(direction, extend)
                     case Delete(_) -> book.clear()
                     case DeleteSelection -> book.clear()
-                    case SelectAll -> selectUsed()
+                    case SelectAll -> p.selectUsed()
                     case Copy -> clipboard.writeText(book.copyText())
 
                     case Cut -> {
@@ -596,20 +585,65 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
             return
         }
         state.finish()
+        perform(SheetTool(item.id, item.title, item.rect, fill = item.value))
+    }
+    private fun perform(item: SheetTool) {
         when (item.id) {
             case "cut" -> command(TextEditCommand.Cut)
             case "copy" -> command(TextEditCommand.Copy)
             case "paste" -> command(TextEditCommand.Paste)
             case "picture" -> insertPicture()
-            case "select" -> selectUsed()
+            case "select" -> p.selectUsed()
+            case "copyName" -> scope.nativeWindow.clipboard.writeText(p.info.name)
+            case "copyLink" -> scope.nativeWindow.clipboard.writeText(p.selected?.hyperlink ?: "")
+            case "showNote" -> state.bridge.notify(p.summary())
+            case "copyDrawingName" ->
+                scope
+                    .nativeWindow
+                    .clipboard
+                    .writeText(p.selectedChart?.title ?: p.selectedDrawing?.item?.name ?: "")
+
+            case "drawingAnchor" -> {
+                val drawing = p.selectedDrawing ?: return
+                p.select(drawing.row, drawing.column)
+            }
+
+            case "duplicateDrawing" -> {
+                val drawing = p.selectedDrawing ?: return
+                val r = drawing.row + (if (drawing.row < sheetRows - 1L) 1L else -1L)
+                val c = drawing.column + (if (drawing.column < sheetCols - 1L) 1L else -1L)
+                state.change { book.moveDrawing(r, c, true) }
+            }
+
+            case "filterCurrent" -> state.change { book.filterRows(Some(p.selected?.value ?: "")) }
             case "address" -> state.begin(SheetInput.Address, p.selection.address(), true)
             case "edit" -> state.begin(SheetInput.Cell, p.text())
             case "clear" -> state.change { book.clear() }
             case "noFill" -> state.change { book.format("fill", "") }
-            else -> activate(SheetTool(item.id, item.title, item.rect, fill = item.value))
+            else -> activate(item)
         }
         if (item.id == "add") state.firstTab = book.active
         update()
+    }
+    private fun context(event: InputEvent, frame: SheetFrame, at: Point): Boolean {
+        if (at.y < frame.grid.y - 29.0 || sheetComposing(state.draft)) return false
+        state.finish()
+        val target = frame.selectContext(at) ?: return false
+        cancelDrag()
+        area?.requestFocus()
+        if (target == SheetMenuTarget.Drawing && !book.reading && p.selectedChart?.kind != None)
+            ribbon.tab = 7L
+        update(reveal = false)
+        val owner = p
+        val stamp = state.revision
+        val source = book
+        val invoke: (String) -> Unit = { id ->
+            if (scope.isMounted && p === owner && stamp == state.revision) {
+                area?.requestFocus()
+                perform(SheetTool(id, "", frame.grid))
+            }
+        }
+        return state.bridge.contextMenu(event) { sheetCommands(source, target, invoke) }
     }
     private fun activate(t: SheetTool) {
         if (t.disabled) return
@@ -917,12 +951,9 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
         }
         if (at.x >= f.gridRight || at.y >= f.gridBottom) return
         if (f.grid.contains(at)) {
-            for (j in 0L..<p.info.drawings.size) {
-                val i = p.info.drawings.size - 1L - j
+            val i = f.drawingAt(at)
+            if (i >= 0L) {
                 val d = p.info.drawings[i]
-                if (d.chart?.kind == None && d.item.kind != "image") continue
-                val b = f.art(d)
-                if (!b.contains(at)) continue
                 p.chartIndex = i
                 if (!book.reading) {
                     if (d.chart?.kind != None) ribbon.tab = 4L
@@ -943,24 +974,15 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
             else
                 selecting = true
         } else if (at.y >= f.grid.y - 29.0 && at.y < f.grid.y && at.x >= f.grid.x) {
-            val col = f.column(at.x)
-            p.select(0L, col)
-            var last = 0L
-            for (k in p.keys())
-                if (k % sheetCols == col) last = k / sheetCols
-            p.select(last, col, true)
+            p.selectHeader(true, f.column(at.x))
         } else if (at.x < f.grid.x && at.y >= f.grid.y && at.y < f.bottom) {
-            val row = f.row(at.y)
-            var last = 0L
-            for (k in p.keys())
-                if (k / sheetCols == row) last = k % sheetCols
-            p.select(row, 0L)
-            p.select(row, last, true)
+            p.selectHeader(false, f.row(at.y))
         }
     }
 
     private fun handle(ctx: RoutedEventContext, event: InputEvent): Boolean {
         val f = frame ?: return false
+        if (officeContextClick(event)) return context(event, f, ctx.localPosition ?: return false)
         val was = book.active
         when (event) {
             case Pointer(
@@ -1039,22 +1061,6 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
                     }
                     return false
                 }
-            }
-
-            case Pointer(InputPointerEvent.Wheel(val ptr, val delta, _, _)) -> {
-                val dx = when (delta) {
-                    case Lines(val x, _) -> x * 46.0
-                    case Pixels(val x, _) -> x
-                }
-                val dy = when (delta) {
-                    case Lines(_, val y) -> y * 38.0
-                    case Pixels(_, val y) -> y
-                }
-                if (ptr.state.modifiers.shift && dx == 0.0)
-                    state.scrolling.move(f, -dy, 0.0)
-                else
-                    state.scrolling.move(f, -dx, -dy)
-                return true
             }
 
             case TextCommand(val cmd) -> {

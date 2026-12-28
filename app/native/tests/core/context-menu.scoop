@@ -1,0 +1,63 @@
+package scoop.office.app
+
+import scoop.platform.system.OperatingSystem
+import scoop.platform.system.operatingSystem
+import scoop.platform.time.MonotonicTimeSource
+import scoop.surface.*
+import scoop.test.*
+import scoop.window.*
+
+@Test
+private class OfficeContextTest {
+    @Test fun groupsAndShortcutsFollowTheCommand() {
+        val menu = OfficeContextMenu()
+        menu.separator()
+        menu.item("复制", false) {}
+        menu.separator()
+        menu.separator()
+        menu.item("添加链接", command = "链接") {}
+        menu.item("清除格式", command = "clearStyle") {}
+        menu.item("从当前页放映") {}
+        menu.separator()
+        assertEquals(4L, menu.items.size)
+        assertFalse(menu.items[0L].enabled)
+        assertFalse(menu.items[0L].divide)
+        assertEquals(ShortcutKey.Logical(LogicalKey.Character("c")), menu.items[0L].shortcut!!.key)
+        assertTrue(menu.items[0L].shortcut!!.modifiers.primary)
+        assertTrue(menu.items[1L].divide)
+        assertEquals(ShortcutKey.Logical(LogicalKey.Character("k")), menu.items[1L].shortcut!!.key)
+        assertTrue(menu.items[1L].shortcut!!.modifiers.primary)
+        assertFalse(menu.items[2L].divide)
+        assertTrue(menu.items[2L].shortcut?.modifiers == None)
+        val play = menu.items[3L].shortcut!!
+        assertEquals(ShortcutKey.Logical(LogicalKey.Named(NamedKey.F5)), play.key)
+        assertTrue(play.modifiers.shift)
+        assertFalse(play.modifiers.primary)
+    }
+
+    @Test fun onlyThePlatformContextPressOpensAMenu() {
+        val time = InputTime.Observed(MonotonicTimeSource.now())
+        val sides = ModifierSides(None, None)
+        val mods = Modifiers(false, false, false, false, false, false, sides, sides, sides, sides)
+        fun click(button: MouseButton, state: ElementState, control: Boolean): Boolean {
+            val input = PointerState(
+                LogicalPosition(24.0, 48.0),
+                PhysicalPosition(48.0, 96.0),
+                2.0,
+                mods.{control: control},
+                time
+            )
+            return officeContextClick(
+                InputEvent
+                    .Pointer(InputPointerEvent.Button(InputPointer(input, time), button, state, 1))
+            )
+        }
+        assertTrue(click(MouseButton.Right, ElementState.Pressed, false))
+        assertFalse(click(MouseButton.Right, ElementState.Released, false))
+        assertFalse(click(MouseButton.Left, ElementState.Pressed, false))
+        assertEquals(
+            operatingSystem == OperatingSystem.Darwin,
+            click(MouseButton.Left, ElementState.Pressed, true)
+        )
+    }
+}

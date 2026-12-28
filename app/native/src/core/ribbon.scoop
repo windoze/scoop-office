@@ -23,6 +23,7 @@ internal fun commandHint(title: String): String {
         case "另存为" -> shifted + "S"
         case "打印" -> primary + "P"
         case "导出 PDF" -> shifted + "P"
+        case "导航窗格" -> shifted + "L"
         case "协作" -> shifted + "K"
         case "AI 助手" -> shifted + "A"
         case "收起 AI" -> shifted + "A"
@@ -442,21 +443,10 @@ internal class OfficeBand(val width: Double, val accent: Color, val soft: Color)
 // never become an edit in the document hidden underneath.
 internal class OfficeRibbon(private val scope: ComponentScope) {
     var tab = 0L
-    private val area = scope
-        .createArea(focusable = true) { ctx, event ->
-            if (ctx.phase == RoutedPhase.Notification) {
-                when (event) {
-                    case Pointer(InputPointerEvent.Left(_)) ->
-                        if (hot != "") {
-                            hot = ""
-                            scope.requestFrame()
-                        }
-                    case _ -> Unit
-                }
-            }
-        }
+    private val area = scope.createArea(focusable = true)
+    private val hover = officeToolHover(scope, area)
+    private val hot: String get() = hover.id
     private val icons = scope.resource { OfficeIcons() }
-    private var hot = ""
     private var opened: BarItem? = None
     private var list: Array<BarItem> = []
     private var query = ""
@@ -487,7 +477,7 @@ internal class OfficeRibbon(private val scope: ComponentScope) {
         first = 0L
         cursor = 0L
         query = ""
-        hot = ""
+        hover.clear()
     }
     private fun dismiss() {
         clear()
@@ -628,11 +618,7 @@ internal class OfficeRibbon(private val scope: ComponentScope) {
             }
             return
         }
-        val id = band!!.hit(p)?.id ?: ""
-        if (hot != id) {
-            hot = id
-            scope.requestFrame()
-        }
+        hover.move(band!!.hit(p)?.id ?: "")
     }
     private fun keyDown(key: KeyEvent) {
         val current = opened ?: return

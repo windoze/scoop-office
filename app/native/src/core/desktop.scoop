@@ -9,7 +9,7 @@ import scoop.ui.*
 import scoop.ui.style.ThemeSource
 import scoop.window.*
 
-internal val officeTheme = ThemeSource(sheetScrollTheme())
+internal val officeTheme = ThemeSource(officePlatformTheme())
 
 /** Discover and decode system faces while the platform creates the window.
  * Only the immutable font template moves to the UI thread. */
@@ -132,6 +132,10 @@ internal class Desktop(
     var event: (ActiveApplication, ApplicationEvent) -> Unit = { _, _ -> Unit }
     var release: () -> Unit = {}
     var ui: UiWindow? = None
+    // Desktop windows may already be displaying a lightweight launch view.
+    var mountRoot: ((ComponentScope) -> Component) -> Unit = { create ->
+        ui = host.attach(window, create)
+    }
     // Single-window hosts keep their existing in-place document navigation.
     var openWindow: ((Desktop) -> Unit) -> Boolean = { _ -> false }
     var currentFile: Path? = None
@@ -149,6 +153,7 @@ internal class Desktop(
 
 internal struct OfficeMenuState(
     val document: Boolean,
+    val text: Boolean,
     val available: Boolean,
     val editable: Boolean,
     val preview: Boolean,

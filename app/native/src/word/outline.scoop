@@ -3,6 +3,8 @@ package scoop.office.app
 import scoop.document.editor.*
 import scoop.graphics.*
 import scoop.ui.*
+import scoop.surface.*
+import scoop.window.*
 import scoop.ui.component.*
 import scoop.ui.component.tabs as navigationTabs
 import scoop.ui.style.Insets
@@ -179,6 +181,30 @@ internal class WordOutline(initial: Story) : Closeable {
         lastTab = tab
     }
 
+    fun menu(bridge: OfficeBridge, event: InputEvent, navigation: WordNavigation): Boolean {
+        val treeVisible = selected.value == Some(0)
+        val parents = ArrayList<ViewKey>()
+        if (treeVisible) {
+            for (i in 0L..<headings.size) {
+                val key = ViewKey.Number(i)
+                if (entries.data.node(key)?.expandable == Some(true)) parents.add(key)
+            }
+        }
+        val model = this
+        return bridge
+            .contextMenu(event) {
+                item("目录", !treeVisible) { model.selected.value = Some(0) }
+                item("页面缩略图", treeVisible) { model.selected.value = Some(1) }
+                if (parents.size > 0L) {
+                    separator()
+                    item("全部展开") { val _ = model.entries.setExpanded(parents.toArray()) }
+                    item("全部折叠") { val _ = model.entries.setExpanded([]) }
+                }
+                separator()
+                item("收起导航窗格") { navigation.setVisible(false) }
+            }
+    }
+
     fun panel(navigation: WordNavigation, density: Double): View {
         val room = if (extent.value > 48.0) extent.value - 48.0 else 0.0
         val model = this
@@ -234,13 +260,13 @@ internal class WordOutline(initial: Story) : Closeable {
                 .row {
                     this.padding = Insets(top = 6.0, right = 9.0)
                     this
-                        .sidebarTrigger(model.open.binding()) {
+                        .sidebarTrigger(navigation.visibility) {
                             this.theme = Some(officeTheme)
                             this.semantics = ComponentSemantics(name = Some("收起导航窗格"))
                         }
                 }
         }
-        return sidebar(open.binding(), content) {
+        return sidebar(navigation.visibility, content) {
             this.theme = Some(officeTheme)
             // Sidebar scales this value with the theme. The desk uses logical points.
             this.width = navigationWidth / density
@@ -270,28 +296,88 @@ private class NavigationPanel(private val props: Props<WordNavigation>, scope: C
 /** The desk retains one IME and full-width ribbon. Inline objects remain its own children. */
 internal fun wordWorkspace(desk: View, navigation: WordNavigation): View = element(
     navigation, { props, mount -> WordWorkspaceLayout(props, mount) },
-    [component(navigation, { current, mount -> NavigationPanel(current, mount) }), desk]
+    [
+        component(navigation, { current, mount -> NavigationPanel(current, mount) }),
+        desk,
+        sidebarTrigger(navigation.visibility) {
+            this.theme = Some(officeTheme)
+            this.variant = ButtonVariant.Outline
+            this.semantics = ComponentSemantics(name = Some("打开" + commandHint("导航窗格")))
+        }
+    ]
 )
 
 private class WordWorkspaceLayout(private val props: Props<WordNavigation>, scope: ComponentScope) :
     Element<Unit>(scope) {
+    private var near = false
+    private var height = 0.0
+    private val area = scope.createArea { ctx, event -> observe(ctx, event) }
+    init {
+        area.scope.captureHandler = { ctx, event -> observe(ctx, event) }
+        scope.routeChildren(area)
+    }
+    private fun reveal(value: Boolean) {
+        if (near == value) return
+        near = value
+        scope.requestLayout()
+    }
+    private fun observe(ctx: RoutedEventContext, event: InputEvent) {
+        if (ctx.phase == RoutedPhase.Notification) {
+            when (event) {
+                case Pointer(InputPointerEvent.Left(_)) -> reveal(false)
+                else -> Unit
+            }
+            return
+        }
+        if (ctx.phase != RoutedPhase.Capture && ctx.phase != RoutedPhase.Target) return
+        val at = ctx.localPosition ?: return
+        val nav = props.value
+        val width = nav.rail(nav.width)
+        val y = at.y - nav.top
+        when (event) {
+            case Pointer(InputPointerEvent.Moved(_)) ->
+                reveal(width <= 0.0 && at.x >= 0.0 && at.x < 80.0 && y >= 0.0 && y < 64.0)
+            else ->
+                if (officeContextClick(event) &&
+                    at.x >=
+                    0.0 &&
+                    at.x <
+                    width &&
+                    y >=
+                    0.0 &&
+                    y <
+                    height
+                ) {
+                    val bridge = nav.bridge ?: return
+                    if (nav.outline.menu(bridge, event, nav)) ctx.consume()
+                }
+        }
+    }
     public override fun measure(context: MeasureContext, constraints: Constraints): LayoutResult<
         Unit
     > {
         val navigation = props.value
         val size = constraints.workspaceSize(970.0, 930.0)
+        navigation.width = size.width
         val _ = context.measureChild(1L, Constraints.tight(size))
         context.placeChild(1L, Point(0.0, 0.0))
         val width = navigation.rail(size.width)
-        val height = size.height - navigation.top - statusHeight
+        height = size.height - navigation.top - statusHeight
         if (width > 0.0 && height > 0.0) {
+            near = false
             val _ = context.measureChild(0L, Constraints.tight(Size(width, height)))
             context.placeChild(0L, Point(0.0, navigation.top))
         } else
             context.skipChild(0L)
+        if (near && width <= 0.0 && height >= 40.0 && size.width >= 41.0) {
+            val _ = context.measureChild(2L, Constraints.tight(Size(32.0, 32.0)))
+            context.placeChild(2L, Point(9.0, navigation.top + 8.0))
+        } else
+            context.skipChild(2L)
         return LayoutResult(LayoutMetrics(size), Unit)
     }
     public override fun scene(context: SceneContext, layout: Unit) {
+        context.place(area, Rect(0.0, 0.0, context.size.width, context.size.height))
         context.children()
     }
 }

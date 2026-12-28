@@ -1,0 +1,216 @@
+package scoop.office.app
+
+import scoop.graphics.Point
+import scoop.office.xlsx.*
+
+internal enum SheetMenuTarget {
+    Cells, Row, Column, Corner, Tab, Drawing
+}
+
+internal fun SheetFrame.drawingAt(at: Point): Long {
+    for (j in 0L..<p.info.drawings.size) {
+        val i = p.info.drawings.size - 1L - j
+        val d = p.info.drawings[i]
+        if ((d.chart?.kind != None || d.item.kind == "image") && art(d).contains(at)) return i
+    }
+    return -1L
+}
+
+/** Header gestures select a finite range of cells, even on a sparse worksheet. */
+internal fun SheetPage.selectHeader(column: Boolean, index: Long, preserve: Boolean = false) {
+    val region = selection
+    val first = if (column) region.column else region.row
+    val last = if (column) region.lastColumn else region.lastRow
+    val start = if (column) region.row else region.column
+    val end = if (column) region.lastRow else region.lastColumn
+    var extent = 0L
+    for (k in keys()) {
+        val r = k / sheetCols
+        val c = k % sheetCols
+        if (column && c == index && r > extent) extent = r
+        if (!column && r == index && c > extent) extent = c
+    }
+    chartIndex = -1L
+    if (preserve && index >= first && index <= last && start == 0L && end >= extent) return
+    if (column) {
+        select(0L, index)
+        select(extent, index, true)
+    } else {
+        select(index, 0L)
+        select(index, extent, true)
+    }
+}
+
+internal fun SheetPage.selectUsed() {
+    var bottom = 0L
+    var right = 0L
+    for (k in keys()) {
+        if (k / sheetCols > bottom) bottom = k / sheetCols
+        if (k % sheetCols > right) right = k % sheetCols
+    }
+    select(0L, 0L)
+    select(bottom, right, true)
+}
+
+/** Resolve the target before opening the menu. Formula and address fields, the
+ * ribbon and scrollbar tracks keep their own native pointer handling. */
+internal fun SheetFrame.selectContext(at: Point): SheetMenuTarget? {
+    for (tool in tools)
+        if (tool.id == "sheet" && tool.bounds.contains(at)) {
+            book.active = tool.tabIndex
+            return Some(SheetMenuTarget.Tab)
+        }
+    if (at.x < 0.0 || at.y < grid.y - 29.0 || at.x >= gridRight || at.y >= gridBottom) return None
+    if (at.y < grid.y && at.x < grid.x) {
+        p.selectUsed()
+        return Some(SheetMenuTarget.Corner)
+    }
+    if (at.y < grid.y) {
+        p.selectHeader(true, column(at.x), true)
+        return Some(SheetMenuTarget.Column)
+    }
+    if (at.x < grid.x) {
+        p.selectHeader(false, row(at.y), true)
+        return Some(SheetMenuTarget.Row)
+    }
+    p.chartIndex = drawingAt(at)
+    if (p.chartIndex >= 0L) return Some(SheetMenuTarget.Drawing)
+    val r = row(at.y)
+    val c = column(at.x)
+    val merged = p.merge(r, c)
+    if (!p.selection.includes(merged?.row ?: r, merged?.column ?: c)) p.select(r, c)
+    return Some(SheetMenuTarget.Cells)
+}
+
+internal fun OfficeContextMenu.sheetCommands(
+    book: SheetBook,
+    target: SheetMenuTarget,
+    run: (String) -> Unit
+) {
+    sheetItems(book, target, run)
+    if (!book.reading) {
+        separator()
+        item("撤销", book.history.canUndo) { run("undo") }
+        item("重做", book.history.canRedo) { run("redo") }
+    }
+}
+
+private fun OfficeContextMenu.sheetItems(
+    book: SheetBook,
+    target: SheetMenuTarget,
+    run: (String) -> Unit
+) {
+    val p = book.page
+    val editable = !book.reading
+    if (target == SheetMenuTarget.Tab) {
+        item("选中数据区") { run("select") }
+        item("复制工作表名称") { run("copyName") }
+        if (!editable) return
+        var left = false
+        var right = false
+        for (i in 0L..<book.pages.size) {
+            if (book.pages[i].info.hidden) continue
+            if (i < book.active) left = true
+            if (i > book.active) right = true
+        }
+        separator()
+        item("新建工作表") { run("add") }
+        item("重命名…") { run("renameSheet") }
+        item("复制工作表") { run("copySheet") }
+        item("左移", left) { run("sheet-moveLeft") }
+        item("右移", right) { run("sheet-moveRight") }
+        separator()
+        item("删除工作表", left || right) { run("sheet-remove") }
+        return
+    }
+    if (target == SheetMenuTarget.Drawing) {
+        val drawing = p.selectedDrawing ?: return
+        val chart = p.selectedChart
+        item("定位所在单元格") { run("drawingAnchor") }
+        if (chart?.kind != None) {
+            if (chart!!.title != "") item("复制图表标题") { run("copyDrawingName") }
+            if (!editable) return
+            separator()
+            item("编辑图表标题…") { run("chartTitle") }
+            item(if (chart!!.legend) "隐藏图例" else "显示图例") { run("legend") }
+            item(if (chart!!.dataLabels) "隐藏数据标签" else "显示数据标签") { run("labels") }
+            separator()
+            item("创建图表副本") { run("duplicateDrawing") }
+            item("删除图表") { run("remove") }
+        } else {
+            if (drawing.item.name != "") item("复制图片名称") { run("copyDrawingName") }
+            if (!editable) return
+            separator()
+            item("创建图片副本") { run("duplicateDrawing") }
+            item("删除图片") { run("clear") }
+        }
+        return
+    }
+    val selected = p.selection
+    val allowed = sheetMenuCommands(book, None, false)
+    if (editable) item("剪切", allowed.cut) { run("cut") }
+    item("复制", allowed.copy) { run("copy") }
+    if (editable) item("粘贴", allowed.paste) { run("paste") }
+    separator()
+    item("选中数据区") { run("select") }
+    if (editable) {
+        item("清除内容", allowed.deleteSelection) { run("clear") }
+        separator()
+        if (target == SheetMenuTarget.Row) {
+            item("插入行") { run("sheet-insertRows") }
+            item("删除行") { run("sheet-deleteRows") }
+            item("自动行高") { run("autoHeight") }
+        } else if (target == SheetMenuTarget.Column) {
+            item("插入列") { run("sheet-insertColumns") }
+            item("删除列") { run("sheet-deleteColumns") }
+            item("自动列宽") { run("fit") }
+        }
+    }
+    if (target != SheetMenuTarget.Cells) return
+    if (editable) {
+        item("设置数字格式…", allowed.copy) { run("customNumber") }
+        item("清除格式", allowed.copy, command = "clearStyle") { run("clearStyle") }
+        if (p.merge(p.cursor.row, p.cursor.column) != None)
+            item("取消合并") { run("merge") }
+        else if (selected.countCells > 1L) item("合并单元格") { run("merge") }
+    }
+    separator()
+    if (selected.countCells == 1L) {
+        if (p.selectedNote != None) {
+            if (editable) {
+                item("编辑批注…") { run("note") }
+                item("删除批注") { run("deleteNote") }
+            } else
+                item("查看批注") { run("showNote") }
+        } else if (editable) item("新建批注…") { run("note") }
+        val link = (p.selected?.hyperlink ?: "") != ""
+        if (editable) item(if (link) "编辑链接…" else "添加链接…") { run("hyperlink") }
+        if (link) {
+            item("复制链接") { run("copyLink") }
+            if (editable) item("移除链接") { run("unlink") }
+        }
+    }
+    if (p.validation?.kind != None) item("验证条件…") { run("validation") }
+    if (!editable) return
+    separator()
+    val filter = p.filterSelection()
+    if (selected.lastRow > selected.row) {
+        item("首列升序", allowed.copy) { run("sortAsc") }
+        item("首列降序", allowed.copy) { run("sortDesc") }
+        item("按值筛选…") { run("filterValue") }
+    } else if (selected.countCells == 1L && filter.lastRow > filter.row) {
+        if (p.cursor.row > filter.row) item("按此值筛选") { run("filterCurrent") }
+        for (prior in p.info.filters)
+            if (prior.column == selected.column) {
+                item("清除本列筛选") { run("filter-remove") }
+                break
+            }
+    }
+    if (p.info.autoFilter != "") item("清除筛选") { run("filterClear") }
+    if (p.info.pivots.size == 1L) {
+        separator()
+        item("透视字段…") { run("designPivot") }
+        item("切片器…") { run("slicePivot") }
+        item("刷新透视表") { run("pivot-refresh") }
+    }
+}

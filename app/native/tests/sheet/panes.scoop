@@ -4,9 +4,61 @@ import scoop.collections.*
 import scoop.graphics.*
 import scoop.office.xlsx.*
 import scoop.test.*
+import scoop.ui.component.*
 
 @Test
 private class SheetPaneTests {
+    @Test
+    fun sheetTracksAndElasticPresentationRespectTheFrozenSplit() {
+        val book = SheetBook(sheetExample(true))
+        book.freeze(1L, 1L)
+        val f = SheetFrame(Size(960.0, 650.0), book, 0L, 15.0)
+        val scroll = SheetScrolling()
+        val behavior = scroll.options.scrollbarBehavior
+        assertEquals(ScrollbarPreset.Static, behavior.preset)
+        assertEquals(ScrollbarPlacement.Gutter, behavior.placement)
+        assertEquals(Some(true), behavior.showTrack)
+        assertTrue(scroll.extendsRange(f, 0.0, 2.0 * f.grid.height))
+        assertFalse(scroll.extendsRange(f, -40.0, -40.0))
+        val a1 = XlsxMerge(0L, 0L, 0L, 0L)
+        val b2 = XlsxMerge(1L, 1L, 1L, 1L)
+        val fixed = f.box(a1)
+        val before = f.box(b2)
+        val zero = Point(0.0, 0.0)
+        f.present(zero, Point(24.0, 42.0))
+        assertEquals(fixed, f.box(a1))
+        assertEquals(before.x + 24.0, f.box(b2).x)
+        assertEquals(before.y + 42.0, f.box(b2).y)
+        assertEquals(1L, f.row(f.box(b2).y + 4.0))
+        assertEquals(1L, f.column(f.box(b2).x + 4.0))
+        assertEquals(1L, f.row(before.y + 3.0))
+        assertEquals(1L, f.column(before.x + 3.0))
+        assertEquals(0.0, book.page.left)
+        assertEquals(0.0, book.page.top)
+        f.present(zero, zero)
+        assertEquals(before, f.box(b2))
+        assertTrue(book.page.go("XFD1048576"))
+        f.reveal()
+        val edge = Point(book.page.left, book.page.top)
+        assertFalse(scroll.extendsRange(f, 30.0, 30.0))
+        f.present(edge, Point(-15.0, -18.0))
+        f.reveal()
+        assertEquals(edge, Point(book.page.left, book.page.top))
+        assertEquals(fixed, f.box(a1))
+        assertEquals(
+            f.gridRight - 15.0,
+            f.box(book.page.currentBox()).x + f.box(book.page.currentBox()).width
+        )
+        val hidden = XlsxSheet(
+            "Data", rows = [XlsxRow(0L, hidden = true)], columns = [
+                XlsxColumn(0L, 0L, hidden = true)
+            ]
+        )
+        val other = SheetFrame(f.size, SheetBook(XlsxWorkbook([hidden])), 0L)
+        assertEquals(1L, other.column(other.grid.x - 3.0))
+        assertEquals(1L, other.row(other.grid.y - 3.0))
+    }
+
     @Test
     fun frozenRegionsUseTheSameCoordinatesForScrollingPickingAndDragging() {
         val book = SheetBook(sheetExample(true))

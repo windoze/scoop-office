@@ -17,6 +17,10 @@ import { checkCollaborationPanel } from "../app/web/tests/collaboration.mjs";
 import printing from "../app/web/tests/print.mjs";
 import { sheetRibbon } from "../app/web/tests/sheet-ribbon.mjs";
 import { sheetAnalysis } from "../app/web/tests/sheet-analysis.mjs";
+import { wordContext } from "../app/web/tests/word-context.mjs";
+import { sheetContext } from "../app/web/tests/sheet-context.mjs";
+import { slidesContext } from "../app/web/tests/slides-context.mjs";
+import { wordScroll } from "../app/web/tests/word-scroll.mjs";
 import { wordNavigation } from "../app/web/tests/word-navigation.mjs";
 import { slidesRibbon, slideCompatibility } from "../app/web/tests/slides-ribbon.mjs";
 import { wordRibbon, wordInsert, wordChanges } from "../app/web/tests/word-ribbon.mjs";
@@ -50,7 +54,7 @@ try {
     await writeFile(join(work,name),gunzipSync(await readFile("app/web/tests/fixtures/" + name + ".gz")));
   }
   process.chdir(work);
-  browser = await chromium.launch({ channel:"chrome", timeout:0 });
+  browser = await chromium.launch({ channel:"chrome", ignoreDefaultArgs:["--hide-scrollbars"], timeout:0 });
   const url = "http://127.0.0.1:" + server.address().port + "/index.html";
   async function checkPage(test) {
     const context = await browser.newContext({ viewport:{width:1366,height:900} });
@@ -75,7 +79,7 @@ try {
       await context.close();
     }
   }
-  for (const test of [wordRibbon, fileMenu, fileAccess, workspaceAssistant, wordInsert, wordChanges, slidesRibbon, slideCompatibility, wordNavigation, wordProof, sheetRibbon, sheetAnalysis, wordDrag, sheetDrag, slidesDrag, panelHistory, presentation])
+  for (const test of [wordRibbon, fileMenu, fileAccess, workspaceAssistant, wordInsert, wordChanges, slidesRibbon, slideCompatibility, wordNavigation, wordScroll, wordProof, sheetRibbon, sheetAnalysis, wordDrag, sheetDrag, slidesDrag, panelHistory, presentation, wordContext, sheetContext, slidesContext])
     await checkPage(test);
   await checkPage(async editing => {
     await checkCollaborationPanel(editing, url);

@@ -62,6 +62,7 @@ def stage(project, pane=None, local_window=None):
     if (project / "platform").exists():
         shutil.rmtree(project / "platform")
     shutil.copytree(APP / "platform", project / "platform")
+    shutil.copyfile(ROOT / "packaging/icon.png", project / "platform/desktop/icon.png")
     (project / "headers/gtk").mkdir(parents=True, exist_ok=True)
     shutil.copytree(ROOT / "app/workspace", project / "src/workspace")
     shutil.copyfile(ROOT / "app/assistant/client.scoop", project / "src/assistant-client.scoop")

@@ -109,7 +109,8 @@ export async function sheetRibbon(page, url) {
   await click('[data-property="wrap"]');
   const wrapped = await rowHeight();
   assert(wrapped > normal);
-  const handle = await page.locator('.grid-title[data-row="1"] .sheet-resize.row').boundingBox();
+  const handle = await page.evaluate(() =>
+    document.querySelector('.grid-title[data-row="1"] .sheet-resize.row').getBoundingClientRect().toJSON());
   const x = handle.x + handle.width / 2, y = handle.y + handle.height / 2;
   await page.mouse.move(x, y);
   await page.mouse.down();
@@ -130,14 +131,23 @@ export async function sheetRibbon(page, url) {
   assert.equal(await rowHeight(), wrapped);
   await click('[data-property="wrap"]');
   assert.equal(await rowHeight(), normal);
+  // The worker can repaint the grid between calls. Measure both elements
+  // together so a detached span cannot yield a null or stale bounding box.
+  const checkVerticalText = async (transform) => {
+    const bounds = await page.evaluate(() => {
+      const cell = document.querySelector('[data-cell="F2"]');
+      const text = cell.querySelector("span");
+      return { cell:cell.getBoundingClientRect().toJSON(), text:text.getBoundingClientRect().toJSON(),
+        transform:text.style.transform };
+    });
+    assert.equal(bounds.transform, transform);
+    assert(bounds.cell.height > normal * 2 && bounds.text.width > 0 && bounds.text.height > normal);
+    assert(bounds.text.top >= bounds.cell.top && bounds.text.bottom <= bounds.cell.bottom);
+  };
   await field("#cell-rotation","90");
-  const rotated = await cell("F2").boundingBox();
-  assert(rotated.height > normal*2);
-  const text = await cell("F2").locator("span").boundingBox();
-  assert(text.y >= rotated.y && text.y+text.height <= rotated.y+rotated.height);
+  await checkVerticalText("rotate(-90deg)");
   await click("#cell-stacked");
-  assert.equal(await cell("F2").locator("span").evaluate(n => n.style.transform),"rotate(0deg)");
-  assert((await cell("F2").boundingBox()).height > normal*2);
+  await checkVerticalText("rotate(0deg)");
   await click("#reset-style");
   await field("#cell-input","");
   await go("B2");
@@ -155,12 +165,16 @@ export async function sheetRibbon(page, url) {
   await redo();
   await go("B2");
   await tab("worksheet");
-  const origin = await cell("A1").boundingBox();
+  const frozenBox = () => page.evaluate(() => document.querySelector('[data-cell="A1"]').getBoundingClientRect().toJSON());
+  const origin = await frozenBox();
   await click("#freeze-panes");
+  await scrollFrozenGrid(page, painted);
+  assert.equal(await page.inputValue("#address"), "B2");
+  assert.deepEqual(await frozenBox(), origin);
   await go("S52");
   await page.waitForFunction(() => document.querySelector(".grid-view").scrollTop > 0 &&
     document.querySelector('.grid-view [data-cell="S52"]'));
-  assert.deepEqual(await cell("A1").boundingBox(), origin);
+  assert.deepEqual(await frozenBox(), origin);
   await cell("A1").click();
   assert.equal(await page.inputValue("#address"), "A1");
   await click("#unfreeze");
@@ -412,4 +426,39 @@ export async function sheetRibbon(page, url) {
   await waitText("A1", "地区");
   assert.equal(await page.isEnabled('[data-worksheet="remove"]'), false);
   console.log("Verified clipboard, number presets, formulas, fill, sorting, charts, images, auto width and height, row, column and sheet tab actions");
+}
+
+async function scrollFrozenGrid(page, painted) {
+  const viewport = page.locator(".grid-view");
+  const { x, y, w, h, vertical, horizontal, gutter, chain } = await viewport.evaluate(grid => {
+    grid.scrollTo(0, 0);
+    const { x, y } = grid.getBoundingClientRect();
+    const style = getComputedStyle(grid);
+    return { x, y, w:grid.clientWidth, h:grid.clientHeight, gutter:style.scrollbarGutter,
+      vertical:grid.offsetWidth - grid.clientWidth, horizontal:grid.offsetHeight - grid.clientHeight,
+      chain:style.overscrollBehavior };
+  });
+  assert(vertical > 0 && horizontal > 0);
+  assert.equal(gutter, "stable");
+  assert.equal(chain, "contain");
+  const drag = async (x, y, endX, endY) => {
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(endX, endY, { steps:8 });
+    await page.mouse.up();
+    await painted();
+  };
+  const right = x + w + vertical / 2, bottom = y + h + horizontal / 2;
+  await drag(right, y + 20, right, y + h / 3);
+  assert(await viewport.evaluate(g => g.scrollTop > 0 && g.scrollLeft === 0));
+  await drag(x + 20, bottom, x + w / 3, bottom);
+  const [left, top] = await viewport.evaluate(g => [g.scrollLeft, g.scrollTop]);
+  assert(left > 0 && top > 0);
+  await page.mouse.move(x + w / 2, y + h / 2);
+  await page.mouse.wheel(180, 240);
+  await page.waitForFunction(([left, top]) => {
+    const grid = document.querySelector(".grid-view");
+    return grid.scrollLeft > left && grid.scrollTop > top;
+  }, [left, top]);
+  await painted();
 }

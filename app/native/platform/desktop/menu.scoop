@@ -4,12 +4,48 @@ import scoop.ui.*
 import scoop.ui.component.*
 import scoop.window.*
 
-private fun officeShortcut(letter: String, shift: Boolean = false): ShortcutChord = ShortcutChord(
-    ShortcutKey.Logical(LogicalKey.Character(letter)), ShortcutModifiers(
-        primary = true,
-        shift = shift
-    )
-)
+private fun NativeMenuBuilder.officeNewCommands(command: (String) -> Unit, canUse: Boolean) {
+    item(ViewKey.Text("new"), "新建窗口", { _ -> command("new") }) {
+        shortcut = Some(officeShortcut("n"))
+        enabled = canUse
+    }
+    for (i in 0L..2L) {
+        val id = "new" + i.toString()
+        item(ViewKey.Text(id), ["新建文档", "新建工作簿", "新建演示文稿"][i], { _ -> command(id) }) {
+            enabled = canUse
+            shortcut = Some(officeShortcut((i + 1L).toString()))
+        }
+    }
+    item(ViewKey.Text("open"), "打开…", { _ -> command("open") }) {
+        shortcut = Some(officeShortcut("o"))
+        enabled = canUse
+    }
+}
+
+/** Keep file commands available on macOS after the last document is closed. */
+internal class OfficeApplicationMenu(
+    private val invoke: (String) -> Unit,
+    scope: ApplicationScope
+) : ApplicationComponent(scope) {
+    public override fun render(): ApplicationContent {
+        val command = invoke
+        val menu = nativeMenu {
+            submenu(
+                ViewKey.Text("app"),
+                "Scoop Office",
+                nativeMenu {
+                    item(ViewKey.Text("about"), "关于 Scoop Office", { _ -> command("about") })
+                    separator(ViewKey.Text("quit-separator"))
+                    item(ViewKey.Text("quit"), "退出 Scoop Office", { _ -> command("quit") }) {
+                        shortcut = Some(officeShortcut("q"))
+                    }
+                }
+            )
+            submenu(ViewKey.Text("file"), "文件", nativeMenu { officeNewCommands(command, true) })
+        }
+        return ApplicationContent([nativeApplicationMenuBar(menu, ViewKey.Text("office-menu"))])
+    }
+}
 
 internal fun officeMacMenu(
     content: View,
@@ -40,21 +76,7 @@ internal fun officeMacMenu(
                     shortcut = Some(officeShortcut("h", true))
                     enabled = canUse && state.document
                 }
-                item(ViewKey.Text("new"), "新建", { _ -> command("new") }) {
-                    shortcut = Some(officeShortcut("n"))
-                    enabled = canUse
-                }
-                for (i in 0L..2L) {
-                    val id = "new" + i.toString()
-                    item(ViewKey.Text(id), ["新建文档", "新建工作簿", "新建演示文稿"][i], { _ -> command(id) }) {
-                        enabled = canUse
-                        shortcut = Some(officeShortcut((i + 1L).toString()))
-                    }
-                }
-                item(ViewKey.Text("open"), "打开…", { _ -> command("open") }) {
-                    shortcut = Some(officeShortcut("o"))
-                    enabled = canUse
-                }
+                officeNewCommands(command, canUse)
                 separator(ViewKey.Text("save-separator"))
                 item(ViewKey.Text("close"), "关闭窗口", { _ -> command("close") }) {
                     shortcut = Some(officeShortcut("w"))
@@ -112,6 +134,10 @@ internal fun officeMacMenu(
                     ViewKey.Text("read"), if (state.editable || !state.document) "只读模式" else "编辑模式",
                     { _ -> command("read") }
                 ) { enabled = canWrite }
+                item(ViewKey.Text("navigation"), "导航窗格", { _ -> command("navigation") }) {
+                    shortcut = Some(officeShortcut("l", true))
+                    enabled = canUse && state.text
+                }
                 item(ViewKey.Text("assistant"), "AI 助手", { _ -> command("assistant") }) {
                     shortcut = Some(officeShortcut("a", true))
                     enabled = canWrite

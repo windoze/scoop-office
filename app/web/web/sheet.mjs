@@ -1,5 +1,6 @@
 import { commandHint } from "./shortcuts.mjs";
 import { clipboardAction } from "./clipboard.mjs";
+import { showContextMenu } from "./context-menu.mjs";
 import { fontPicker, syncFont, fontCSS } from "./type-controls.mjs";
 import { decorate } from "./icons.mjs";
 import { measureSheet, placeCellText, fitColumn } from "./sheet-layout.mjs";
@@ -367,8 +368,9 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, ask,
     fixedWidth = w < grid.clientWidth - left ? w : 0;
     fixedHeight = h < grid.clientHeight - top ? h : 0;
   }
-  const localX = x => x - left + (x - left < fixedWidth ? 0 : grid.scrollLeft);
-  const localY = y => y - top + (y - top < fixedHeight ? 0 : grid.scrollTop);
+  const local = (p, split, offset) => p < split ? Math.max(0, p) : Math.max(split, p + offset);
+  const localX = x => local(x - left, fixedWidth, grid.scrollLeft);
+  const localY = y => local(y - top, fixedHeight, grid.scrollTop);
   function span(r, c, text, cls, width, height) {
     const el = document.createElement("div");
     el.className = cls;
@@ -415,9 +417,11 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, ask,
     const x = grid.scrollLeft,
       y = grid.scrollTop;
     split();
-    const first = rowAt(y + fixedHeight),
+    // WebKit exposes negative positions during a native boundary bounce.
+    // Keep the scrolling portion disjoint from the frozen rows and columns.
+    const first = rowAt(Math.max(0, y) + fixedHeight),
       last = rowAt(y + grid.clientHeight);
-    const from = columnAt(x + fixedWidth),
+    const from = columnAt(Math.max(0, x) + fixedWidth),
       to = columnAt(x + grid.clientWidth);
     const columns = [];
     if (fixedWidth) for (let c = 0; c < sheet.frozenColumns; c++) columns.push(c);
@@ -958,6 +962,11 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, ask,
       button.onclick = () => {
         if (s !== sheet) switchTo(i);
       };
+      button.oncontextmenu = event => {
+        if (s !== sheet) switchTo(i);
+        else focus();
+        sheetTabMenu(event);
+      };
       if (!reading) {
         button.title = "双击重命名";
         button.ondblclick = () => {
@@ -1268,22 +1277,26 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, ask,
       notify(error.message);
     }
   }
-  control("sheet-note").onclick = () => {
-    if (reading || disposed) return;
+  function openNote() {
+    if (disposed || (reading && !currentNote())) return;
     const owner = sheet, note = currentNote(), r = row, c = col;
     const dialog = host.querySelector(".sheet-note-dialog");
     const field = dialog.querySelector("textarea");
-    dialog.querySelector("h2").textContent = address(r, c) + (note ? " · 编辑批注" : " · 新建批注");
+    dialog.querySelector("h2").textContent = address(r, c) + (reading ? " · 查看批注" : note ? " · 编辑批注" : " · 新建批注");
+    field.readOnly = reading;
+    dialog.querySelector('[value="ok"]').hidden = reading;
+    dialog.querySelector('[value="cancel"]').textContent = reading ? "关闭" : "取消";
     dialog.querySelector("small").textContent = "作者 · " + (note?.author ?? "我");
     field.value = note?.text ?? "";
     dialog.returnValue = "";
     dialog.onclose = () => {
-      if (dialog.returnValue !== "ok" || disposed || owner !== sheet || r !== row || c !== col || note !== currentNote()) return;
+      if (reading || dialog.returnValue !== "ok" || disposed || owner !== sheet || r !== row || c !== col || note !== currentNote()) return;
       if (field.value !== (note?.text ?? "").replace(/\r\n?/g, "\n")) setNote(field.value);
     };
     dialog.showModal();
     field.select();
-  };
+  }
+  control("sheet-note").onclick = openNote;
   control("delete-note").onclick = () => setNote("");
   control("sheet-validation").onclick = () => {
     const owner = sheet, prior = sheet.validations, selection = range();
@@ -1447,15 +1460,15 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, ask,
   control("filter-column").onchange = () => setFilterControls(true);
   control("filter-kind").onchange = () => setFilterControls();
   control("remove-filter").onclick = () => filterRows(false,true);
-  async function filterRows(clear, remove = false) {
+  async function filterRows(clear, remove = false, targetColumn) {
     if (reading || !calculate || disposed) return;
     const target = sheet, revision = recalcId;
-    const kind = remove ? "remove" : control("filter-kind").value;
+    const kind = remove ? "remove" : targetColumn != null ? "value" : control("filter-kind").value;
     const source = kind === "icon" ? "icon" : ["font","fill"].includes(kind) ? "color" : "value";
     const selection = range();
     const box = selection[0] === selection[2] ? existingFilter() : null;
-    const filter = { index: model.active, range: box || selection, clear, kind, col: Number(control("filter-column").value),
-      value: control("filter-" + source).value };
+    const filter = { index: model.active, range: box || selection, clear, kind, col: targetColumn ?? Number(control("filter-column").value),
+      value: targetColumn == null ? control("filter-" + source).value : selected()?.value || "" };
     if (clear ? !target.autoFilter : filter.range[0] === filter.range[2]) return;
     const before = { rows: target.rows, filters: target.filters, autoFilter: target.autoFilter };
     const apply = ({ rows, filters, autoFilter }) => {
@@ -1771,8 +1784,30 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, ask,
     picking.to = picking.from + text.length;
     schedule();
   }
+  function selectHeader(header, preserve = false) {
+    let lastRow = 0, lastCol = 0;
+    for (const cell of sheet.cells) {
+      lastRow = Math.max(lastRow, cell.row);
+      lastCol = Math.max(lastCol, cell.col);
+    }
+    const [a,b,d,e] = range();
+    if (header.classList.contains("corner")) {
+      select(0, 0);
+      select(lastRow, lastCol, true, false);
+    } else if (header.dataset.column != null) {
+      const index = Number(header.dataset.column);
+      const keep = preserve && a === 0 && d >= lastRow && index >= b && index <= e;
+      select(0, keep ? b : index, false, false);
+      select(lastRow, keep ? e : index, true, false);
+    } else {
+      const index = Number(header.dataset.row);
+      const keep = preserve && b === 0 && e >= lastCol && index >= a && index <= d;
+      select(keep ? a : index, 0, false, false);
+      select(keep ? d : index, lastCol, true, false);
+    }
+  }
   grid.onpointerdown = (e) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || (e.ctrlKey && /Mac|iPhone|iPad/.test(navigator.platform))) return;
     if (!reading && document.activeElement === formula && e.target.closest(".grid-cell")) {
       const prefix = formula.value.slice(0, formula.selectionStart).trimEnd();
       if (
@@ -1827,22 +1862,7 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, ask,
         grid.setPointerCapture(e.pointerId);
         return;
       }
-      let lastRow = 0,
-        lastCol = 0;
-      for (const c of sheet.cells) {
-        lastRow = Math.max(lastRow, c.row);
-        lastCol = Math.max(lastCol, c.col);
-      }
-      if (header.classList.contains("corner")) {
-        select(0, 0);
-        select(lastRow, lastCol, true, false);
-      } else if (column) {
-        select(0, index, false, false);
-        select(lastRow, index, true, false);
-      } else {
-        select(index, 0, false, false);
-        select(index, lastCol, true, false);
-      }
+      selectHeader(header);
       return;
     }
     if (!e.target.closest(".grid-cell")) return;
@@ -2053,19 +2073,156 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, ask,
     e.clipboardData.setData("text/plain", text);
     if (e.type === "cut") editCells("clear", "剪切");
   };
-  for (const button of toolbar.querySelectorAll("[data-clipboard]")) {
-    button.onclick = async () => {
-      const owner = sheet, version = recalcId, at = range();
-      await clipboardAction(button.dataset.clipboard, {
-        read: copyText, notify,
-        valid: () => !reading && !disposed && !activeDrawing && owner === sheet &&
-          version === recalcId && sameRange(at, range()),
-        cut: () => editCells("clear", "剪切"),
-        paste: text => pasteText(text, row, col),
-      });
-      if (!disposed) focus();
-    };
+  async function clipboard(action, read = copyText) {
+    if (disposed || (reading && action !== "复制")) return;
+    const owner = sheet, version = recalcId, at = cursor();
+    await clipboardAction(action, {
+      read, notify,
+      valid: () => !reading && !disposed && !activeDrawing && owner === sheet &&
+        version === recalcId && sameRange(at, cursor()),
+      cut: () => editCells("clear", "剪切"),
+      paste: text => pasteText(text, row, col),
+    });
+    if (!disposed) focus();
   }
+  for (const button of toolbar.querySelectorAll("[data-clipboard]"))
+    button.onclick = () => clipboard(button.dataset.clipboard);
+
+  // Keep the menu bound to the cells or drawing that opened it, even if a
+  // workbook edit arrives from another source while the menu is visible.
+  function menu(event, entries) {
+    const owner = sheet, version = recalcId, at = cursor(), drawing = activeDrawing;
+    if (!reading) {
+      entries.push(null);
+      for (const [label, id] of [["撤销", "panel-undo"], ["重做", "panel-redo"]]) {
+        const button = document.getElementById(id);
+        if (button) entries.push(item(label, () => button.click(), !button.disabled));
+      }
+    }
+    showContextMenu(event, entries.map(entry => entry && {
+      ...entry,
+      action: () => {
+        if (disposed || owner !== sheet || version !== recalcId ||
+            !sameRange(at, cursor()) || activeDrawing !== drawing) return;
+        return entry.action();
+      },
+    }));
+  }
+  const item = (label, action, enabled = true) => ({ label, action, enabled });
+  const tool = (label, id, enabled = true) =>
+    item(label, () => control(id).click(), enabled && !control(id).disabled);
+  const worksheetItem = (label, operation) => item(label, () => editWorksheet(operation),
+    !!calculate && !toolbar.querySelector('[data-worksheet="' + operation + '"]').disabled);
+  const used = () => item("选中数据区", selectUsed);
+  function sheetTabMenu(event) {
+    const entries = [used(), item("复制工作表名称", () => clipboard("复制", () => sheet.name))];
+    if (!reading) entries.push(null,
+      item("新建工作表", () => tabs.querySelector('[title="添加工作表"]').click()),
+      item("重命名…", () => { tab("worksheet"); control("sheet-title").select(); }),
+      worksheetItem("复制工作表", "duplicate"),
+      worksheetItem("左移", "moveLeft"), worksheetItem("右移", "moveRight"),
+      null, worksheetItem("删除工作表", "remove"));
+    menu(event, entries);
+  }
+  function drawingMenu(event, drawing) {
+    activeDrawing = drawing;
+    position();
+    const chart = drawing.chart, name = chart ? "图表" : "图片";
+    const entries = [item("定位所在单元格", () => select(drawing.row, drawing.col))];
+    if (chart?.title || (!chart && drawing.label))
+      entries.push(item(chart ? "复制图表标题" : "复制图片名称",
+        () => clipboard("复制", () => chart?.title || drawing.label)));
+    if (!reading) {
+      if (chart) {
+        tab("design");
+        entries.push(null,
+          item("编辑图表标题…", () => control("chart-name").select()),
+          tool(chart.legend ? "隐藏图例" : "显示图例", "chart-legend"),
+          tool(chart.dataLabels ? "隐藏数据标签" : "显示数据标签", "chart-labels"));
+      }
+      entries.push(null, item("创建" + name + "副本", () => {
+        const r = drawing.row + (drawing.row < 1048575 ? 1 : -1);
+        const c = drawing.col + (drawing.col < 16383 ? 1 : -1);
+        editDrawing({ ...drawing, row: r, col: c, offsetX: 0, offsetY: 0 }, "复制", true, [r,c,r,c]);
+      }), tool("删除" + name, chart ? "delete-chart" : "delete-picture"));
+    }
+    menu(event, entries);
+  }
+  grid.oncontextmenu = event => {
+    if (disposed || drag || dragging || picking) return;
+    const art = event.target.closest("[data-drawing]");
+    const header = event.target.closest(".grid-title");
+    const cell = event.target.closest("[data-cell]");
+    if (!art && !header && !cell) return;
+    focus();
+    if (art) return drawingMenu(event, sheet.drawings[Number(art.dataset.drawing)]);
+    if (header) selectHeader(header, true);
+    else {
+      const [r,c] = parseCell(cell.dataset.cell);
+      if (!inRange(r, c, range())) select(r, c, false, false);
+      else if (activeDrawing) {
+        activeDrawing = null;
+        position();
+      }
+    }
+    const [a,b,d,e] = range(), count = (d - a + 1) * (e - b + 1), small = count <= 50000;
+    const entries = [];
+    if (!reading) entries.push(item("剪切", () => clipboard("剪切"), small));
+    entries.push(item("复制", () => clipboard("复制"), small));
+    if (!reading) entries.push(item("粘贴", () => clipboard("粘贴")));
+    entries.push(null, used());
+    if (!reading) {
+      entries.push(tool("清除内容", "clear-cells", small));
+      if (header?.dataset.row != null) entries.push(null,
+        worksheetItem("插入行", "insertRows"), worksheetItem("删除行", "deleteRows"),
+        tool("自动行高", "auto-height"));
+      else if (header?.dataset.column != null) entries.push(null,
+        worksheetItem("插入列", "insertColumns"), worksheetItem("删除列", "deleteColumns"),
+        tool("自动列宽", "auto-width"));
+    }
+    if (header) return menu(event, entries);
+    if (!reading) {
+      entries.push(null, item("设置数字格式…", () => { tab("num"); control("pattern").select(); }, small),
+        tool("清除格式", "reset-style", small));
+      const merged = !!box(row, col);
+      if (merged || count > 1) entries.push(tool(merged ? "取消合并" : "合并单元格", "merge"));
+    }
+    if (count === 1) {
+      const note = currentNote(), link = selected()?.hyperlink;
+      if (!reading || note || link) entries.push(null);
+      if (!reading || note) entries.push(item(reading ? "查看批注" : note ? "编辑批注…" : "新建批注…", openNote));
+      if (note && !reading) entries.push(tool("删除批注", "delete-note"));
+      if (!reading) entries.push(tool(link ? "编辑链接…" : "添加链接…", "sheet-link"));
+      if (link) {
+        entries.push(item("复制链接", () => clipboard("复制", () => link)));
+        if (!reading) entries.push(tool("移除链接", "clear-link"));
+      }
+    }
+    if (currentValidation()) entries.push(tool("验证条件…", "sheet-validation"));
+    if (!reading && calculate) {
+      const filter = existingFilter();
+      if (a !== d || filter || sheet.autoFilter) entries.push(null);
+      if (a !== d) entries.push(tool("首列升序", "ascending", small), tool("首列降序", "descending", small),
+        item("按值筛选…", () => {
+          tab("analysis");
+          control("filter-column").value = String(b);
+          setFilterControls(true);
+          control("filter-kind").value = "value";
+          setFilterControls();
+          control("filter-value").select();
+        }));
+      if (filter && count === 1) {
+        if (row > filter[0]) entries.push(item("按此值筛选", () => filterRows(false, false, col)));
+        if (sheet.filters?.some(f => f.col === col))
+          entries.push(item("清除本列筛选", () => filterRows(false, true, col)));
+      }
+      if (sheet.autoFilter) entries.push(tool("清除筛选", "clear-filter"));
+      if (sheet.pivots?.length === 1) entries.push(null,
+        tool("透视字段…", "design-pivot"), tool("切片器…", "pivot-slicer"), tool("刷新透视表", "refresh-pivot"));
+    }
+    menu(event, entries);
+  };
+
   function pasteText(text, firstRow, firstCol, dropped = false) {
     const items = [], str = text.replace(/\r\n?/g, "\n").replace(/\n$/, "");
     let r = firstRow, right = firstCol;

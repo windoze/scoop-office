@@ -117,7 +117,7 @@
   </header>
   <main>
     <section id="surface" aria-label="表格或演示编辑区"></section>
-    <aside aria-label="文档导航">
+    <aside id="document-nav" aria-label="文档导航">
       <div role="group" aria-label="导航视图">
         <button id="show-pages" aria-controls="thumbs" aria-pressed="true">页面<span id="total"></span></button>
         <button id="show-headings" aria-controls="headings" aria-pressed="false">目录</button>
@@ -127,6 +127,7 @@
       <select id="headings" size="12" aria-label="按标题跳转" hidden></select>
       <p id="no-headings" hidden>给段落应用“标题 1”或“标题 2”样式后，即可在这里跳转。</p>
     </aside>
+    <button type="button" id="reopen-nav" data-icon="side" aria-controls="document-nav" aria-label="打开导航窗格"></button>
     <div id="viewport" tabindex="0" aria-label="文档视图">
       <div id="paper"></div>
       <div id="loading" role="status"><div class="spin"></div>正在准备文档和中文字体…</div>
@@ -264,7 +265,7 @@
     </form>
   </main>
   <footer>
-    <button id="side" data-icon="side" title="文档导航 · 页面和目录"></button>
+    <button id="side" aria-controls="document-nav" data-icon="side" title="文档导航 · 页面和目录"></button>
     <span class="sep"></span>
     <label>第 <input id="page" inputmode="numeric" aria-label="转到页码" value="1"> / <span id="count">–</span> 页</label>
     <span class="sep"></span><span id="chars"></span><span id="selected-count" hidden></span>

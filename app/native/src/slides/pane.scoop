@@ -20,7 +20,9 @@ internal class SlidesPane(val bridge: OfficeBridge, initial: PptxPresentation) :
     val doc = DeckSession(initial) { bridge.changed() }
     var notesVisible = !bridge.reading
     val outline = SlideOutline()
-    var scroll = 0.0
+    val stripScroll = SlideScroll()
+    val noteScroll = SlideScroll()
+    val fieldScroll = SlideScroll()
     var epoch = 0L
     var delivery = 0L
     var finish: () -> Unit = {}
@@ -85,6 +87,7 @@ internal class SlidesPane(val bridge: OfficeBridge, initial: PptxPresentation) :
     public override fun view(): View = element(
         this,
         { props, scope -> SlidesCanvas(props, scope) },
+        [stripScroll.view(), noteScroll.view(), fieldScroll.view()],
         key = bridge.viewKey
     )
     public override val position: OfficePosition get() = OfficePosition(doc.page)
@@ -149,6 +152,7 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
     private var epoch = pane.epoch
     private var viewport: DeckViewport? = None
     private var reveal = true
+    private var notesPage = -1L
     private var gesture: SlideGesture? = None
     private var thumbnail: ThumbnailDrag? = None
     private var drops: DropArea? = None
@@ -247,6 +251,7 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
         ribbon.mount()
         bindPane()
         val _ = scope.focusTarget(area)
+        scope.routeChildren(area)
         host.area.scope.parent = Some(area.scope)
         area.scope.defaultAction = { ctx, event -> if (handle(ctx, event)) ctx.consume() }
     }
@@ -263,6 +268,7 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
             art.clear()
             epoch = pane.epoch
             delivery = pane.delivery
+            notesPage = -1L
             field = ""
             palette = ""
             ribbon.reset()
@@ -533,6 +539,18 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
         val change = doc.page
         val t = doc.current.transition
         when (id) {
+            case "fold" -> {
+                pane.outline.toggle(doc.current.section.id)
+                reveal = false
+            }
+
+            case "editShape" -> begin("shape")
+            case "editNotes" -> begin("notes")
+            case "homeTab" -> ribbon.tab = 0L
+            case "arrangeTab" -> ribbon.tab = 2L
+            case "designTab" -> ribbon.tab = 4L
+            case "tableTab" -> ribbon.tab = 9L
+            case "chartTab" -> ribbon.tab = 11L
             case "direction" ->
                 doc
                     .transition(
@@ -789,6 +807,40 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
         }
         repaint()
     }
+    private fun openSlideMenu(event: InputEvent, view: DeckViewport, at: Point): Boolean {
+        if (doc.playing || (field != "" && input.isComposing)) return false
+        if (!view.stage.contains(at) && !view.strip.contains(at) && !view.notes.contains(at))
+            return false
+        if (view.paletteBox?.contains(at) == Some(true)) return false
+        abortDrag()
+        if (field != "") finish()
+        val target = view.contextTarget(doc, at) ?: return false
+        if (view.templateView && view.strip.contains(at)) ribbon.tab = 3L
+        val notesVisible = pane.notesVisible
+        area.requestFocus()
+        focusStage = false
+        reveal = false
+        repaint()
+        val page = doc.current.id
+        val revision = doc.history.currentPoint
+        val selection = doc.selected
+        val reading = doc.reading
+        val session = doc
+        fun dispatch(command: String) {
+            // An edit on another port can make a pending menu stale.
+            if (!scope.isMounted || doc !== session || doc.playing || field != "") return
+            if (doc.reading != reading || doc.current.id != page || doc.selected != selection)
+                return
+            if (doc.history.currentPoint !== revision) return
+            if (command == "background") ribbon.tab = 3L
+            if (command == "color" || command == "fill") ribbon.tab = 0L
+            action(command)
+        }
+        return bridge
+            .contextMenu(event) {
+                slideCommands(target, session, notesVisible) { command -> dispatch(command) }
+            }
+    }
     private fun motion(view: DeckViewport, p: Point) {
         when (thumbnail) {
             case Some(val drag) -> {
@@ -1002,6 +1054,10 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
     private fun handle(ctx: RoutedEventContext, event: InputEvent): Boolean {
         if (ctx.target === host.area.scope) return false
         val view = viewport ?: return false
+        if (officeContextClick(event)) {
+            if (ctx.target !== area.scope) return false
+            return openSlideMenu(event, view, ctx.localPosition ?: return false)
+        }
         val wasPlaying = doc.playing
         when (event) {
             case Pointer(
@@ -1033,15 +1089,20 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
                 return gesture?.at != None || thumbnail?.origin != None
             }
 
-            case Pointer(InputPointerEvent.Wheel(_, val change, _, _)) -> {
+            case Pointer(InputPointerEvent.Wheel(_, _, val phase, val momentum)) -> {
                 val at = ctx.localPosition ?: return false
-                if (!view.strip.contains(at)) return false
-                val dy = when (change) {
-                    case Lines(_, val y) -> y * 40.0;
-                    case Pixels(_, val y) -> y
+                if (view.strip.width > 0.0 && view.strip.contains(at)) {
+                    reveal = false
+                    pane.stripScroll.wheel(ctx, phase, momentum)
+                } else if (field !=
+                    "notes" &&
+                    (view.notes.contains(at) || view.noteBody.contains(at))
+                ) {
+                    pane.noteScroll.wheel(ctx, phase, momentum)
+                } else if (field != "" && view.inputBox.contains(at)) {
+                    pane.fieldScroll.wheel(ctx, phase, momentum)
                 }
-                pane.scroll = deckClamp(pane.scroll - dy, 0.0, view.maxScroll)
-                reveal = false
+                return false
             }
 
             case Keyboard(val key) -> if (!keyDown(key)) return false
@@ -1076,21 +1137,39 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
             size,
             doc,
             pane.notesVisible,
-            pane.scroll,
+            if (reveal) pane.stripScroll.position.offset.y else 0.0,
             reveal,
             palette,
             field,
             ribbon.tab,
-            pane.outline
+            pane.outline,
+            pane.stripScroll.gutter
         )
+        fun place(index: Long, box: Rect) {
+            val inner = if (box.width > 0.0 && box.height > 0.0) box.size else Size(0.0, 0.0)
+            val _ = context.measureChild(index, Constraints.tight(inner))
+            context.placeChild(index, Point(box.x, box.y))
+        }
+        place(0L, view.strip)
+        place(1L, view.noteBody)
+        place(2L, view.inputBox)
+        if (field != "notes") view.layoutNotes(scope.defaultFonts, pane.noteScroll.gutter)
         if (field != "" && view.inputBox.width > 0.0 && view.inputBox.height > 0.0) {
-            view.measured = Some(host.measure(Constraints.tight(view.inputBox.size)))
+            val box = view.inputBox
+            var text = host.measure(Constraints.tight(box.size))
+            val width = box.width - pane.fieldScroll.gutter - 3.0
+            if (text.scrollSnapshot.maximum.y > 0.0 && width > 0.0) {
+                text.close()
+                text = host.measure(Constraints.tight(Size(width, box.height)))
+            }
+            view.measured = Some(text)
         }
         return LayoutResult(
             LayoutMetrics(size),
             view,
             {
                 view.measured?.close();
+                view.noteLayout?.close();
                 Unit
             }
         )
@@ -1098,8 +1177,29 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
     public override fun scene(context: SceneContext, view: DeckViewport) {
         if (field == "shape" && viewport?.scale != Some(view.scale)) refreshStyle = true
         viewport = Some(view)
-        pane.scroll = view.offset
+        view.offset = pane
+            .stripScroll
+            .sample(
+                view.strip, view.thumbnails.height + 4.0, if (reveal) Some(view.offset) else None
+            )
         reveal = false
+        pane.noteScroll.layout = None
+        pane.fieldScroll.layout = None
+        when (view.noteLayout) {
+            case Some(val text) -> {
+                view.noteOffset = pane
+                    .noteScroll
+                    .sample(
+                        view.noteBody, text.size.height, if (notesPage == doc.current.id)
+                            None
+                        else
+                            Some(0.0)
+                    )
+                notesPage = doc.current.id
+            }
+
+            case None -> Unit
+        }
         context.place(area, Rect(0.0, 0.0, view.size.width, view.size.height))
         val insertion = when (thumbnail) {
             case Some(val drag) -> {
@@ -1113,8 +1213,10 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
                                 thumbnail?.origin ==
                                 Some(drag.origin)
                             ) {
-                                pane.scroll = next
-                                repaint()
+                                pane
+                                    .stripScroll
+                                    .position
+                                    .scrollTo(Point(0.0, next), ScrollOrigin.User)
                             }
                         }
                 drag.insertion(doc, view)
@@ -1141,7 +1243,8 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
                 )
             }
         when (view.measured) {
-            case Some(val text) ->
+            case Some(val text) -> {
+                pane.fieldScroll.editor(context, view.inputBox, host, text.scrollSnapshot)
                 context
                     .withState { child ->
                         child.translate(view.inputBox.x, view.inputBox.y)
@@ -1152,8 +1255,11 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
                             )
                         host.scene(child, text)
                     }
+            }
+
             case None -> Unit
         }
+        context.children()
         if (doc.editable)
             ribbon.scene(context, view.band, bridge.studio, area) { item -> choose(item) }
         if (doc.playing && doc.show.running) {

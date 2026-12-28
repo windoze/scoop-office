@@ -1,0 +1,50 @@
+package scoop.office.app
+
+import scoop.surface.*
+import scoop.ui.ComponentScope
+import scoop.window.ElementState
+import scoop.window.WindowActivity
+
+/** The system can report pointer motion over an inactive window. A focus
+ * change does not move the pointer, so it need not generate a leave event. */
+internal class OfficeToolHover(initial: WindowActivity, private val redraw: () -> Unit) {
+    private var window = initial
+    private val active: Boolean get() = window.focused && window.visible && !window.occluded
+    private var current = ""
+    val id: String get() = current
+
+    fun activity(value: WindowActivity) {
+        window = value
+        if (!active) clear()
+    }
+
+    fun move(id: String) {
+        val next = if (active) id else ""
+        if (current == next) return
+        current = next
+        redraw()
+    }
+
+    fun clear() {
+        move("")
+    }
+
+    fun input(event: InputEvent) {
+        when (event) {
+            case Pointer(InputPointerEvent.Left(_)) -> clear()
+            case Pointer(InputPointerEvent.Cancelled(_, _)) -> clear()
+            case Pointer(InputPointerEvent.Button(_, _, ElementState.Pressed, _)) -> clear()
+            else -> Unit
+        }
+    }
+}
+
+internal fun officeToolHover(scope: ComponentScope, area: InputArea): OfficeToolHover {
+    val hover = OfficeToolHover(scope.nativeWindow.activity) {
+        if (scope.isMounted) scope.requestFrame()
+    }
+    val _ = scope.observeWindowActivity { value -> hover.activity(value) }
+    // Pointer.Left and Cancelled are notifications, outside the default action.
+    val _ = scope.resource { area.scope.addEventHandler { _, event -> hover.input(event) } }
+    return hover
+}

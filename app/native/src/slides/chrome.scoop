@@ -2,6 +2,7 @@ package scoop.office.app
 
 import scoop.document.editor.*
 import scoop.graphics.*
+import scoop.graphics.text.*
 import scoop.office.pptx.*
 import scoop.text.*
 
@@ -122,24 +123,18 @@ private fun drawRail(
 
                 case None -> Unit
             }
-            if (view.maxScroll > 0.0 && view.strip.height > 20.0) {
-                val h = deckClamp(
-                    view.strip.height * view.strip.height / (view.maxScroll + view.strip.height),
-                    20.0,
-                    view.strip.height
-                )
-                val y = view.strip.y + view.offset / view.maxScroll * (view.strip.height - h)
-                list
-                    .drawRoundRect(
-                        Rect(view.rail - 5.0, y, 3.5, h),
-                        2.0,
-                        2.0,
-                        Paint(Color(0.43, 0.51, 0.59, 0.4))
-                    )
-            }
-            Unit
         }
     c.drawLine(Point(view.rail, view.top), Point(view.rail, view.footer), Paint(deckEdge))
+}
+
+private fun drawSlideNotes(c: Canvas, view: DeckViewport) {
+    val text = view.noteLayout ?: return
+    val box = view.noteBody
+    c
+        .withState { layer ->
+            layer.clipRect(box)
+            layer.drawText(text, Point(box.x, box.y - view.noteOffset))
+        }
 }
 
 private fun selectionFrame(c: Canvas, view: DeckViewport, item: PptxShape) {
@@ -249,15 +244,7 @@ internal fun drawSlides(
                     Color.White,
                     true
                 )
-            studio
-                .label(
-                    c,
-                    if (doc.current.notes == "") "该页暂无备注" else doc.current.notes,
-                    24.0,
-                    y + 40.0,
-                    15.0,
-                    Color.White
-                )
+            drawSlideNotes(c, view)
         }
         return
     }
@@ -269,24 +256,7 @@ internal fun drawSlides(
         c.drawRect(box, Paint(Color.White))
         c.drawLine(Point(box.x, box.y), Point(size.width, box.y), Paint(deckEdge))
         studio.label(c, "演讲者备注", box.x + 16.0, box.y + 7.0, 12.0, deckMuted, true)
-        if (field != "notes") {
-            val note = doc.current.notes
-            c
-                .withState { notes ->
-                    notes
-                        .clipRect(
-                            Rect(box.x + 12.0, box.y + 24.0, box.width - 24.0, box.height - 28.0)
-                        )
-                    studio
-                        .label(
-                            notes, if (note == "")
-                                (if (doc.reading) "暂无备注" else "单击添加演讲者备注")
-                            else
-                                note,
-                            box.x + 16.0, box.y + 27.0, 14.0, if (note == "") deckMuted else deckInk
-                        )
-                }
-        }
+        if (field != "notes") drawSlideNotes(c, view)
     }
     c.drawLine(Point(0.0, view.top), Point(size.width, view.top), Paint(deckEdge))
     c.drawLine(Point(0.0, view.footer), Point(size.width, view.footer), Paint(deckEdge))

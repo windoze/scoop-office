@@ -22,7 +22,7 @@ internal fun mountSuite(desktop: Desktop, smoke: Boolean, reading: Boolean): Sui
     desktop.event = { app, event -> suite.event(app, event) }
     desktop.closeRequested = { suite.command("close") }
     desktop.refresh = { suite.redraw() }
-    desktop.ui = desktop.host.attach(desktop.window, { mount -> SuiteRoot(suite, mount) })
+    desktop.mountRoot { mount -> SuiteRoot(suite, mount) }
     return suite
 }
 
@@ -104,6 +104,13 @@ internal class Suite(
         redraw()
     }
     private var job: OfficeIO? = None
+    val openingWord: String
+        get() {
+            if (saving || job?.ready == None) return ""
+            val path = desktop.pendingFile ?: return ""
+            if (officeKind(officeSuffix(path)) != 0L) return ""
+            return path.fileName?.decodeUtf8Lossy() ?: officeNames[0L]
+        }
     var printFonts: FontCollection? = None
     private var printing = false
     private var exiting = false
@@ -201,6 +208,25 @@ internal class Suite(
         )
         link.exportFile = { name, ext, done -> askDialog(Some(name), [ext], done) }
         link.reading = initiallyReading
+        link.showContext = { point, menu ->
+            if (tab?.id != Some(link.documentId) || busy || prompt != "" || exiting)
+                false
+            else {
+                request = Some(
+                    { active ->
+                        if (tab?.id == Some(link.documentId)) {
+                            try {
+                                desktop.shell.showMenu(active, PopupPlacement.Pointer(point), menu)
+                            } catch (_: WindowException) {
+                                announce("无法打开快捷菜单")
+                            }
+                        }
+                    }
+                )
+                desktop.wake()
+                true
+            }
+        }
         link.saveWorkingCopy = { save(false, true) }
         link.canDrop = { tab?.id == Some(link.documentId) && canDrop }
         link.openDrop = { path -> link.canDrop() && openDrop(path) }
@@ -434,7 +460,7 @@ internal class Suite(
         request = Some(
             { active ->
                 try {
-                    desktop.shell.menu(active, box)
+                    desktop.shell.menu(active, box) { id -> command(id) }
                 } catch (_: Throwable) {
                     announce("无法打开打印菜单，请使用打印快捷键")
                 }
@@ -542,34 +568,19 @@ internal class Suite(
         }
         if (desktop.fileInUse(path, true)) return
         if (spawn { next -> next.open(path) }) return
-        announce("正在打开文件…")
+        val faces = desktop.studio.faces
         job = Some(
             OfficeIO(
                 { result ->
                     when (result) {
-                        case Collaboration(val data) -> {
-                            // Reject a damaged archive before disposing the current editor.
-                            val loaded = try {
-                                Some(openCollaboration(data, desktop.studio))
-                            } catch (_: Throwable) {
-                                announce("协作稿无法读取，请检查文件格式和版本记录")
-                                None
+                        case Collaboration(val edits) ->
+                            protect(k) {
+                                val name = path.fileName?.decodeUtf8Lossy() ?: officeNames[k]
+                                install(k, name, Some(path)) { link -> textPane(link, edits) }
+                                if (!initiallyReading) textEvents?.toggleCollaboration()
                             }
-                            when (loaded) {
-                                case Some(val edits) ->
-                                    protect(k) {
-                                        val name = path.fileName?.decodeUtf8Lossy() ?:
-                                            officeNames[k]
-                                        install(k, name, Some(path)) { link ->
-                                            textPane(link, edits)
-                                        }
-                                        if (!initiallyReading) textEvents?.toggleCollaboration()
-                                    }
-                                case None -> Unit
-                            }
-                        }
 
-                        case Opened(val source) ->
+                        case Opened(val source, val edits) ->
                             protect(k) {
                                 val model = source.model
                                 val name = path.fileName?.decodeUtf8Lossy() ?: officeNames[k]
@@ -582,13 +593,7 @@ internal class Suite(
                                     source.archive
                                 ) { link ->
                                     when (model) {
-                                        case Document(val doc) ->
-                                            textPane(
-                                                link,
-                                                WordEdits(
-                                                    importDocument(doc, Some(desktop.studio.layout))
-                                                )
-                                            )
+                                        case Document(_) -> textPane(link, edits!!)
 
                                         case Workbook(val book) -> {
                                             val pane = SheetPane(link, book)
@@ -610,20 +615,19 @@ internal class Suite(
                                     }
                                 }
                             }
-                        case _ -> announce("文件打开失败，请检查格式和大小（最大 128 MiB）")
+                        case _ ->
+                            if (suffix == collaborationSuffix)
+                                announce("协作稿无法读取，请检查文件格式和版本记录")
+                            else
+                                announce("文件打开失败，请检查格式和大小（最大 128 MiB）")
                     }
                 },
-                {
-                    val data = officeRead(path, officeImportLimit)
-                    if (suffix == collaborationSuffix)
-                        OfficeResult.Collaboration(String.fromUtf8(data))
-                    else
-                        OfficeResult.Opened(readWorkspace(data, suffix))
-                },
+                { prepareOfficeFile(officeRead(path, officeImportLimit), suffix, faces) },
                 desktop.wake
             )
         )
         desktop.pendingFile = Some(path)
+        announce(if (k == 0L) "" else "正在打开文件…")
     }
     fun save(asCopy: Boolean, workingCopy: Boolean = false) {
         finishDraft()
@@ -709,7 +713,7 @@ internal class Suite(
             announce("无法保存当前文件")
         }
     }
-    private fun quit() {
+    private fun requestClose() {
         finishDraft()
         if (busy) {
             desktop.closeCancelled()
@@ -752,7 +756,7 @@ internal class Suite(
 
             case "close" -> {
                 if (information) pending = None
-                if (pending?.label != None) desktop.closeCancelled() else quit()
+                if (pending?.label != None) desktop.closeCancelled() else requestClose()
             }
 
             case "quit" -> desktop.quit()
@@ -760,12 +764,17 @@ internal class Suite(
             case "shortcuts" ->
                 explain(
                     "常用快捷键",
-                    "⌘N 新建　⌘O 打开　⌘S 保存　⇧⌘S 另存为\n⌘P 打印　⇧⌘P 导出 PDF　⌘W 关闭窗口\n⇧⌘A AI 助手　⇧⌘K 协作　⇧⌘H 起始页"
+                    "⌘N 新建窗口　⌘O 打开　⌘S 保存　⇧⌘S 另存为\n⌘P 打印　⇧⌘P 导出 PDF　⌘W 关闭窗口\n⇧⌘A AI 助手　⇧⌘K 协作　⇧⌘H 起始页\n⇧⌘L 显示或隐藏文字文档导航窗格"
                 )
 
             case _ -> {
                 if (pending?.label != None) return
                 when (id) {
+                    case "navigation" ->
+                        if (show == 0L && !busy && !playing) {
+                            val current = tab ?: return
+                            current.bridge.toggleNavigation()
+                        }
                     case "home" -> navigate(-1L)
                     case "open" -> chooseOpen()
                     case "save" -> save(false)
@@ -785,7 +794,18 @@ internal class Suite(
                     case "versions" -> toggleVersions()
                     case "live" -> (tab?.panel ?: None)?.leavePreview()
                     case "read" -> changeMode()
-                    case "new" -> fresh(if (show < 0L) 0L else show, true)
+
+                    case "new" -> {
+                        val observeFrames = smoke
+                        if (!busy &&
+                            !desktop
+                                .openWindow { owner ->
+                                    val _ = mountSuite(owner, observeFrames, false)
+                                }
+                        )
+                            navigate(-1L)
+                    }
+
                     case "text" -> navigate(0L)
                     case "sheet" -> navigate(1L)
                     case "slides" -> navigate(2L)
@@ -807,7 +827,7 @@ internal class Suite(
         }
         desktop
             .shell
-            .event(event, { command("close") }, { id -> command(id) }, { text -> announce(text) })
+            .event(event, { command("close") }, { text -> announce(text) })
         when (event) {
             case Window(_, WindowEvent.Keyboard(val key)) -> {
                 if (key.state == ElementState.Pressed && !key.synthetic && !key.isRepeat) {
@@ -832,6 +852,10 @@ internal class Suite(
                             command("assistant")
                         when (key.logicalKey) {
                             case Character("w") -> command("close")
+                            case Character("l") ->
+                                if (key.modifiers.shift && !key.modifiers.alt) command("navigation")
+                            case Character("L") ->
+                                if (key.modifiers.shift && !key.modifiers.alt) command("navigation")
                             case Character("k") -> if (key.modifiers.shift) command("versions")
                             case Character("K") -> if (key.modifiers.shift) command("versions")
                             case Character("q") -> if (key.modifiers.superKey) desktop.quit()

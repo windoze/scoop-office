@@ -1,0 +1,68 @@
+package scoop.office.app
+
+import scoop.platform.time.MonotonicTimeSource
+import scoop.surface.*
+import scoop.test.*
+import scoop.window.*
+
+@Test
+private class OfficeToolHoverTest {
+    private val active = WindowActivity(true, true, false)
+
+    @Test fun switchingWindowsDoesNotRequirePointerMotion() {
+        val changes = ArrayList<String>()
+        val background = active.{focused: false}
+        val first = OfficeToolHover(active) { changes.add("first") }
+        val second = OfficeToolHover(background) { changes.add("second") }
+        first.move("save")
+        first.move("save")
+        second.move("copy")
+        assertEquals("save", first.id)
+        assertEquals("", second.id)
+        assertEquals(1L, changes.size)
+        assertEquals("first", changes[0L])
+        first.activity(background)
+        second.activity(active)
+        second.move("copy")
+        first.move("save")
+        assertEquals("", first.id)
+        assertEquals("copy", second.id)
+        assertEquals(3L, changes.size)
+        assertEquals("first", changes[1L])
+        assertEquals("second", changes[2L])
+        for (hidden in [active.{visible: false}, active.{occluded: true}]) {
+            second.activity(hidden)
+            second.move("paste")
+            second.activity(active)
+            assertEquals("", second.id)
+            second.move("copy")
+            assertEquals("copy", second.id)
+        }
+    }
+
+    @Test fun leavingCancellingOrPressingDismissesTheHint() {
+        val time = InputTime.Observed(MonotonicTimeSource.now())
+        val sides = ModifierSides(None, None)
+        val mods = Modifiers(false, false, false, false, false, false, sides, sides, sides, sides)
+        val state = PointerState(
+            LogicalPosition(1.0, 2.0),
+            PhysicalPosition(1.0, 2.0),
+            1.0,
+            mods,
+            time
+        )
+        val hover = OfficeToolHover(active) {}
+        for (
+            event in [
+                InputPointerEvent.Left(time),
+                InputPointerEvent.Cancelled(InputCancelReason.BoundaryChanged, time),
+                InputPointerEvent
+                    .Button(InputPointer(state, time), MouseButton.Left, ElementState.Pressed, 1)
+            ]
+        ) {
+            hover.move("save")
+            hover.input(InputEvent.Pointer(event))
+            assertEquals("", hover.id)
+        }
+    }
+}

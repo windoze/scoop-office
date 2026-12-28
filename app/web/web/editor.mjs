@@ -1,6 +1,7 @@
 import { commandHint } from "./shortcuts.mjs";
 import { fileTarget, destination, deliver } from "./file-access.mjs";
 import { showWordForm } from "./word-forms.mjs";
+import { showContextMenu } from "./context-menu.mjs";
 import { clipboardAction } from "./clipboard.mjs";
 import { fontPicker, syncFont } from "./type-controls.mjs";
 import { createHome, exportFile } from "./home.mjs";
@@ -612,7 +613,35 @@ headings.onkeydown = e => {
   }
   if (e.key === "Enter") { e.preventDefault(); jumpToHeading(); focusEditor(); }
 };
+const reopen = $("reopen-nav"), stage = reopen.parentElement;
+commandHint($("side"), "导航窗格", "文档导航 · 页面和目录");
+commandHint(reopen, "导航窗格", "打开导航窗格");
+commandHint($("fold"), "导航窗格", "收起导航窗格");
+stage.addEventListener("pointermove", event => {
+  if (workspace.current !== "text" || !document.body.classList.contains("folded")) return;
+  const {left, top} = stage.getBoundingClientRect();
+  const x = event.clientX - left, y = event.clientY - top;
+  reopen.classList.toggle("near", event.buttons === 0 && x >= 0 && x < 80 && y >= 0 && y < 64);
+});
+stage.addEventListener("pointerleave", () => reopen.classList.remove("near"));
+$("document-nav").oncontextmenu = event => {
+  const heading = headings.hidden ? null : chapterUnderPointer(event);
+  const thumb = event.target.closest("#thumbs button");
+  const items = [];
+  if (heading) items.push({label:"转到标题", action:() => {
+    headings.selectedIndex = heading.index;
+    jumpToHeading();
+  }}, null);
+  if (thumb) items.push({label:"转到此页", action:() => thumb.click()}, null);
+  showContextMenu(event, [...items,
+    {label:"目录", enabled:headings.hidden, action:() => headingView(true)},
+    {label:"页面缩略图", enabled:!headings.hidden, action:() => headingView(false)}, null,
+    {label:"收起导航窗格", action:() => fold(true)}
+  ]);
+};
+reopen.onclick = () => fold(false);
 function fold(hide) {
+  reopen.classList.remove("near");
   document.body.classList.toggle("folded", hide);
   $("side").classList.toggle("active", !hide);
   $("side").setAttribute("aria-expanded", String(!hide));
@@ -853,8 +882,75 @@ async function hit(event, extend) {
   }
   locating = false;
 }
+paper.addEventListener("contextmenu", async event => {
+  const sheet = event.target.closest(".sheet");
+  if (!sheet) return;
+  event.preventDefault();
+  event.stopPropagation();
+  stopDrag();
+  const mode = reading;
+  let owner = state;
+  const valid = () => owner && owner === state && reading === mode && !dropBlocked() &&
+    workspace.current === "text" && !workspace.busy && !home.visible && !document.querySelector("dialog[open]");
+  if (!valid()) return;
+
+  // A late worker response must not reopen a menu after the next interaction.
+  const pending = new AbortController();
+  const cancel = () => pending.abort();
+  for (const name of ["keydown","pointerdown","scroll"])
+    document.addEventListener(name, cancel, {capture:true, signal:pending.signal});
+  window.addEventListener("blur", cancel, {signal:pending.signal});
+  try {
+    // Selection commands are ordered, but the geometry worker is independent.
+    // Let a preceding keyboard selection reach both replicas before querying it.
+    await session.queue;
+    if (pending.signal.aborted || !sheet.isConnected || owner.generation !== state?.generation) return;
+    owner = state;
+    if (!valid()) return;
+    const page = +sheet.dataset.page, raster = bitmaps.get(page);
+    const rect = sheet.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const x = (event.clientX - rect.left) * owner.width / rect.width;
+    const y = (event.clientY - rect.top) * owner.height / rect.height;
+    const exact = raster?.generation === owner.generation ? raster.exact : owner.complete;
+    const { source } = await (exact ? session.pager : session.view).run({
+      kind:"hit", text:"context", args:[page, x, y, owner.generation, Number(mode)]
+    });
+    if (!source || !valid() || pending.signal.aborted) return;
+    const target = JSON.parse(source);
+    if (!target.keep) {
+      const affinity = Number(target.upstream);
+      const next = await call("place", "", [target.start,affinity,target.end,affinity], "",
+        () => valid() && !pending.signal.aborted);
+      if (!next.generation) return;
+      apply(next);
+      owner = next;
+    }
+    if (!valid() || pending.signal.aborted) return;
+    focusEditor();
+    const run = name => {
+      if (!valid()) return;
+      if (name === "复制链接地址")
+        return clipboardAction("复制", {read:() => target.url, valid, notify});
+      if (name === "查看批注") return notify(target.comment);
+      if (name === "删除选区") {
+        if (owner.position[0] !== owner.position[2]) return edit("erase");
+        return;
+      }
+      return action(name);
+    };
+    showContextMenu(event, target.items.map(item => item && {
+      label:item.label, command:item.action, enabled:item.enabled, action:() => run(item.action)
+    }));
+  } catch (error) {
+    if (!pending.signal.aborted && valid()) notify(error.message);
+  } finally {
+    pending.abort();
+  }
+});
 paper.onpointerdown = event => {
   if (event.button !== 0 || drag != null || !event.target.closest(".sheet")) return;
+  if (event.ctrlKey && /Mac|iPhone|iPad/.test(navigator.platform)) return;
   if (event.pointerType === "mouse") event.preventDefault();
   drag = event.pointerId;
   paper.setPointerCapture(drag);
@@ -923,6 +1019,11 @@ const command = (name, data = "") => edit("command", name, [bitmaps.get(current)
 document.addEventListener("keydown", event => {
   if (event.isComposing || composing || event.keyCode === 229 || document.querySelector("dialog[open]")) return;
   const key = event.key, letter = key.toLowerCase(), mod = event.ctrlKey || event.metaKey;
+  if (workspace.current === "text" && mod && event.shiftKey && !event.altKey && letter === "l") {
+    event.preventDefault();
+    if (!event.repeat) $("side").click();
+    return;
+  }
   if (mod && event.shiftKey && !event.altKey && (letter === "a" || letter === "k")) {
     event.preventDefault();
     $(letter === "a" ? "ai-open" : "collab-open").click();
@@ -1031,7 +1132,7 @@ function ask(title, value = "") {
 async function action(name) {
   if (name === "1.5倍行距")name="1.5 倍行距";
   if (["复制", "剪切", "粘贴"].includes(name)) {
-    if (!state || reading || fileBusy) return;
+    if (!state || (reading && name !== "复制") || fileBusy) return;
     const owner = state;
     await clipboardAction(name, {
       read: () => owner.selected || null,

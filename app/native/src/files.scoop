@@ -132,10 +132,12 @@ private fun saveOfficeBytes(bytes: Array<Byte>, path: Path, replace: Boolean) {
 }
 
 internal enum OfficeResult {
-    Opened(WorkspaceFile), Collaboration(String), Written, Picture(Array<Byte>), Failed
+    Opened(WorkspaceFile, WordEdits?), Collaboration(WordEdits), Written, Picture(
+        Array<Byte>
+    ), Failed
 }
 
-/** Only immutable file data crosses the worker boundary. Apply results on the UI owner. */
+/** The worker owns its entire result until join. UI resources never cross this boundary. */
 internal class OfficeIO(
     val finish: (OfficeResult) -> Unit,
     run: () -> OfficeResult,

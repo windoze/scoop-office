@@ -5,6 +5,7 @@ import { player } from "./slide-player.mjs";
 import { fontPicker, syncFont, fontCSS } from "./type-controls.mjs";
 import { icon } from "./icons.mjs";
 import { readOfficeImage } from "./drop-image.mjs";
+import { showSlideContext } from "./slides-context.mjs";
 
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 const color = (value, defaultColor = "transparent") => /^[a-f0-9]{6}$/i.test(value) ? "#" + value : defaultColor;
@@ -285,6 +286,8 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
   root.addEventListener("compositionend", () => { composing = false; });
   const rail = el("div","sl-rail");
   const list = el("div","sl-list");
+  list.setAttribute("role","navigation");
+  list.setAttribute("aria-label","幻灯片缩略图");
   const heading = el("div","sl-head","幻灯片");
   const total = el("span","sl-total");
   heading.append(total);
@@ -362,6 +365,16 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
       return notify("表格须保留至少一行一列，最多 1,000 列、10,000 格");
     const next = planSlides(model,index,"table",{shape:slide().shapes.indexOf(selected),rows,columns});
     patch(selected,{formatted:true,text:next.text,table:next.table});
+  }
+  function editCell(mode, value = "", rows = mergeRows, columns = mergeCols) {
+    plan("cell", {row:cellRow, column:cellColumn, mode, value, rows, columns}, next =>
+      patch(selected,{text:next.text,table:next.table,width:next.width,height:next.height}));
+  }
+  function addChart() {
+    plan("chartNew", {}, item => addShape({...item,x:(width-item.width)/2,y:(height-item.height)/2}));
+  }
+  function editChart({title = selected.chart.title, kind = selected.chart.kind, value = selected.chartText}) {
+    plan("chart", {title,kind,value}, next => patch(selected,{chart:next.chart,chartText:next.chartText}));
   }
   function options() {
     showTools();
@@ -754,6 +767,10 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
       showTools();
     });
   }
+  function activeTemplate(templates) {
+    return templates.find(t=>t.uid === templateId) ||
+      templates.find(t=>t.uid === slide()?.layoutId) || templates[0];
+  }
   function showTools() {
     tools.replaceChildren();
     tools.hidden = !tab;
@@ -817,7 +834,7 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     };
     if (tab === "母版") {
       const available = model.templates.filter(t=>t.kind !== "notesMaster");
-      const entry = available.find(t=>t.uid === templateId) || available.find(t=>t.uid === p.layoutId) || available[0];
+      const entry = activeTemplate(available);
       const uid = entry?.uid ?? 0;
       const manage = (mode,value="")=>updateTemplates("templates",{mode,value,uid});
       button("新建母版",()=>manage("master","母版 "+(available.length+1)));
@@ -983,8 +1000,7 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
         cellRow = clamp(cellRow,0,rows-1);
         cellColumn = clamp(cellColumn,0,columns-1);
         const entry = grid?.cells[cellRow*columns+cellColumn];
-        const edit = (mode,value="")=>plan("cell",{row:cellRow,column:cellColumn,mode,value,rows:mergeRows,columns:mergeCols},next=>
-          patch(selected,{text:next.text,table:next.table,width:next.width,height:next.height}));
+        const edit = editCell;
         for (const [key,name] of [["firstRow","首行"],["bandRow","带状行"],["firstCol","首列"],["bandCol","带状列"],["lastRow","末行"],["lastCol","末列"]])
           button(name,()=>edit(key),!!grid?.[key]);
         input("行号",cellRow+1,n=>{cellRow=clamp(Math.trunc(n)-1,0,rows-1);showTools()});
@@ -1012,7 +1028,7 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
       tools.append(el("span","sl-tip","双击编辑，Tab 分列，回车分行"));
     }
     if(tab==="图表") {
-      button("插入图表",()=>plan("chartNew",{},item=>addShape({...item,x:(width-item.width)/2,y:(height-item.height)/2})));
+      button("插入图表",addChart);
       const group = selected?.kind === "group";
       const members = [];
       const collect = items=>items.forEach(s=>{members.push(s);if(s.children)collect(s.children)});
@@ -1027,7 +1043,7 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
       if (item?.chart) {
         const edit = ({title=item.chart.title,kind=item.chart.kind,value=item.chartText})=>{
           if (group) update("chart",value,{title,kind});
-          else plan("chart",{title,kind,value},next=>patch(selected,{chart:next.chart,chartText:next.chartText}));
+          else editChart({title,kind,value});
         };
         input("图表标题",item.chart.title,title=>edit({title}),"text",true);
         choose("图表类型",Object.fromEntries(chartKinds),item.chart.kind,kind=>edit({kind}));
@@ -1114,6 +1130,7 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
       if (s.placeholder) node.classList.add("sl-slot");
       node.setAttribute("aria-label",s.name || s.placeholder || s.kind);
       node.onpointerdown = event => {
+        if (event.button !== 0 || controlClick(event)) return;
         event.stopPropagation();
         templateMember = s.uid;
         showTools();
@@ -1239,6 +1256,7 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
   function previews() {
     const next=JSON.stringify(slides.map(s=>[s.uid,s.section,s.sectionName,s.hidden]));
     if (railKey!==next || thumbs.length !== slides.length || thumbs.some((item,i) => item.slide !== slides[i])) {
+      const top = list.scrollTop, left = list.scrollLeft;
       railKey=next;
       visibility.disconnect();
       list.replaceChildren();
@@ -1258,6 +1276,7 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
             previews();
           },null,"sl-section");
           fold.setAttribute("aria-expanded",!collapsed.has(s.section));
+          fold.slide = s;
           list.append(fold);
         }
         btn.hidden=collapsed.has(s.section);
@@ -1265,6 +1284,8 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
         visibility.observe(btn);
         return btn;
       });
+      list.scrollTop = top;
+      list.scrollLeft = left;
     }
     for (let i=0;i<thumbs.length;i++) {
       const btn = thumbs[i];
@@ -1277,6 +1298,7 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     }
     total.textContent = slides.length;
   }
+  let railDirection;
   function resize() {
     const gap = playing ? 0 : stage.clientWidth < 600 ? 12 : 32;
     scale = Math.max(.001,Math.min((stage.clientWidth-gap*2)/width,(stage.clientHeight-gap*2)/height));
@@ -1287,6 +1309,11 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     canvas.style.setProperty("--sl-unit",1/scale+"px");
     for (const holder of list.querySelectorAll(".sl-mini:has(.sl-canvas)")) {
       holder.firstElementChild.style.transform = "scale(" + holder.clientWidth / width + ")";
+    }
+    if (!playing) {
+      const direction = getComputedStyle(list).flexDirection;
+      if (railDirection && direction !== railDirection) reveal();
+      railDirection = direction;
     }
   }
   const resizeObserver = new ResizeObserver(resize);
@@ -1307,6 +1334,7 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     for(const n of canvas.querySelectorAll(".sl-object"))n.classList.toggle("sl-selected",multiple.has(shapes[+n.dataset.shape]));
     options();
   }
+  let notesPage;
   function refresh() {
     generation++;
     cancelPageDrag();
@@ -1331,11 +1359,15 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     speaker.textContent=slide()?.notes||"该页暂无备注";
     notes.disabled = !slide();
     if (notes.value !== (slide()?.notes || "")) notes.value = slide()?.notes || "";
+    if (notesPage !== slide()?.uid) {
+      notesPage = slide()?.uid;
+      speaker.scrollTop = notes.scrollTop = 0;
+    }
     resize();
     mark(selected,true);
     updateStatus();
   }
-  function reveal() { if (!playing) thumbs[index]?.scrollIntoView({block:"nearest"}); }
+  function reveal() { if (!playing) thumbs[index]?.scrollIntoView({block:"nearest",inline:"nearest"}); }
   function go(n) {
     if (!slides[n]) return;
     const old=playing ? canvas.cloneNode(true) : null;
@@ -1449,26 +1481,104 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     field.focus({preventScroll:true});
     if (selectAll) field.select();
   }
+  function controlClick(event) {
+    return event.ctrlKey && /Mac|iPhone|iPad/.test(navigator.platform);
+  }
+  // Resolve both primary and secondary clicks in the table's own axes.
+  function targetCell(event, item, node) {
+    const rect = node.getBoundingClientRect();
+    const angle = -(item.rotation || 0) * Math.PI / 180;
+    const u = (event.clientX - rect.left - rect.width/2) / scale;
+    const v = (event.clientY - rect.top - rect.height/2) / scale;
+    const x = item.width/2 + u * Math.cos(angle) - v * Math.sin(angle);
+    const y = item.height/2 + u * Math.sin(angle) + v * Math.cos(angle);
+    const grid = item.table;
+    const rows = item.text.split("\n");
+    const height = grid?.heights.length || rows.length;
+    const width = grid?.widths.length || Math.max(...rows.map(r=>r.split("\t").length));
+    const box = grid?.boxes?.find(b=>x >= b.x && x < b.x+b.width && y >= b.y && y < b.y+b.height);
+    cellRow = box?.r ?? clamp(Math.floor(y*height/Math.max(1,item.height)),0,height-1);
+    cellColumn = box?.c ?? clamp(Math.floor(x*width/Math.max(1,item.width)),0,width-1);
+    const cell = grid?.cells[cellRow*width + cellColumn];
+    const across = cellColumn+1 < width;
+    return {merged:cell?.rows > 1 || cell?.columns > 1, canMerge:across || cellRow+1 < height,
+      rows:across ? 1 : 2, columns:across ? 2 : 1};
+  }
+  function openContextTab(name, label) {
+    tab = name;
+    showTools();
+    if (!label) return;
+    const control = tools.querySelector('[aria-label="' + label + '"]');
+    if (control?.type === "color") control.click();
+    else {
+      control?.focus();
+      control?.select?.();
+    }
+  }
+  root.addEventListener("contextmenu", event => {
+    if (playing || event.defaultPrevented || signal.aborted || composing || gesture || dragged ||
+        event.target.closest("input,textarea,select,[contenteditable=true]")) return;
+    const row = event.target.closest(".sl-thumb,.sl-section");
+    const onRail = list.contains(event.target);
+    if (!onRail && !stage.contains(event.target)) return;
+    if (editing) editing.blur();
+    stage.focus({preventScroll:true});
+    let kind = "page", cell, template, slot;
+    if (onRail) {
+      if (!templateCanvas.hidden) tab = "";
+      if (row) {
+        kind = row.classList.contains("sl-section") ? "section" : "thumbnail";
+        go(slides.indexOf(row.slide));
+      } else {
+        kind = "strip";
+        mark(undefined);
+      }
+    } else if (!templateCanvas.hidden) {
+      kind = "template";
+      template = activeTemplate(model.templates.filter(t=>t.kind !== "notesMaster"));
+      const node = event.target.closest("[data-shape]");
+      if (node) slot = template?.shapes[+node.dataset.shape];
+      if (slot) {
+        templateMember = slot.uid;
+        showTools();
+      }
+    } else if (!reading) {
+      const node = event.target.closest("[data-shape]");
+      const item = node && slide()?.shapes[+node.dataset.shape];
+      if (item?.kind === "table") cell = targetCell(event,item,node);
+      if (item) kind = "shape";
+      mark(item || undefined, !!item && multiple.has(item) && multiple.size > 1);
+    }
+    const version = generation, current = slide(), chosen = selected;
+    showSlideContext(event, {
+      kind, reading, slides, index, slide:current, shape:chosen, count:selection().length,
+      range:kind === "section" ? range() : null, collapsed:collapsed.has(current?.section),
+      cell, slot, clipboard, notesVisible:!notes.hidden,
+    }, {
+      current:() => !signal.aborted && generation === version && !playing && current === slide() && chosen === selected,
+      open:openContextTab, insertSlide, deleteSlide, movePage, section, present, step,
+      notes:() => toggle.click(), fold:() => row.click(), hide:() => patch(current,{hidden:!current.hidden}),
+      add, addChart, picture:() => file.click(), background:() => pageBackground.click(),
+      selectAll, copySelection, paste:() => copyItem(clipboard), duplicate:() => copyItem(selection()), removeShape,
+      canText, begin, layer, arrange, color:() => ink.click(), fill:() => fill.click(), editCell, resizeTable,
+      cycleChart:() => {
+        const i = chartKinds.findIndex(([key])=>key === chosen.chart.kind);
+        editChart({kind:chartKinds[(i+1) % chartKinds.length][0]});
+      },
+      slot:(mode,value="") => updateTemplates("templateShape",{uid:template.uid,member:slot?.uid ?? 0,mode,value}),
+    });
+  });
   stage.ondblclick = event => { if (templateCanvas.hidden && event.target.closest(".sl-object")) begin(true); };
   stage.onpointerdown = event => {
-    if (readonly() || !templateCanvas.hidden || event.button!==0 || event.target === editing) return;
-    const node = event.target.closest(".sl-object");
+    if (readonly() || !templateCanvas.hidden || event.button!==0 || controlClick(event) || event.target === editing) return;
+    const node = event.target.closest("[data-shape]");
     const item = node && slide()?.shapes[+node.dataset.shape];
     stage.focus({preventScroll:true});
     if(item&&(event.shiftKey||event.ctrlKey||event.metaKey)){
       if(multiple.has(item))multiple.delete(item);else multiple.add(item);
       mark(multiple.has(item)?item:[...multiple].at(-1),true);event.preventDefault();return;
     }
-    if (item?.kind === "table") {
-      for (const td of node.querySelectorAll("td[data-row]")) {
-        const rect = td.getBoundingClientRect();
-        if (event.clientX >= rect.left && event.clientX <= rect.right && event.clientY >= rect.top && event.clientY <= rect.bottom) {
-          cellRow = +td.dataset.row;
-          cellColumn = +td.dataset.col;
-          break;
-        }
-      }
-    }
+    if (item?.kind === "table") targetCell(event,item,node);
     mark(item||undefined,!!item&&multiple.has(item)&&multiple.size>1);
     if (!item) return;
     event.preventDefault();

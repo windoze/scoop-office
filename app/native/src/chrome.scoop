@@ -8,7 +8,13 @@ import scoop.ui.*
 import scoop.ui.component.*
 import scoop.window.*
 
-private struct OfficeFrame(val suite: Suite, val version: Long, val page: Long, val full: Boolean)
+private struct OfficeFrame(
+    val suite: Suite,
+    val version: Long,
+    val page: Long,
+    val full: Boolean,
+    val opening: Boolean
+)
 
 internal class SuiteRoot(private val suite: Suite, scope: ComponentScope) : Component(scope) {
     private var pulse: Long by state(0L)
@@ -67,20 +73,28 @@ internal class SuiteRoot(private val suite: Suite, scope: ComponentScope) : Comp
             this.width = 324.0
             this.visibleCount = 1L
         }
-        val views = when (workspace) {
-            case Some(val desk) -> [desk, notices, prompt]
-            case None -> [notices, prompt]
+        val name = suite.openingWord
+        val views = ArrayList<View>()
+        when (workspace) {
+            case Some(val desk) -> views.add(desk)
+            case None -> Unit
         }
+        if (name != "") views.add(wordLoading("正在打开文档…", name))
+        views.add(notices)
+        views.add(prompt)
         val frame = element(
-            OfficeFrame(suite, pulse, suite.show, suite.playing),
-            { props, mount -> SuiteChrome(props, mount) }, views
+            OfficeFrame(suite, pulse, suite.show, suite.playing, name != ""),
+            { props, mount -> SuiteChrome(props, mount) }, views.toArray()
         )
         return suite
             .desktop
             .menu(
                 frame,
                 OfficeMenuState(
-                    suite.show >= 0L, !suite.busy && suite.prompt == "" && !suite.playing,
+                    suite.show >= 0L, suite.show == 0L, !suite.busy &&
+                        suite.prompt ==
+                        "" &&
+                        !suite.playing,
                     suite.tab?.bridge?.reading == Some(false), suite.tab?.previewing == Some(true),
                     { id -> model.command(id) }
                 )
@@ -126,8 +140,9 @@ private class SuiteChrome(private val props: Props<OfficeFrame>, scope: Componen
         }
     private var leading = 0.0
     private var trailing = 0.0
-    private var hot = ""
     private val area = scope.createArea(focusable = true)
+    private val hover = officeToolHover(scope, area)
+    private val hot: String get() = hover.id
     private var fileDrops: DropArea? = None
     private fun hit(p: Point): String {
         for (a in actions) {
@@ -181,17 +196,7 @@ private class SuiteChrome(private val props: Props<OfficeFrame>, scope: Componen
                     }
                 }
 
-                case Pointer(InputPointerEvent.Left(_)) -> {
-                    hot = ""
-                    scope.requestFrame()
-                }
-
-                case Pointer(InputPointerEvent.Moved(_)) -> {
-                    if (dest != hot) {
-                        hot = dest;
-                        scope.requestFrame()
-                    }
-                }
+                case Pointer(InputPointerEvent.Moved(_)) -> hover.move(dest)
 
                 else -> Unit
             }
@@ -207,6 +212,12 @@ private class SuiteChrome(private val props: Props<OfficeFrame>, scope: Componen
             val _ = context.measureChild(0L, Constraints.tight(Size(size.width, remaining)))
             context.placeChild(0L, Point(0.0, top))
         }
+        if (props.value.opening)
+            placeWordLoading(
+                context,
+                context.childCount - 3L,
+                Rect(0.0, 0.0, size.width, size.height)
+            )
         for (i in context.childCount - 2L..<context.childCount) {
             val _ = context.measureChild(i, Constraints())
             context.placeChild(i, Point(0.0, 0.0))
@@ -256,7 +267,9 @@ private class SuiteChrome(private val props: Props<OfficeFrame>, scope: Componen
         if (props.value.full) return
         val w = size.width
         val h = size.height
-        if (props.value.page < 0L) home(c, w, h) else header(c, w)
+        if (props.value.page < 0L && props.value.opening)
+            c.drawRect(Rect(0.0, 0.0, w, h), Paint(snow))
+        else if (props.value.page < 0L) home(c, w, h) else header(c, w)
     }
     private fun caption(
         c: Canvas,

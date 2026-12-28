@@ -6,6 +6,8 @@ import scoop.graphics.*
 import scoop.text.layout.*
 import scoop.text.Position
 import scoop.ui.SceneContext
+import scoop.ui.state
+import scoop.ui.binding
 import scoop.surface.InputArea
 import scoop.math.min
 import scoop.math.max
@@ -33,7 +35,11 @@ private fun firstTool(w: Double): Long = if (w >= 650.0) 0L else if (w >= 440.0)
 
 /** Geometry and page intent survive remounts. This is the only scroll owner in
  * both modes, including during the hand-off from a preview to a final layout. */
-internal class WordNavigation(private val studio: Studio, initial: Story = wordExample(true)) {
+internal class WordNavigation(
+    private val studio: Studio,
+    initial: Story = wordExample(true),
+    val bridge: OfficeBridge? = None
+) {
     val scroll = ScrollPosition()
     val outline = WordOutline(initial)
     init {
@@ -43,10 +49,28 @@ internal class WordNavigation(private val studio: Studio, initial: Story = wordE
     var destination: Position? = None
     private var visible: Book? = None
     private var shared: ReadOnlyPages? = None
-    fun rail(width: Double): Double = if (outline.open.value && firstTool(width) == 0L)
-        navigationWidth
+    var width = 0.0
+    private val compactOpen = state(false)
+    var layoutChanged: () -> Unit = {}
+    val visibility = binding({ rail(width) > 0.0 }, { value -> setVisible(value) })
+
+    fun rail(width: Double): Double = if (outline.open.value &&
+        (firstTool(width) == 0L || compactOpen.value)
+    )
+        min(navigationWidth, width * 0.6)
     else
         0.0
+
+    fun toggle() {
+        setVisible(rail(width) == 0.0)
+    }
+
+    fun setVisible(reveal: Boolean) {
+        compactOpen.value = reveal && firstTool(width) != 0L
+        outline.open.value = reveal
+        // The editor also owns the hit region and caches the paper geometry.
+        layoutChanged()
+    }
 
     fun input(context: SceneContext, area: InputArea) {
         val left = rail(context.size.width)
@@ -91,6 +115,7 @@ internal class WordNavigation(private val studio: Studio, initial: Story = wordE
         caret: LayoutRect? = None,
         pages: ReadOnlyPages? = None
     ): Frame {
+        this.width = size.width
         visible = Some(book)
         shared = pages
         val rail = rail(size.width)
@@ -127,7 +152,7 @@ internal class WordNavigation(private val studio: Studio, initial: Story = wordE
         for (i in firstTool(size.width)..<tools.size) {
             if (!statusBox(size, i).contains(p)) continue
             when (i) {
-                case 0L -> outline.open.value = !outline.open.value
+                case 0L -> toggle()
                 case 1L -> zoom = 0L
                 case 2L -> zoomBy(view.scale, -10L)
                 case 3L -> zoomBy(view.scale, 0L)

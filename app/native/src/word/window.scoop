@@ -117,13 +117,10 @@ internal class WordEdits(initial: Story) {
     }
 }
 
-internal fun openCollaboration(data: String, studio: Studio): WordEdits {
-    val loaded = WordEdits(readStory(data, Some(studio.layout)))
-    loaded.editor.loadCollaboration(data, Some(studio.layout))
-    val _ = loaded.consumeChange()
-    loaded.editor.saveHistory.markSaved()
-    return loaded
-}
+internal fun openCollaboration(data: String, studio: Studio): WordEdits = readCollaboration(
+    data,
+    studio.layout
+)
 
 /** The view can unmount at any time. Only replacing the document ends its history. */
 internal class WordPane(private val bridge: OfficeBridge, initial: WordEdits) : OfficePane {
@@ -132,6 +129,7 @@ internal class WordPane(private val bridge: OfficeBridge, initial: WordEdits) : 
     private val background = bridge.desktop.background
     private var reader: Reader? = None
     init {
+        bridge.toggleNavigation = { session.navigation.toggle() }
         bridge.commitDraft = {
             when (session.actions.pad) {
                 case Some(val pad) -> {
@@ -278,7 +276,7 @@ private class WordSession(val bridge: OfficeBridge, val edits: WordEdits) {
     val studio = bridge.studio
     val background = bridge.desktop.background
     val editor = edits.editor
-    val navigation = WordNavigation(studio, editor.doc)
+    val navigation = WordNavigation(studio, editor.doc, Some(bridge))
     val scroll: ScrollPosition get() = navigation.scroll
     val page: Long get() = navigation.page
     var closed = false
@@ -479,7 +477,9 @@ private class WordRoot(private val session: WordSession, scope: ComponentScope) 
         val desk = element(
             DeskProps(version, session, binding),
             { props, mount -> Desk(props, scope = mount) },
-            binding.children
+            Array<View>(binding.children.size + 1L) { i ->
+                if (i < binding.children.size) binding.children[i] else wordLoading("正在排版文档…")
+            }
         )
         return officeWorkspace(
             withWordDialog(wordWorkspace(desk, session.navigation), session.formatDialog),
@@ -488,6 +488,22 @@ private class WordRoot(private val session: WordSession, scope: ComponentScope) 
         )
     }
 }
+
+internal fun showWordContext(
+    bridge: OfficeBridge,
+    event: InputEvent,
+    target: WordContext,
+    perform: (String) -> Unit
+): Boolean = bridge
+    .contextMenu(event) {
+        for (entry in target.items) {
+            if (entry.divider) this.separator()
+            this
+                .item(entry.label, enabled = entry.enabled, command = entry.action) {
+                    perform(entry.action)
+                }
+        }
+    }
 
 private struct DeskProps(val version: Long, val session: WordSession, val binding: InlineComponents)
 
@@ -555,10 +571,12 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
     private var drag = false
     private var drops: WordDrops? = None
     private var connection: TextInputConnection? = None
+    private var scrolling: WordScroll? = None
 
     public override fun onMount() {
         ribbon.mount()
         session.refresh = { if (scope.isMounted) scope.requestLayout() }
+        session.navigation.layoutChanged = session.refresh
         session.syncInput = { if (scope.isMounted) publish() }
         session.navigation.outline.allowMoves = true
         session.navigation.outline.jump = { offset ->
@@ -630,6 +648,7 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
                 }
             }
         area = Some(target)
+        scrolling = Some(WordScroll(scope, target, session.scroll) { session.follow = false })
         val _ = scope.focusTarget(target)
         syncCommands()
         drops = Some(
@@ -687,6 +706,7 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
         drops?.detach()
         drops = None
         session.refresh = {}
+        session.navigation.layoutChanged = {}
         session.syncInput = {}
         assistant.focusEditor = {}
         assistant.repaintEditor = {}
@@ -990,9 +1010,91 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
         return true
     }
 
+    private fun contextAction(name: String, target: WordContext) {
+        when (name) {
+            case "复制链接地址" -> scope.nativeWindow.clipboard.writeText(target.url)
+            case "查看批注" -> session.bridge.notify(target.comment)
+            case "复制" -> copy(false)
+            case "剪切" -> copy(true)
+
+            case "粘贴" -> {
+                val _ = command(frame?.book ?: return, TextEditCommand.Paste)
+            }
+
+            case "删除选区" -> if (editor.range.start < editor.range.end) editor.type("")
+
+            case "编辑公式" -> {
+                for (i in 0L..<tabs.size)
+                    if (tabs[i] == "公式") session.tab = i
+                action(name)
+            }
+
+            case _ -> action(name)
+        }
+        session.update()
+        publish()
+    }
+
+    private fun documentContext(event: InputEvent, view: Frame, at: Point): Boolean {
+        if (input !==
+            editor ||
+            prompting ||
+            editor.marked !=
+            None ||
+            view.book.story.input.stamp !=
+            editor.doc.input.stamp
+        )
+            return false
+        val page = view.pageAt(at) ?: return false
+        val target = wordContext(
+            view.book, page, view.point(at, page), editor.range,
+            false, editor.canUndo, editor.canRedo
+        ) ?:
+            return false
+        drag = false
+        drops?.cancel()
+        area?.requestFocus()
+        if (!target.keepSelection) {
+            val r = target.range
+            if (r.start == r.end)
+                editor
+                    .move(
+                        Position(
+                            r.start,
+                            if (target.upstream) Affinity.Upstream else Affinity.Downstream
+                        )
+                    )
+            else
+                editor.select(r)
+            session.update()
+            session.follow = false
+            publish()
+        }
+        val version = editor.documentVersion
+        val selection = editor.selection
+        return showWordContext(session.bridge, event, target) { name ->
+            if (scope.isMounted &&
+                !session.closed &&
+                !session.bridge.reading &&
+                input ===
+                editor &&
+                !prompting &&
+                editor.marked ==
+                None &&
+                editor.documentVersion ==
+                version &&
+                editor.selection ==
+                selection
+            )
+                contextAction(name, target)
+        }
+    }
+
     private fun handle(ctx: RoutedEventContext, event: InputEvent): Boolean {
         if (session.closed || session.bridge.reading) return false
         val view = frame ?: return false
+        if (officeContextClick(event))
+            return documentContext(event, view, ctx.localPosition ?: return false)
         when (event) {
             case Pointer(
                 InputPointerEvent.Button(val ptr, MouseButton.Left, val state, val count)
@@ -1042,15 +1144,8 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
                 if (!pointer(view, p, 1, true)) return false
             }
 
-            case Pointer(InputPointerEvent.Wheel(_, val delta, _, _)) -> {
-                val dy = when (delta) {
-                    case Lines(_, val v) -> v * 44.0;
-                    case Pixels(_, val v) -> v
-                }
-                if (session.scroll.scroll(-dy)) {
-                    session.follow = false
-                    scope.requestLayout()
-                }
+            case Pointer(InputPointerEvent.Wheel(_, _, val phase, val momentum)) -> {
+                scrolling!!.wheel(ctx, phase, momentum)
                 return true
             }
 
@@ -1139,7 +1234,7 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
                         case Character("b") -> action("加粗")
                         case Character("i") -> action("斜体")
                         case Character("u") -> action("下划线")
-                        case Character("l") -> action("居左")
+                        case Character("l") -> if (!key.modifiers.shift) action("居左")
                         case Character("e") -> action(if (key.modifiers.shift) "修订" else "居中")
                         case Character("k") ->
                             if (key.modifiers.shift) return false else action("链接")
@@ -1181,7 +1276,16 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
         val top = ribbonHeight +
             14.0 +
             (if (this.input !== editor) 90.0 else if (finding) 43.0 else 0.0)
-        val view = session.navigation.arrange(book, size, top, follow, cursor)
+        val view = scrolling!!
+            .layout(session.navigation.arrange(book, size, top, follow, cursor), size)
+        placePageLoading(
+            context,
+            props.value.binding.children.size,
+            view,
+            session.navigation,
+            size,
+            false
+        )
         session.scroll.remember(book, editor.contributions)
         if (!book.waiting)
             for (page in view.viewport.first..<view.viewport.limit) {
@@ -1249,7 +1353,7 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
         context
             .withState { scene ->
                 scene.clipRect(Rect(0.0, layout.y, width, layout.viewport.extent))
-                scene.translate(layout.x, layout.y)
+                scene.translate(layout.x, layout.contentTop)
                 scene.scale(layout.scale, layout.scale)
                 scene
                     .draw { paint ->
@@ -1288,9 +1392,14 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
                                 }
                         }
                     }
-                scene.children()
+                if (!layout.book.waiting) scene.children()
+                Unit
             }
+        // Only the placeholder is placed before the first delivery. Keep it
+        // in window coordinates, independent of the document zoom.
+        if (layout.book.waiting) context.children()
         drops?.scene(context, layout)
+        scrolling!!.scene(context, layout)
         val revision = session.revision
         val p = editor.selection.cursor
         val caret: LayoutRect? = when (layout.book.locate(p)) {
@@ -1346,7 +1455,7 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
                                                 Some(
                                                     Rect(
                                                         layout.x + layout.scale * box.x,
-                                                        layout.y + layout.scale * box.y,
+                                                        layout.contentTop + layout.scale * box.y,
                                                         layout.scale * box.width, layout.scale *
                                                             box.height
                                                     )

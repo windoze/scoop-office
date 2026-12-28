@@ -202,3 +202,46 @@ footer { padding-block:2px }
   #print-preview h2 { margin-right:auto; font-size:15px }
   #print-preview a { padding:0 5px }
 }
+
+.office-context-menu {
+  position:fixed; inset:auto; z-index:1100; margin:0; padding:4px;
+  min-width:min(174px,calc(100vw - 12px)); width:max-content; max-width:calc(100vw - 12px);
+  max-height:calc(100dvh - 12px); overflow:auto; overscroll-behavior:contain;
+  background:#fff; color:#19273b; border:1px solid #d1d9e5; border-radius:8px;
+  box-shadow:0 8px 28px #10234526,0 1px 4px #172c4014; outline:0;
+}
+.office-context-menu button {
+  display:flex; align-items:center; justify-content:space-between; gap:24px; width:100%;
+  min-height:28px; height:auto; padding:4px 11px; border:0; border-radius:4px;
+  color:inherit; font-size:13px; font-weight:400; background:transparent; text-align:left;
+}
+.office-context-menu button:enabled:is(:hover,:focus-visible) { color:#fff; background:#2159bb; outline:0 }
+.office-context-menu button:disabled { opacity:.42 }
+.office-context-menu kbd { margin-left:auto; padding:0; background:none; color:inherit; font:inherit; font-size:12px; opacity:.75 }
+.office-context-menu hr { height:1px; background:#e2e6ef; border:0; margin:4px 7px }
+
+/* Keep the reveal target transparent to the paper until the pointer approaches. */
+#reopen-nav {
+  display:none; position:absolute; z-index:4; top:8px; left:9px; width:32px; height:32px;
+  padding:0; align-items:center; justify-content:center; border:1px solid #cdd6e4;
+  border-radius:7px; color:#354461; background:white; box-shadow:0 2px 6px #1c33511a;
+}
+body.folded[data-family=text] #reopen-nav { display:flex }
+@media (hover:hover) and (pointer:fine) {
+  #reopen-nav:not(.near):not(:focus-visible) { opacity:0; pointer-events:none }
+}
+#reopen-nav:hover, #reopen-nav:focus-visible { color:var(--accent); background:var(--wash) }
+
+/* Retain native tracking, gestures and scroll physics on editor surfaces. */
+:is(#viewport,#thumbs,#headings,.grid-view,.sl-list,.sl-options,.sl-tabs,.sl-notes,.sl-speaker,.sl-edit) {
+  scrollbar-width:thin;
+  scrollbar-color:#aab6c9 #eef1f6;
+}
+@supports selector(::-webkit-scrollbar) {
+  :is(#viewport,#thumbs,#headings,.grid-view,.sl-list,.sl-options,.sl-tabs,.sl-notes,.sl-speaker,.sl-edit) { scrollbar-width:auto; scrollbar-color:auto }
+  :is(#viewport,#thumbs,#headings,.grid-view,.sl-list,.sl-options,.sl-tabs,.sl-notes,.sl-speaker,.sl-edit)::-webkit-scrollbar { width:12px; height:12px }
+  :is(#viewport,#thumbs,#headings,.grid-view,.sl-list,.sl-options,.sl-tabs,.sl-notes,.sl-speaker,.sl-edit)::-webkit-scrollbar-track,
+  :is(#viewport,#thumbs,#headings,.grid-view,.sl-list,.sl-options,.sl-tabs,.sl-notes,.sl-speaker,.sl-edit)::-webkit-scrollbar-corner { background:#eef1f6 }
+  :is(#viewport,#thumbs,#headings,.grid-view,.sl-list,.sl-options,.sl-tabs,.sl-notes,.sl-speaker,.sl-edit)::-webkit-scrollbar-thumb { background:#adb9cb; border:2px solid #eef1f6; border-radius:6px }
+  :is(#viewport,#thumbs,#headings,.grid-view,.sl-list,.sl-options,.sl-tabs,.sl-notes,.sl-speaker,.sl-edit)::-webkit-scrollbar-thumb:hover { background:#7788a3 }
+}

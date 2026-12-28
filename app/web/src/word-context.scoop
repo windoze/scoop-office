@@ -1,0 +1,30 @@
+package scoop.office.app
+
+import scoop.json.*
+
+internal fun wordContextSource(target: WordContext): String = Json
+    .stringify(
+        jsonObject {
+            add("keep", JsonValue.fromBoolean(target.keepSelection))
+            add("start", JsonValue.fromLong(target.range.start))
+            add("end", JsonValue.fromLong(target.range.end))
+            add("upstream", JsonValue.fromBoolean(target.upstream))
+            add("url", JsonValue.fromString(target.url))
+            add("comment", JsonValue.fromString(target.comment))
+            add(
+                "items",
+                jsonArray {
+                    for (entry in target.items) {
+                        if (entry.divider) add(JsonValue.nullValue())
+                        add(
+                            jsonObject {
+                                add("label", JsonValue.fromString(entry.label))
+                                add("enabled", JsonValue.fromBoolean(entry.enabled))
+                                add("action", JsonValue.fromString(entry.action))
+                            }
+                        )
+                    }
+                }
+            )
+        }
+    )

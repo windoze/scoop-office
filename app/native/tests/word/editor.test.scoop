@@ -137,6 +137,25 @@ private class NativeWordTest {
     }
 
     @Test
+    fun revealCompactNavigationAndHideItAgain() {
+        Studio()
+            .use { studio ->
+                val nav = WordNavigation(studio)
+                nav.width = 540.0
+                assertEquals(0.0, nav.rail(nav.width))
+                nav.toggle()
+                assertTrue(nav.rail(nav.width) > 0.0)
+                nav.toggle()
+                assertEquals(0.0, nav.rail(nav.width))
+                nav.width = 960.0
+                assertEquals(0.0, nav.rail(nav.width))
+                nav.setVisible(true)
+                assertEquals(navigationWidth, nav.rail(nav.width))
+                nav.outline.close()
+            }
+    }
+
+    @Test
     fun navigatorAndReaderShareOneScrollIntent() {
         Studio()
             .use { studio ->

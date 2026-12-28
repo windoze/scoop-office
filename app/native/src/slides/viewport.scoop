@@ -2,6 +2,7 @@ package scoop.office.app
 
 import scoop.document.editor.*
 import scoop.graphics.*
+import scoop.graphics.text.*
 import scoop.office.pptx.*
 import scoop.office.editing.pptxCanEditLabel
 import scoop.ui.text.TextEditMeasurement
@@ -61,7 +62,8 @@ internal class DeckViewport(
     private val palette: String,
     field: String,
     private val tab: Long = 0L,
-    outline: SlideOutline = SlideOutline()
+    outline: SlideOutline = SlideOutline(),
+    scrollbarWidth: Double = 0.0
 ) {
     private val pageWidth = deckClamp(doc.deck.width, 1.0, 1000000.0)
     private val pageHeight = deckClamp(doc.deck.height, 1.0, 1000000.0)
@@ -376,6 +378,33 @@ internal class DeckViewport(
     }
     val top = toolbar()
     val notes = Rect(rail, footer - notesHeight, extent(size.width - rail), notesHeight)
+    val noteBody = if (doc.playing && doc.show.notes && !doc.show.blackout)
+        Rect(24.0, size.height - 44.0, extent(size.width - 40.0), 38.0)
+    else
+        Rect(
+            notes.x + 16.0,
+            notes.y + 27.0,
+            extent(notes.width - 24.0),
+            extent(notes.height - 34.0)
+        )
+    var noteLayout: TextLayout? = None
+    var noteOffset = 0.0
+    fun layoutNotes(fonts: FontCollection, gutter: Double) {
+        val width = noteBody.width - gutter - 4.0
+        if (width <= 0.0 || noteBody.height <= 0.0) return
+        val value = doc.current.notes
+        val placeholder = if (doc.playing) "该页暂无备注" else if (doc.reading) "暂无备注" else "单击添加演讲者备注"
+        val shade = if (doc.playing) Color.White else if (value == "") deckMuted else deckInk
+        val pixels = if (doc.playing) 15.0 else 14.0
+        val style = textStyle {
+            this.fontSize = pixels
+            this.color = shade
+        }
+        noteLayout = Some(
+            Paragraph(fonts, if (value == "") placeholder else value, style)
+                .use { paragraph -> paragraph.layout(width) }
+        )
+    }
     val strip = Rect(0.0, top + 36.0, rail, extent(footer - top - 36.0))
     val stage = Rect(rail, top, extent(size.width - rail), extent(notes.y - top))
     private val gutter = if (doc.playing) 0.0 else if (stage.width < 620.0) 14.0 else 32.0
@@ -388,7 +417,7 @@ internal class DeckViewport(
             2.0,
         pageWidth * scale, pageHeight * scale
     )
-    private val miniWidth = extent(rail - 49.0)
+    private val miniWidth = extent(rail - 49.0 - extent(scrollbarWidth - 12.0))
     private val miniScale = deckClamp(miniWidth / pageWidth, 0.000001, 152.0 / pageHeight)
     private val miniHeight = pageHeight * miniScale
     val thumbnails = outline.measure(doc.deck.slides, miniHeight + 22.0)
@@ -403,9 +432,13 @@ internal class DeckViewport(
         else if (y < scroll) y else if (end > scroll + strip.height) end - strip.height else scroll
         return deckClamp(target, 0.0, maxScroll)
     }
-    val offset = scrollToPage()
-    val first = thumbnails.at(offset)
-    val limit = minSize(thumbnails.rows.size, thumbnails.at(offset + strip.height) + 1L)
+    var offset = scrollToPage()
+    val first: Long get() = thumbnails.at(extent(offset))
+    val limit: Long
+        get() = if (offset + strip.height <= 0.0)
+            0L
+        else
+            minSize(thumbnails.rows.size, thumbnails.at(offset + strip.height) + 1L)
     fun thumb(number: Long): Rect {
         val w = pageWidth * miniScale
         return Rect(

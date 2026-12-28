@@ -1,0 +1,50 @@
+package scoop.office.app
+
+import scoop.surface.FrameSubmission
+import scoop.test.*
+import scoop.ui.empty
+
+@Test private class OfficeLaunchTests {
+    private fun waiting(launch: OfficeLaunch): Boolean = when (launch.workspace) {
+        case Some(_) -> false
+        case None -> true
+    }
+
+    @Test fun fastWorkspaceWaitsForTheFirstSubmittedFrame() {
+        val launch = OfficeLaunch("Scoop Office", true)
+        val workspace = empty()
+        launch.show(workspace)
+        assertFalse(launch.complete(FrameSubmission.Discarded))
+        assertTrue(waiting(launch))
+        assertTrue(launch.complete(FrameSubmission.Accepted))
+        assertTrue(launch.workspace!! === workspace)
+        assertFalse(launch.complete(FrameSubmission.Accepted))
+        assertTrue(launch.workspace!! === workspace)
+    }
+
+    @Test fun windowsAdvanceIndependentlyWhileFontsLoad() {
+        val initial = OfficeLaunch("Scoop Office", true)
+        val another = OfficeLaunch("Scoop Office", false)
+        assertTrue(initial.hint != another.hint)
+        assertTrue(initial.complete(FrameSubmission.Accepted))
+        assertTrue(another.complete(FrameSubmission.Accepted))
+        assertTrue(waiting(initial))
+        assertTrue(waiting(another))
+        val second = empty()
+        another.show(second)
+        assertTrue(another.workspace!! === second)
+        assertTrue(waiting(initial))
+        val first = empty()
+        initial.show(first)
+        assertTrue(initial.workspace!! === first)
+        assertTrue(another.workspace!! === second)
+    }
+
+    @Test fun launchIconIsEmbeddedAndDecodable() {
+        officeLaunchIcon()
+            .use { image ->
+                assertTrue(image.width >= 160)
+                assertEquals(image.width, image.height)
+            }
+    }
+}

@@ -165,12 +165,28 @@ internal class WebEditor {
             }
 
             case 4 -> {
-                if (text == "drop" && argument(3).toInt() != generation) return
+                if ((text == "drop" || text == "context") && argument(3).toInt() != generation)
+                    return
                 // The browser can retain a bitmap longer than the preview cache.
                 val book = pages.lookup(page) ?:
                     pages.visible(e.doc, page, generation) ?:
                     throw IllegalStateException(Some("本页正在排版"))
-                val p = book.hit(page, LayoutPoint(argument(1), argument(2)))
+                val point = LayoutPoint(argument(1), argument(2))
+                if (text == "context") {
+                    val target = wordContext(
+                        book,
+                        page,
+                        point,
+                        e.range,
+                        argument(4) != 0.0,
+                        e.canUndo,
+                        e.canRedo
+                    ) ?:
+                        return
+                    reply(3, wordContextSource(target))
+                    return
+                }
+                val p = book.hit(page, point)
                 if (text == "drop") {
                     // Preview and release only query geometry. The source selection
                     // remains unchanged in every replica until the drop commits.

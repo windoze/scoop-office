@@ -238,8 +238,8 @@ internal class SheetPainter {
         val splitY = grid.y + fh
         val right = grid.width - fw
         val bottom = grid.height - fh
-        val x = f.p.left
-        val y = f.p.top
+        val x = f.shownLeft
+        val y = f.shownTop
         pane(c, studio, f, field, Rect(splitX, splitY, right, bottom), x, y)
         if (fw > 0.0) pane(c, studio, f, field, Rect(grid.x, splitY, fw, bottom), 0.0, y)
         if (fh > 0.0) pane(c, studio, f, field, Rect(splitX, grid.y, right, fh), x, 0.0)
@@ -256,11 +256,16 @@ internal class SheetPainter {
         studio: SheetGraphics,
         f: SheetFrame,
         field: SheetField?,
-        area: Rect,
+        bounds: Rect,
         dx: Double,
         dy: Double
     ) {
-        if (area.width <= 0.0 || area.height <= 0.0) return
+        // Pull the scrolling panes away from the split without painting
+        // a second copy of the frozen cells into the exposed strip.
+        val gapX = if (dx < 0.0) -dx else 0.0
+        val gapY = if (dy < 0.0) -dy else 0.0
+        if (bounds.width <= gapX || bounds.height <= gapY) return
+        val area = Rect(bounds.x + gapX, bounds.y + gapY, bounds.width - gapX, bounds.height - gapY)
         val p = f.p
         val left = area.x - f.grid.x + dx
         val top = area.y - f.grid.y + dy
@@ -340,7 +345,7 @@ internal class SheetPainter {
                     case None -> Unit
                 }
             }
-        if (area.y == f.grid.y)
+        if (bounds.y == f.grid.y)
             c
                 .withState { heading ->
                     heading.clipRect(Rect(area.x, f.grid.y - 29.0, area.width, 29.0))
@@ -363,7 +368,7 @@ internal class SheetPainter {
                             )
                     }
                 }
-        if (area.x == f.grid.x)
+        if (bounds.x == f.grid.x)
             c
                 .withState { heading ->
                     heading.clipRect(Rect(0.0, area.y, f.grid.x, area.height))

@@ -55,10 +55,22 @@
 
 ## 核验范围
 
-- [浏览器操作回归](../tests/browser.mjs)使用 Chrome 测试三类编辑器。按工作区中实际出现的标题、命令或控件标识去重，文字 158 项、表格 160 项、演示 151 项均收到操作事件。该计数只说明覆盖了相应入口。功能结论来自页面结果、撤销、存档和重开断言。
+- [浏览器操作回归](../tests/browser.mjs)使用 Chrome 测试三类编辑器。按工作区中实际出现的标题、命令或控件标识去重，文字 158 项、表格 161 项、演示 151 项均收到操作事件。该计数只说明覆盖了相应入口。功能结论来自页面结果、撤销、存档和重开断言。
 - [引擎回归](../app/web/check.mjs)检查 12 种交换格式和 3 种模板，以及两份长稿的 376 页与 160 页预览和最终排版。桌面测试另覆盖窗口、命令、读写、分工、署名和版本历史。
 - 使用 macOS 上的 Microsoft Word、Excel 和 PowerPoint 对照样本。Word 核对段落、批注和分页，Excel 核对组合筛选、验证、透视、次轴和趋势线，PowerPoint 重开模板、组合、背景、图表和备注样本。样本核验没有穷尽每个 Office 版本、语言、输入法及字体组合。
 - 表格与演示的 AI 回归用本地模型协议回放，验证从读取到署名提交、预览、撤销和重做的过程。模型自行规划和生成内容的质量另行评估。
+
+## 桌面窗口和上下文操作
+
+在 Mac 上，「文件」菜单提供新建各类文件的入口。点文档窗口顶部的「＋」先进入新窗口的起始页。⌘W 只关当前窗口，⌘Q 退出整个应用。启动和首次排版使用不同的等待提示。文字导航窗格保留目录或缩略图的选择，移到文档区左上角可重新展开。快捷键为 ⌘⇧L 或 Ctrl+Shift+L。
+
+右击位置决定命令范围。编辑器会保留点击所在的已有选区。只读视图保留可用的浏览和复制操作，常用命令在右侧标注本编辑器的快捷键。桌面使用系统菜单，网页保留原生输入框菜单。下表记录 Mac 版 Office 样本和各编辑器的对照范围。
+
+| 编辑器 | 验证位置 | 操作举例 |
+| --- | --- | --- |
+| 文字 | 正文、选区、链接、批注、修订、表格、图片、公式、导航窗格 | 选区可新建批注，已有批注可回复或解决，修订可接受或拒绝。表格单独提供行列操作。[参考 Word 的表格命令](https://support.microsoft.com/en-au/office/add-or-delete-rows-or-columns-in-a-table-in-word-or-powerpoint-for-mac) |
+| 表格 | 单元格、选区、行列标题、工作表标签、图表、图片 | 单元格可筛选和设置数字格式，行列标题有插入、删除及自动调整尺寸，标签可重命名、复制、移动工作表。[参考 Excel 常用命令](https://support.microsoft.com/en-us/accessibility/excel/keyboard-shortcuts-in-excel) |
+| 演示 | 页面缩略图、节、画布空白处、单选和多选对象、母版、放映 | 缩略图可复制、移动和隐藏页面，对象可设置层次，多选时可以对齐和分布。[参考 PowerPoint 页面管理](https://support.microsoft.com/en-us/powerpoint/training/add-rearrange-duplicate-and-delete-slides-in-powerpoint)和[对象层次](https://support.microsoft.com/en-us/powerpoint/training/layer-objects-on-slides) |
 
 ## 仍有差距
 

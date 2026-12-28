@@ -1,0 +1,82 @@
+package scoop.office.app
+
+import scoop.document.editor.*
+import scoop.graphics.*
+import scoop.test.*
+import scoop.text.*
+import scoop.text.layout.*
+
+private fun WordContext.offers(action: String): Boolean {
+    for (entry in items)
+        if (entry.action == action) return entry.enabled
+    return false
+}
+
+private fun inside(rect: LayoutRect): LayoutPoint = LayoutPoint(
+    rect.x + 0.4 * rect.width, rect.y + 0.5 * rect.height
+)
+
+@Test
+private class WordContextTest {
+    @Test
+    fun selectedTextAndWhitespaceUseDifferentTargets() {
+        Studio()
+            .use { studio ->
+                val e = officeEditor(wordExample(true))
+                e.type("段落甲\n段落乙")
+                e.select(Position(9L), Position(0L))
+                e.annotate(NoteKind.Comment, "核对")
+                e.annotate(NoteKind.Link, "https://example.org/")
+                val version = e.documentVersion
+                val book = Typesetter(studio.layout, e.doc).layout()
+                val first = book.pieces[0L]
+                val box = first.rect(first.boxes(e.range)[0L].rect)
+                val target = wordContext(book, 0L, inside(box), e.range, false, true)!!
+                assertTrue(target.keepSelection)
+                assertEquals("https://example.org/", target.url)
+                assertTrue(target.offers("回复批注"))
+                assertTrue(target.offers("移除链接"))
+                assertTrue(target.offers("剪切"))
+                assertTrue(target.offers("撤销"))
+                assertFalse(target.offers("重做"))
+                val reading = wordContext(book, 0L, inside(box), e.range, true)!!
+                assertTrue(reading.offers("复制"))
+                assertTrue(reading.offers("复制链接地址"))
+                assertTrue(reading.offers("查看批注"))
+                assertFalse(reading.offers("移除链接"))
+                assertFalse(reading.offers("剪切"))
+                val space = LayoutPoint(inside(box).x + 250.0, inside(box).y)
+                val outside = wordContext(book, 0L, space, e.range, false)!!
+                assertFalse(outside.keepSelection)
+                assertFalse(outside.offers("剪切"))
+                assertFalse(outside.offers("删除批注"))
+                val last = LayoutPoint(box.x + box.width - 0.25, inside(box).y)
+                val edge = wordContext(book, 0L, last, ByteRange(9L, 9L), false)!!
+                assertTrue(edge.offers("移除链接"))
+                assertTrue(edge.range.start < 9L)
+                assertEquals(version, e.documentVersion)
+                assertEquals(9L, e.selection.anchor.offset)
+                assertEquals(0L, e.selection.cursor.offset)
+            }
+    }
+
+    @Test
+    fun floatingImageUsesItsLayoutBoxAndSourceAnchor() {
+        Studio()
+            .use { studio ->
+                val e = officeEditor(wordExample(true))
+                e.type("题图")
+                val image = Image.fromRgba(2, 2, Array<Byte>(16L) { _ -> 255.toByte() })
+                val png = image.use { src -> officeDropImage(src.encodeWebp()) }
+                insertPicture(e, png, 3L)
+                val book = Typesetter(studio.layout, e.doc).layout()
+                val box = book.layout.objects[0L].box
+                val target = wordContext(book, 0L, inside(box), e.range, false)!!
+                assertEquals(ByteRange(3L, 3L), target.range)
+                assertTrue(target.offers("裁剪图片"))
+                assertTrue(target.offers("移除图片"))
+                assertTrue(target.offers("题注"))
+                assertFalse(wordContext(book, 0L, inside(box), e.range, true)!!.offers("裁剪图片"))
+            }
+    }
+}

@@ -1,0 +1,114 @@
+package scoop.office.app
+
+import scoop.document.editor.*
+import scoop.platform.concurrent.ConditionVariable
+import scoop.platform.concurrent.Mutex
+import scoop.test.*
+import scoop.text.*
+
+@Test
+private class WordOpeningTest {
+    @Test
+    fun firstDeliveryReplacesLoadingInBothModesAndNextEditKeepsTheOldPage() {
+        val lock = Mutex()
+        val ready = ConditionVariable(lock)
+        val posted = AtomicBoolean(false)
+        try {
+            Studio()
+                .use { studio ->
+                    BackgroundPages(studio.faces)
+                        .use { pager ->
+                            pager
+                                .notifyWith {
+                                    lock
+                                        .withLock {
+                                            posted.store(true)
+                                            ready.broadcast()
+                                        }
+                                }
+                            val editor = WordEdits(wordExample(true)).editor
+                            editor.type("首段")
+                            val pending = pager.display(editor.doc)
+                            assertTrue(needsPageLoading(pending, false))
+                            assertTrue(needsPageLoading(pending, true))
+                            Reader(studio, pending)
+                                .use { reader ->
+                                    lock
+                                        .withLock {
+                                            while (!posted.load())
+                                                ready.await()
+                                        }
+                                    val first = pager.advance()!!
+                                    assertTrue(first.contains(0L))
+                                    reader.advance(first)
+                                    assertFalse(needsPageLoading(first, false))
+                                    assertFalse(needsPageLoading(reader.book, true))
+                                    reader.selectAll()
+                                    assertEquals("首段", reader.selectedText())
+                                    editor.type("后续")
+                                    val updating = pager.display(editor.doc)
+                                    assertTrue(updating.waiting)
+                                    assertTrue(updating.backdrop!! === first)
+                                    assertFalse(needsPageLoading(updating, false))
+                                    assertTrue(needsPageLoading(updating, true))
+                                }
+                        }
+                }
+        } finally {
+            ready.dispose()
+            lock.dispose()
+        }
+    }
+
+    private fun open(studio: Studio, bytes: Array<Byte>, suffix: String): OfficeResult {
+        val faces = studio.faces
+        val woke = AtomicBoolean(false)
+        val io = OfficeIO(
+            { _ -> Unit },
+            { prepareOfficeFile(bytes, suffix, faces) },
+            { woke.store(true) }
+        )
+        val result = io.join()
+        assertTrue(io.ready && woke.load())
+        return result
+    }
+
+    @Test
+    fun workerHandsOffEditableManuscriptsAfterReleasingItsLayoutEngine() {
+        Studio()
+            .use { studio ->
+                val source = WordEdits(wordExample(true)).editor
+                source.type("标题\n第一段")
+                assertTrue(source.cooperate("commit", note = "初稿").aiBool("ok"))
+                val text = source.doc.text()
+                val imported = when (open(studio, exportDocument(source.doc), "docx")) {
+                    case Opened(_, val edits) -> edits!!
+                    case _ -> throw IllegalStateException(Some("DOCX import failed"))
+                }
+                val restored = when (open(
+                    studio,
+                    source.saveCollaboration().toByteArray(),
+                    collaborationSuffix
+                )
+                ) {
+                    case Collaboration(val edits) -> edits
+                    case _ -> throw IllegalStateException(Some("archive restore failed"))
+                }
+                assertEquals("C1", restored.editor.cooperate().aiString("head"))
+                for (item in [imported, restored]) {
+                    assertEquals(text, item.committed.text())
+                    assertFalse(item.editor.saveHistory.isDirty)
+                    val book = Typesetter(studio.layout, item.committed).layout()
+                    assertTrue(book.contains(0L))
+                    item.editor.move(Position(0L))
+                    item.editor.type("序")
+                    item.editor.undo()
+                    assertEquals(text, item.editor.doc.text())
+                }
+                when (open(studio, "{".toByteArray(), collaborationSuffix)) {
+                    case Failed -> Unit
+                    case _ -> throw IllegalStateException(Some("malformed archive accepted"))
+                }
+            }
+    }
+}

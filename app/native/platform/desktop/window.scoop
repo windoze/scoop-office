@@ -58,6 +58,7 @@ internal fun officeControls(window: Window): OfficeFrameControls? {
 
 internal class DocumentWindow(val window: Window, val start: WindowStart, var name: String) {
     var owner: Desktop? = None
+    var ui: UiWindow? = None
     var closing = false
 
     fun focus() {
@@ -70,7 +71,6 @@ internal class DocumentWindow(val window: Window, val start: WindowStart, var na
     fun destroy() {
         if (closing) return
         closing = true
-        val ui = owner?.ui ?: None
         if (ui?.isClosed == Some(false)) ui!!.close()
         window.requestDestroy()
     }
@@ -135,15 +135,21 @@ private class DocumentWindows(
                 windowAttributes {
                     title = label
                     size = WindowSize(1280.0, 840.0)
+                    // The initial Metal layer has no drawable yet.
+                    transparent = operatingSystem == OperatingSystem.Darwin
                     if (active.desktopCapabilities().frame.extendedContent) officeFrame()
                 }
             )
         val doc = DocumentWindow(window, WindowStart(initial), caption)
+        val launch = OfficeLaunch(caption, windows.size == 0L)
         windows.add(doc)
+        doc.ui = host.attach(window, { scope -> OfficeLaunchRoot(launch, scope) })
         doc
             .start
             .connect(host, active, window, OfficeShell(window)) { owner, app ->
                 doc.owner = Some(owner)
+                owner.ui = doc.ui
+                owner.mountRoot = { create -> launch.show(component(create)) }
                 owner.openWindow = { init ->
                     if (!quitting) {
                         pending.add(init)
@@ -169,6 +175,18 @@ private class DocumentWindows(
                 start(owner, app)
                 refresh()
             }
+    }
+
+    private fun applicationCommand(host: UiHost, active: ActiveApplication, id: String) {
+        if (id == "quit") {
+            if (windows.size == 0L) active.requestExit() else quit()
+            return
+        }
+        if (quitting) return
+        create(host, active) { owner, _ ->
+            val suite = mountSuite(owner, false, false)
+            if (id != "new") suite.command(id)
+        }
     }
 
     private fun quit() {
@@ -200,9 +218,18 @@ private class DocumentWindows(
             case Resumed ->
                 if (!launched) {
                     launched = true
+                    if (operatingSystem == OperatingSystem.Darwin) {
+                        val _ = host
+                            .attachApplication(active) { scope ->
+                                OfficeApplicationMenu(
+                                    { id -> applicationCommand(host, active, id) },
+                                    scope
+                                )
+                            }
+                    }
                     create(host, active, mount)
                 }
-            case ExitRequested(_) -> quit()
+            case ExitRequested(_) -> if (windows.size == 0L) active.requestExit() else quit()
 
             case Window(val id, val value) -> {
                 for (i in 0L..<windows.size) {
@@ -211,9 +238,13 @@ private class DocumentWindows(
                     when (value) {
                         case Destroyed -> {
                             windows.removeAt(i)
+                            if (focused == Some(id)) focused = None
                             doc.start.close()
                             refresh()
-                            closeNext()
+                            if (quitting && windows.size == 0L)
+                                active.requestExit()
+                            else
+                                closeNext()
                             return
                         }
 
@@ -261,7 +292,14 @@ internal fun runDesktop(
     initialStory: Story,
     mount: (Desktop, ActiveApplication) -> Unit
 ) {
-    val app = Application(applicationOptions { lastWindowPolicy = LastWindowPolicy.Exit })
+    val app = Application(
+        applicationOptions {
+            lastWindowPolicy = if (operatingSystem == OperatingSystem.Darwin)
+                LastWindowPolicy.KeepRunning
+            else
+                LastWindowPolicy.Exit
+        }
+    )
     DocumentWindows(caption, initialStory, mount)
         .use { documents ->
             context(officeTheme) {

@@ -1,0 +1,19 @@
+package scoop.office.app
+
+import scoop.ui.*
+import scoop.ui.component.*
+
+/** Document scrollbars remain discoverable even on hosts that hide idle bars. */
+internal fun officeScrollbarOptions(
+    axes: ScrollAxes = ScrollAxes.Both,
+    placement: ScrollbarPlacement = ScrollbarPlacement.Gutter
+): ViewportScrollbarOptions = ViewportScrollbarOptions(
+    officePlatformTheme(),
+    axes = axes,
+    visibility = ScrollbarVisibility.Auto,
+    scrollbarBehavior = scrollbarBehavior {
+        this.preset = ScrollbarPreset.Static
+        this.placement = placement
+        this.showTrack = Some(true)
+    }
+)

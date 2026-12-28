@@ -444,10 +444,21 @@ internal class SheetFrame(
             return if (height >= grid.height) 0.0 else height
         }
 
+    // Only the bounded offset belongs to the sheet. Hit testing and painting
+    // follow the spring together, without changing a saved scroll position.
+    private var stretch = Point(0.0, 0.0)
+    val shownLeft: Double get() = p.left - stretch.x
+    val shownTop: Double get() = p.top - stretch.y
+    fun present(offset: Point, overscroll: Point) {
+        p.left = offset.x
+        p.top = offset.y
+        stretch = overscroll
+    }
+
     fun box(range: XlsxMerge): Rect = boxAt(
         range,
-        if (p.x.offset(range.column) < frozenWidth) 0.0 else p.left,
-        if (p.y.offset(range.row) < frozenHeight) 0.0 else p.top
+        if (p.x.offset(range.column) < frozenWidth) 0.0 else shownLeft,
+        if (p.y.offset(range.row) < frozenHeight) 0.0 else shownTop
     )
     fun boxAt(range: XlsxMerge, dx: Double, dy: Double): Rect {
         val start = p.x.offset(range.column)
@@ -458,22 +469,18 @@ internal class SheetFrame(
         )
     }
 
-    fun column(at: Double): Long {
-        val pos = at - grid.x
-        return p
-            .x
-            .index(
-                sheetClamp(if (pos < frozenWidth) pos else pos + p.left, 0.0, p.x.offset(sheetCols))
-            )
-    }
-    fun row(at: Double): Long {
-        val pos = at - grid.y
-        return p
-            .y
-            .index(
-                sheetClamp(if (pos < frozenHeight) pos else pos + p.top, 0.0, p.y.offset(sheetRows))
-            )
-    }
+    private fun local(pos: Double, split: Double, offset: Double, limit: Double): Double = if (pos <
+        split
+    )
+        sheetClamp(pos, 0.0, split)
+    else
+        sheetClamp(pos + offset, split, limit)
+    fun column(at: Double): Long = p
+        .x
+        .index(local(at - grid.x, frozenWidth, shownLeft, p.x.offset(sheetCols)))
+    fun row(at: Double): Long = p
+        .y
+        .index(local(at - grid.y, frozenHeight, shownTop, p.y.offset(sheetRows)))
 
     private fun maxX(): Double {
         val total = p.x.offset(sheetCols)
@@ -490,8 +497,8 @@ internal class SheetFrame(
     }
     fun art(d: XlsxDrawing): Rect = artAt(
         d,
-        if (p.x.offset(d.column) < frozenWidth) 0.0 else p.left,
-        if (p.y.offset(d.row) < frozenHeight) 0.0 else p.top
+        if (p.x.offset(d.column) < frozenWidth) 0.0 else shownLeft,
+        if (p.y.offset(d.row) < frozenHeight) 0.0 else shownTop
     )
     fun artAt(d: XlsxDrawing, dx: Double, dy: Double): Rect = Rect(
         grid.x + p.x.offset(d.column) - dx + d.offsetX * 4.0 / 3.0,
@@ -501,9 +508,9 @@ internal class SheetFrame(
     )
     fun reveal() {
         val b = if (p.selectedDrawing?.row != None)
-            art(p.info.drawings[p.chartIndex])
+            artAt(p.info.drawings[p.chartIndex], p.left, p.top)
         else
-            box(p.currentBox())
+            boxAt(p.currentBox(), p.left, p.top)
         val frozenX = p.x.offset(p.selectedDrawing?.column ?: p.cursor.column) < frozenWidth
         val frozenY = p.y.offset(p.selectedDrawing?.row ?: p.cursor.row) < frozenHeight
         val minX = grid.x + frozenWidth
@@ -530,7 +537,7 @@ internal class SheetFrame(
             val i = column(pos.x - 4.0)
             val delta = p.x.offset(i + 1L) +
                 grid.x -
-                (if (p.x.offset(i) < frozenWidth) 0.0 else p.left) -
+                (if (p.x.offset(i) < frozenWidth) 0.0 else shownLeft) -
                 pos.x
             if (delta >= -4.0 && delta <= 4.0)
                 return Some(SheetResize(true, i, pos.x, p.x.length(i)))
@@ -539,7 +546,7 @@ internal class SheetFrame(
             val i = row(pos.y - 4.0)
             val delta = p.y.offset(i + 1L) +
                 grid.y -
-                (if (p.y.offset(i) < frozenHeight) 0.0 else p.top) -
+                (if (p.y.offset(i) < frozenHeight) 0.0 else shownTop) -
                 pos.y
             if (delta >= -4.0 && delta <= 4.0)
                 return Some(SheetResize(false, i, pos.y, p.y.length(i)))

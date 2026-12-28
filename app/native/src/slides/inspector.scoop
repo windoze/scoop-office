@@ -95,6 +95,15 @@ internal class SlideInspector(private val doc: DeckSession) {
         }
         return grid
     }
+    fun mergedCell(s: PptxShape): Boolean {
+        val grid = cellGrid(s)
+        val cell = grid.cells[row * grid.widths.size + col]
+        return cell.rows > 1L || cell.columns > 1L
+    }
+    fun canMergeCell(s: PptxShape): Boolean {
+        val grid = cellGrid(s)
+        return row + 1L < grid.heights.size || col + 1L < grid.widths.size
+    }
 
     fun tools(band: OfficeBand, tab: Long) {
         fun button(key: String, title: String, active: Boolean = false, enabled: Boolean = true) {

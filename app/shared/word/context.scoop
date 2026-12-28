@@ -1,0 +1,250 @@
+package scoop.office.app
+
+import scoop.document.editor.*
+import scoop.text.*
+import scoop.text.layout.*
+
+internal struct WordContextItem(
+    val action: String,
+    val label: String,
+    val enabled: Boolean,
+    val divider: Boolean
+)
+
+internal struct WordContext(
+    val range: ByteRange,
+    val keepSelection: Boolean,
+    val upstream: Boolean,
+    val items: Array<WordContextItem>,
+    val url: String,
+    val comment: String
+)
+
+private class WordCommands {
+    private val entries = ArrayList<WordContextItem>()
+    private var separate = false
+
+    fun item(action: String, label: String = action, enabled: Boolean = true) {
+        entries.add(WordContextItem(action, label, enabled, separate))
+        separate = false
+    }
+
+    fun group() {
+        separate = entries.size > 0L
+    }
+
+    fun finish(): Array<WordContextItem> = entries.toArray()
+}
+
+private enum WordObject {
+    Text, Picture, InlinePicture, Formula
+}
+
+private struct WordHit(
+    val range: ByteRange,
+    val target: WordObject = WordObject.Text,
+    val keep: Boolean = false,
+    val upstream: Boolean = false
+)
+
+// Nearest-caret hit testing alone also returns the last selected offset for
+// distant whitespace. Preserve a selection only inside its visible boxes.
+private fun Book.contextHit(page: Long, point: LayoutPoint, selected: ByteRange): WordHit? {
+    if (!contains(page)) return None
+    val sheet = layout.page(page)
+    var picture: WordHit? = None
+    for (index in sheet.objects) {
+        val placement = layout.objects[index]
+        if (!placement.box.contains(point)) continue
+        val item = story.paper.objects[placement.index]
+        val anchor = item.anchor ?: continue
+        if (item.image == "") continue
+        val hit = WordHit(ByteRange(anchor, anchor), WordObject.Picture)
+        if (item.foreground) return Some(hit)
+        picture = Some(hit)
+    }
+    for (index in sheet.pieces) {
+        val piece = pieces[index]
+        if (piece.repeated) continue
+        for (obj in piece.fragment.objects) {
+            if (!piece.rect(obj.rect).contains(point)) continue
+            val kind = story.objectKind(obj.key)
+            val range = obj.source.plusBytes(piece.start)
+            val target = if (kind == "math")
+                WordObject.Formula
+            else if (kind.startsWith("image:")) WordObject.InlinePicture else continue
+            if (selected != range && selected.start <= range.start && selected.end >= range.end)
+                return Some(WordHit(selected, keep = true))
+            return Some(WordHit(range, target, selected == range))
+        }
+        if (selected.start < selected.end) {
+            for (box in piece.boxes(selected))
+                if (piece.rect(box.rect).contains(point))
+                    return Some(WordHit(selected, keep = true))
+        }
+    }
+    if (picture != None) return picture
+    val pos = hit(page, point) ?: if (story.length == 0L) Position(0L) else return None
+    return Some(
+        WordHit(ByteRange(pos.offset, pos.offset), upstream = pos.affinity == Affinity.Upstream)
+    )
+}
+
+private fun Book.touches(page: Long, point: LayoutPoint, range: ByteRange): Boolean {
+    for (i in layout.page(page).pieces) {
+        val piece = pieces[i]
+        if (piece.repeated) continue
+        for (box in piece.boxes(range))
+            if (piece.rect(box.rect).contains(point)) return true
+    }
+    return false
+}
+
+// The two hosts use the same target and the same commands. Opening the menu
+// only changes the insertion point, and never records an undo step.
+internal fun wordContext(
+    book: Book,
+    page: Long,
+    point: LayoutPoint,
+    selection: ByteRange,
+    reading: Boolean,
+    undo: Boolean = false,
+    redo: Boolean = false
+): WordContext? {
+    val hit = book.contextHit(page, point, selection) ?: return None
+    val doc = book.story
+    var range = hit.range
+    val selected = range.start < range.end
+    // A right click on the trailing half of a linked or revised grapheme
+    // yields the same nearest caret as whitespace beyond the end of a line.
+    fun locate(r: ByteRange, at: ByteRange): ByteRange? {
+        if (r.start > at.start || r.end < at.end) return None
+        if (selected || r.start == r.end) return Some(at)
+        if (hit.target != WordObject.Text || !book.touches(page, point, r)) return None
+        if (at.start != r.end) return Some(at)
+        val last = doc.input.index.graphemeAt(Position(r.end, Affinity.Upstream)) ?: return None
+        return Some(ByteRange(last.start, last.start))
+    }
+    val commands = WordCommands()
+    var link = ""
+    var comment = ""
+    var resolved = false
+    for (note in doc.notes) {
+        val r = note.range
+        if (note.kind != NoteKind.Comment && note.kind != NoteKind.Link) continue
+        range = locate(r, range) ?: continue
+        if (note.kind == NoteKind.Link && range.start < r.end && link == "") link = note.text
+        if (note.kind == NoteKind.Comment && comment == "") {
+            comment = noteSummary(note)
+            resolved = note.resolved
+        }
+    }
+    if (link != "") {
+        commands.item("复制链接地址")
+        if (!reading) commands.item("移除链接")
+        commands.group()
+    }
+    if (comment != "") {
+        commands.item("查看批注")
+        if (!reading) {
+            commands.item("回复批注")
+            commands.item("解决批注", if (resolved) "重新打开批注" else "解决批注")
+            commands.item("删除批注")
+        }
+        commands.group()
+    }
+    if (!reading) {
+        for (change in doc.changes) {
+            val r = change.range
+            val at = locate(r, range)
+            if (at != None || (selected && r.start <= range.start && range.start < r.end)) {
+                range = at ?: range
+                commands.item("接受", "接受修订")
+                commands.item("拒绝", "拒绝修订")
+                commands.group()
+                break
+            }
+        }
+    }
+    val rows = paragraphs(doc.input)
+    val row = blockAt(rows, range.start)
+    val format = doc.formats[row]
+    if (!reading) {
+        if (hit.target == WordObject.Picture || hit.target == WordObject.InlinePicture) {
+            commands.item("裁剪图片")
+            commands.item("重置裁剪")
+            commands.item("题注")
+            if (hit.target == WordObject.InlinePicture)
+                commands.item("删除选区", "移除图片")
+            else {
+                // The existing floating-picture command removes the entire row's images.
+                var count = 0L
+                for (box in doc.paper.objects)
+                    if (box.image !=
+                        "" &&
+                        box.anchor !=
+                        None &&
+                        box.anchor!! in
+                        rows[row].start..rows[row].end
+                    )
+                        count += 1L
+                commands.item("移除图片", enabled = count == 1L)
+            }
+            commands.group()
+        } else if (hit.target == WordObject.Formula) {
+            commands.item("编辑公式")
+            commands.item("删除选区", "删除公式")
+            commands.group()
+        } else if (format.table) {
+            commands.item("上方插行")
+            commands.item("下方插行")
+            commands.item("左侧插列")
+            commands.item("右侧插列")
+            commands.group()
+            commands.item("删除行")
+            commands.item("删除列")
+            commands.item("删除表格")
+            commands.item("题注")
+            commands.group()
+        }
+    }
+    if (!reading) commands.item("剪切", enabled = selected)
+    commands.item("复制", enabled = selected)
+    if (!reading) commands.item("粘贴")
+    commands.item("全选", enabled = doc.length > 0L)
+    if (!reading && hit.target == WordObject.Text) {
+        if (selected && (link == "" || comment == "")) {
+            commands.group()
+            if (comment == "") commands.item("批注", "新建批注")
+            if (link == "") commands.item("链接", "添加链接")
+        }
+        if (!format.table) {
+            commands.group()
+            if (selected) {
+                commands.item("加粗")
+                commands.item("斜体")
+                commands.item("下划线")
+                commands.item("高亮")
+                commands.item("清除格式")
+            }
+            commands.item("管理样式")
+            if (format.list != ListKind.None) commands.item("编号模板")
+            commands.item("字数统计")
+        }
+    }
+    if (!reading) {
+        commands.group()
+        commands.item("撤销", enabled = undo)
+        commands.item("重做", enabled = redo)
+    }
+    return Some(
+        WordContext(
+            range,
+            hit.keep,
+            hit.upstream && range == hit.range,
+            commands.finish(),
+            link,
+            comment
+        )
+    )
+}

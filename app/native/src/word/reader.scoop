@@ -78,7 +78,16 @@ internal class Reader(
     fun draw(canvas: Canvas, view: Frame) {
         canvas
             .withState { c ->
-                c.translate(view.x, view.y)
+                c
+                    .clipRect(
+                        Rect(
+                            view.x,
+                            view.y,
+                            book.story.paper.width * view.scale,
+                            view.viewport.extent
+                        )
+                    )
+                c.translate(view.x, view.contentTop)
                 if (book.waiting) return@withState Unit
                 pages.drawVisible(c, view.viewport)
                 val r = selection
@@ -120,7 +129,10 @@ internal fun readOnlyWordView(
     key: ViewKey,
     bridge: OfficeBridge
 ): View = wordWorkspace(
-    element({ mount -> ReaderDesk(reader, navigation, bridge, scope = mount) }, key = key),
+    element(
+        { mount -> ReaderDesk(reader, navigation, bridge, scope = mount) },
+        [wordLoading("正在准备阅读视图…")], key = key
+    ),
     navigation
 )
 
@@ -131,6 +143,7 @@ private class ReaderDesk(
     scope: ComponentScope
 ) : Element<Frame>(scope) {
     private var area: InputArea? = None
+    private var scrolling: WordScroll? = None
     private var field: PageField? = None
     private var frame: Frame? = None
     private var drag = false
@@ -146,8 +159,10 @@ private class ReaderDesk(
 
     public override fun onMount() {
         reader.refresh = { if (scope.isMounted) scope.requestLayout() }
+        navigation.layoutChanged = reader.refresh
         val target = scope.createArea(focusable = true)
         area = Some(target)
+        scrolling = Some(WordScroll(scope, target, reader.scroll) { clearHeading() })
         val _ = scope.focusTarget(target)
         syncCommands()
         val _ = officeDropArea(
@@ -184,6 +199,7 @@ private class ReaderDesk(
     }
     public override fun onUnmount() {
         reader.refresh = {}
+        navigation.layoutChanged = {}
         clearHeading()
     }
     private fun syncCommands() {
@@ -237,16 +253,56 @@ private class ReaderDesk(
         reader.select(pos, count, extend || drag)
         drag = true
     }
+    private fun readContext(event: InputEvent, view: Frame, at: Point): Boolean {
+        if (at.y < toolbar) return false
+        val page = view.pageAt(at) ?: return false
+        val target = wordContext(view.book, page, view.point(at, page), reader.selection, true) ?:
+            return false
+        drag = false
+        area?.requestFocus()
+        if (!target.keepSelection) {
+            clearHeading()
+            val r = target.range
+            reader
+                .select(
+                    Position(
+                        r.start,
+                        if (target.upstream) Affinity.Upstream else Affinity.Downstream
+                    ),
+                    1,
+                    false
+                )
+            if (r.start < r.end) reader.select(Position(r.end), 1, true)
+            syncCommands()
+            scope.requestLayout()
+        }
+        val selected = reader.selection
+        return showWordContext(bridge, event, target) { name ->
+            if (scope.isMounted && bridge.reading && reader.selection == selected)
+                when (name) {
+                    case "复制" -> copy()
+                    case "复制链接地址" -> scope.nativeWindow.clipboard.writeText(target.url)
+                    case "查看批注" -> bridge.notify(target.comment)
+
+                    case "全选" -> {
+                        clearHeading()
+                        reader.selectAll()
+                        syncCommands()
+                        scope.requestLayout()
+                    }
+
+                    case _ -> Unit
+                }
+        }
+    }
     private fun handle(ctx: RoutedEventContext, event: InputEvent): Boolean {
         val v = frame ?: return false
+        if (officeContextClick(event))
+            return readContext(event, v, ctx.localPosition ?: return false)
         when (event) {
-            case Pointer(InputPointerEvent.Wheel(_, val delta, _, _)) -> {
-                val dy = when (delta) {
-                    case Lines(_, val n) -> n * 44.0
-                    case Pixels(_, val n) -> n
-                }
-                if (!reader.scroll.scroll(-dy)) return true
-                clearHeading()
+            case Pointer(InputPointerEvent.Wheel(_, _, val phase, val momentum)) -> {
+                scrolling!!.wheel(ctx, phase, momentum)
+                return true
             }
 
             case Pointer(
@@ -317,10 +373,11 @@ private class ReaderDesk(
     > {
         val size = constraints.constrain(Size(970.0, 930.0))
         reader.scroll.flush()
-        return LayoutResult(
-            LayoutMetrics(size),
-            navigation.arrange(reader.book, size, toolbar + 14.0, pages = Some(reader.pages))
-        )
+        val arranged = navigation
+            .arrange(reader.book, size, toolbar + 14.0, pages = Some(reader.pages))
+        val frame = scrolling!!.layout(arranged, size)
+        placePageLoading(context, 0L, frame, navigation, size, true)
+        return LayoutResult(LayoutMetrics(size), frame)
     }
     public override fun scene(context: SceneContext, layout: Frame) {
         frame = Some(layout)
@@ -347,6 +404,8 @@ private class ReaderDesk(
                 }
                 navigation.footer(c, paint.size, layout, "只读")
             }
+        context.children()
+        scrolling!!.scene(context, layout)
         field!!.place(context, reader.studio)
         context
             .onFrameComplete { done ->

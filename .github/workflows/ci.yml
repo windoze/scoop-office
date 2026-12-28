@@ -94,7 +94,6 @@ jobs:
           - platform: windows
             os: windows-2025
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
         with:

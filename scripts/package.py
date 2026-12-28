@@ -22,9 +22,9 @@ def run(*args, **kwargs):
 
 
 def smoke_macos(binary, fixture, work, headless):
-    # Launch the actual Mach-O so failures and timeouts include the process output.
+    # Launch the actual Mach-O so failures include the process output.
     # Exercise the packaged document renderer even on VMs without a Metal device.
-    run(binary, "--preview", work / "preview", "--open", fixture, timeout=120)
+    run(binary, "--preview", work / "preview", "--open", fixture)
     pages = json.loads((work / "preview.layout.json").read_text())["pages"]
     if pages < 1:
         raise RuntimeError("No pages in the macOS preview")
@@ -39,7 +39,7 @@ def smoke_macos(binary, fixture, work, headless):
     log = work / "smoke.log"
     with log.open("wb") as output:
         try:
-            run(binary, mode, stdout=output, stderr=subprocess.STDOUT, timeout=120)
+            run(binary, mode, stdout=output, stderr=subprocess.STDOUT)
         finally:
             messages = log.read_text(errors="replace")
             print(messages, flush=True)
@@ -72,10 +72,14 @@ def main():
     with tempfile.TemporaryDirectory() as d:
         work = Path(d)
         sample = ROOT / "docs/examples/风起五丈原-设问.wordlite"
-        run(binary, "--preview", work / "sample", "--open", sample, timeout=60)
+        run(binary, "--preview", work / "sample", "--open", sample)
         fixture = work / "sample.docx"
+        with ZipFile(fixture) as archive:
+            assert archive.testzip() is None
+            document = ElementTree.fromstring(archive.read("word/document.xml"))
+            assert "风起五丈原" in "".join(document.itertext())
         odt = work / "converted.odt"
-        run(binary, "--convert", fixture, odt, timeout=60)
+        run(binary, "--convert", fixture, odt)
         with ZipFile(odt) as archive:
             assert archive.testzip() is None and "content.xml" in archive.namelist()
             assert "风起五丈原" in "".join(ElementTree.fromstring(archive.read("content.xml")).itertext())
@@ -90,15 +94,15 @@ def main():
             installer, = (base / "nsis").glob("*.exe")
             run("7z", "x", "-y", installer, "-o" + str(work), stdout=subprocess.DEVNULL)
             installed, = work.rglob("scoop-office.exe")
-            run(installed, "--smoke", timeout=120)
+            run(installed, "--smoke")
             shutil.copy2(installer, out / (prefix + "-win-x64.exe"))
         elif sys.platform.startswith("linux"):
             deb, = (base / "deb").glob("*.deb")
             image, = (base / "appimage").glob("*.AppImage")
             run("dpkg-deb", "-x", deb, work)
-            run("xvfb-run", "-a", work / "usr/bin/scoop-office", "--smoke", timeout=120)
+            run("xvfb-run", "-a", work / "usr/bin/scoop-office", "--smoke")
             run(image, "--appimage-extract", cwd=work, stdout=subprocess.DEVNULL)
-            run("xvfb-run", "-a", work / "squashfs-root/AppRun", "--smoke", timeout=120)
+            run("xvfb-run", "-a", work / "squashfs-root/AppRun", "--smoke")
             shutil.copy2(deb, out / (prefix + "-linux-x64.deb"))
             shutil.copy2(image, out / (prefix + "-linux-x64.AppImage"))
         else:

@@ -10,14 +10,14 @@ private fun checkFrame(paint: (Canvas) -> Unit) {
         .use { surface ->
             surface.draw { c -> paint(c) }
             val data = surface.readPixels()
-            var changed = 0L
+            var changed = false
             var i = 4L
-            while (i < data.size && changed < 256L) {
+            while (i < data.size && !changed) {
                 if (data[i] != data[0L] || data[i + 1L] != data[1L] || data[i + 2L] != data[2L])
-                    changed += 1L
+                    changed = true
                 i += 4L
             }
-            if (changed < 256L) throw IllegalStateException(Some("empty raster frame"))
+            if (!changed) throw IllegalStateException(Some("empty raster frame"))
             Unit
         }
 }

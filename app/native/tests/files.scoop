@@ -7,6 +7,21 @@ import scoop.office.xlsx.*
 import scoop.platform.fs.*
 import scoop.test.*
 
+// A PDF has an ASCII signature and a final %%EOF marker even when the
+// embedded fonts and compressed streams vary between platforms.
+internal fun assertPdfEnvelope(bytes: Array<Byte>) {
+    val header = "%PDF-".toByteArray()
+    val trailer = "%%EOF".toByteArray()
+    var end = bytes.size
+    while (end > 0L && (bytes[end - 1L] == 10.toByte() || bytes[end - 1L] == 13.toByte()))
+        end -= 1L
+    assertTrue(end >= header.size + trailer.size)
+    for (i in 0L..<header.size)
+        assertEquals(header[i], bytes[i])
+    for (i in 0L..<trailer.size)
+        assertEquals(trailer[i], bytes[end - trailer.size + i])
+}
+
 @Test
 private class NativeFiles {
     @Test
@@ -30,13 +45,11 @@ private class NativeFiles {
                     val _ = doc.consumeChange()
                     val pages = studio
                         .printDocument(Typesetter(studio.layout, doc.committed).layout())
-                    saveOfficePdf(pages.pdf(), pdf)
+                    val output = pages.pdf()
+                    saveOfficePdf(output, pdf)
                     val bytes = pdf.readAllBytes()
-                    assertTrue(bytes.size > 128L)
-                    assertEquals(37.toByte(), bytes[0L])
-                    assertEquals(80.toByte(), bytes[1L])
-                    assertEquals(68.toByte(), bytes[2L])
-                    assertEquals(70.toByte(), bytes[3L])
+                    assertPdfEnvelope(bytes)
+                    assertTrue(samePayload(output, bytes))
                     assertTrue(doc.editor.saveHistory.isDirty)
                     assertEquals("未保存的文字", doc.editor.doc.text())
                     assertFalse(doc.consumeChange())
@@ -124,13 +137,18 @@ private class NativeFiles {
         assertFalse(officeSaveExtensions(1L).contains(collaborationSuffix))
         assertEquals("预算.v2 - 副本.wps", officeCopyName("预算.v2.WPT", "wpt"))
         assertEquals("培训 - 副本.dps", officeCopyName("培训.dpt", "dpt"))
-        assertTrue(officeImportLimit >= 96L * 1024L * 1024L)
-        assertEquals(18L, officeOpenExtensions.size)
-        assertEquals(12L, officeExtensions.size)
+        for (ext in officeExtensions)
+            assertTrue(officeOpenExtensions.contains(ext))
+        for (ext in officeNativeExtensions)
+            assertTrue(officeOpenExtensions.contains(ext))
+        for (ext in ["wpt", "ett", "dpt"]) {
+            assertTrue(officeOpenExtensions.contains(ext))
+            assertFalse(officeSaveExtensions(officeKind(ext)).contains(ext))
+        }
         val p = createTempFile(prefix = "scoop-office-size-")
         try {
             p.writeText("abcd")
-            assertEquals(4L, officeRead(p, 4L).size)
+            assertEquals("abcd", String.fromUtf8(officeRead(p, 4L)))
             assertFailsWith<IllegalArgumentException> { officeRead(p, 3L) }
         } finally {
             p.delete()
@@ -214,7 +232,11 @@ private class NativeFiles {
             assertTrue(failed)
             assertEquals("keep", sheet.readText())
             saveOfficeFile(file, sheet, true)
-            assertTrue(sheet.metadata().size > 4L)
+            val reopened = readOffice(officeRead(sheet, officeImportLimit), "xlsx")
+            when (reopened) {
+                case Workbook(val model) -> assertEquals("ready", model.sheets[0L].cells[0L].value)
+                case _ -> assertTrue(false)
+            }
         } finally {
             if (sheet.exists()) sheet.delete()
             if (word.exists()) word.delete()

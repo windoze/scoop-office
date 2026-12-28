@@ -1,3 +1,4 @@
+import { testConnection } from "./probe.mjs";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { serveOffice } from "../../../scripts/serve.mjs";
@@ -126,15 +127,13 @@ export default async function providers(page, root) {
       const history = await field("ai-history").textContent();
       if (protocol === "openai-responses") {
         await scheme("x-api-key").check();
-        await field("ai-test").click();
-        await page.locator('#ai-test-status[data-state="success"]').waitFor({timeout:10000});
+        await testConnection(page);
         const alternate = visits.pop();
         assert.equal(alternate.headers["x-api-key"], "local-test");
         assert(!alternate.headers.authorization);
         await scheme("bearer").check();
       }
-      await field("ai-test").click();
-      await page.locator('#ai-test-status[data-state="success"]').waitFor({timeout:10000});
+      await testConnection(page);
       const probe = visits.pop();
       assert.equal(probe.body.stream, true);
       assert.equal(probe.headers[protocol === "anthropic-messages" ? "x-api-key" : "authorization"],
@@ -169,8 +168,7 @@ export default async function providers(page, root) {
     await scheme("bearer").check();
     assert.match(await field("ai-bearer-info").innerText(), /无需加 Bearer 前缀/);
     await field("ai-model").fill("fixture[1m]");
-    await field("ai-test").click();
-    await page.locator('#ai-test-status[data-state="success"]').waitFor({timeout:10000});
+    await testConnection(page);
     const verifyBearer = visit => {
       assert.equal(visit.path, "/test/v1/messages");
       assert.equal(visit.headers.authorization, "Bearer local-test");

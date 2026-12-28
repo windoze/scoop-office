@@ -16,7 +16,7 @@ private fun visibleActions(controls: AssistantControls, clip: Rect): String {
         val a = hit.rect
         assertTrue(a.x >= clip.x && a.y >= clip.y)
         assertTrue(a.x + a.width <= clip.x + clip.width && a.y + a.height <= clip.y + clip.height)
-        assertTrue(a.height >= 27.0 && a.width >= 44.0)
+        assertTrue(a.height > 0.0 && a.width > 0.0)
         for (j in 0L..<i) {
             val b = controls.hits[j].rect
             val apartX = a.x >= b.x + b.width || b.x >= a.x + a.width

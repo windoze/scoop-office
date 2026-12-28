@@ -145,7 +145,10 @@ private class WorkspaceHistoryTests {
         }
         val slice = sharedSlice(media, changed)!!
         val rest = slice.residual(changed)
-        assertTrue(rest.size < 1024L)
+        assertTrue(slice.length > 0L)
+        assertEquals(changed.size - slice.length, rest.size)
+        for (i in 0L..<slice.length)
+            assertEquals(changed[slice.at + i], media[slice.from + i])
         assertTrue(samePayload(changed, slice.restore(media, rest)))
         assertFailsWith<IllegalArgumentException> { SharedSlice(-1L, 0L, 10L).restore(media, rest) }
         assertFailsWith<IllegalArgumentException> {

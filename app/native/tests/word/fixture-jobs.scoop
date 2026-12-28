@@ -3,7 +3,7 @@ package scoop.office.app
 import scoop.asyncio.*
 import scoop.platform.concurrent.Thread
 
-internal class FixtureTasks : OfficeTasks {
+internal class FixtureTasks(private val completed: () -> Unit = {}) : OfficeTasks {
     public override fun start(
         work: suspend CoroutineScope.() -> Unit,
         done: () -> Unit
@@ -16,6 +16,7 @@ internal class FixtureTasks : OfficeTasks {
                     // A transport or loop error may contain private request data.
                 } finally {
                     done()
+                    completed()
                 }
             }
         return { thread.join() }

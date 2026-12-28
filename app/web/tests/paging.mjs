@@ -46,7 +46,7 @@ export async function checkPaging(base) {
       assert(front.bytes.length && front.count < target);
       const remote = await session.render(target, generation, false);
       assert(remote.start > 0 && remote.start <= target && remote.end > target);
-      assert(remote.bytes.length > 1000);
+      const remoteBody = bodyDigest(remote.bytes);
       const cursor = await session.request({kind: "hit", args: [target, 160, 260, 0]});
       assert(cursor.position[2] > 0);
       const edited = await session.request({ kind: "type", text: "验收", args: [target] });
@@ -75,7 +75,7 @@ export async function checkPaging(base) {
         if (i) assert(increments[i].count > increments[i - 1].count);
       }
       const final = await session.render(target, redo.generation, true);
-      assert(final.bytes.length > 1000);
+      assert.notEqual(bodyDigest(final.bytes), remoteBody, "Edit did not change the target page");
       // Exclude only the dynamic page-count footer, as in bodyDigest().
       const full = await session.render(target, redo.generation, true, true);
       const body = frame => createHash("sha256").update(frame.pixels.subarray(
@@ -86,6 +86,8 @@ export async function checkPaging(base) {
       assert.equal(position.caret.page, target);
       console.log(name, result.count, "pages,", increments.length, "snapshots, seek and edit while pager paused");
     } finally {
+      Atomics.store(gate, 0, 1);
+      Atomics.notify(gate, 0);
       session.close();
     }
   }
@@ -97,6 +99,7 @@ export async function checkPaging(base) {
 function bodyDigest(bytes) {
   assert(bytes?.length, "Missing page raster");
   const png = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  assert.deepEqual([...png.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
   assert.equal(png.readUInt8(28), 0, "Expected a non-interlaced PNG");
   const height = png.readUInt32BE(20);
   const chunks = [];

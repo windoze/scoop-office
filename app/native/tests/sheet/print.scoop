@@ -105,9 +105,7 @@ private class WorkbookPrintTest {
                 assertEquals(2L, sample.pageCount)
                 assertTrue(sample.size(0L).width > sample.size(0L).height)
                 assertTrue(sample.size(1L).width < sample.size(1L).height)
-                val bytes = sample.pdf()
-                assertTrue(bytes.size > 100L)
-                assertEquals(37.toByte(), bytes[0L])
+                assertPdfEnvelope(sample.pdf())
             }
     }
 }

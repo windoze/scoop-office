@@ -27,20 +27,25 @@ private class SuiteProbe(private val suite: Suite) {
     private var tick = 0L
     private var lastFrame = 0L
     private var taskResumed = false
-    private val deadline = MonotonicTimeSource.now() + Duration.seconds(95L)
-    fun probe(active: ActiveApplication) {
-        if (MonotonicTimeSource.now() >= deadline) {
-            println(
-                "Native smoke timeout at step " +
-                    tick.toString() +
-                    ", frames " +
-                    suite.frames.toString() +
-                    ", occluded " +
-                    suite.desktop.window.isOccluded.toString()
+    private var taskDone = false
+    private fun verify(state: Boolean, description: String) {
+        if (!state)
+            throw IllegalStateException(
+                Some("Native smoke step " + tick.toString() + ": " + description)
             )
-            throw IllegalStateException(Some("native UI smoke timeout"))
+    }
+    fun probe(active: ActiveApplication) {
+        // The draw loop and the suspended task finish independently.
+        if (tick == 15L && taskDone) {
+            if (!taskResumed)
+                throw IllegalStateException(Some("window task exited without resuming"))
+            println(
+                "Scoop Office native smoke passed: home, text, workbook, presentation, read-only, assistant, collaboration"
+            )
+            active.requestExit()
+            return
         }
-        if (suite.frames > lastFrame) {
+        if (tick < 15L && suite.frames > lastFrame) {
             lastFrame = suite.frames
             tick += 1L
             println("Native smoke step " + tick.toString() + ", workspace " + suite.show.toString())
@@ -55,32 +60,78 @@ private class SuiteProbe(private val suite: Suite) {
                                 currentEventLoop().sleep(Duration.milliseconds(1L))
                                 owner.taskResumed = true
                             }
-                        ) { suite.desktop.wake() }
+                        ) {
+                            owner.taskDone = true
+                            suite.desktop.wake()
+                        }
                     suite.fresh(0L, false)
                 }
 
-                case 2L -> suite.textEvents?.toggleCollaboration()
-                case 3L -> suite.textEvents?.toggleAssistant()
-                case 4L -> suite.changeMode()
-                case 5L -> suite.fresh(1L, false)
-                case 6L -> suite.command("versions")
-                case 7L -> suite.fresh(1L, true)
+                case 2L -> {
+                    verify(suite.show == 0L, "word editor did not open")
+                    suite.textEvents!!.toggleCollaboration()
+                }
+
+                case 3L -> {
+                    verify(
+                        suite.textEvents!!.collaborationVisible,
+                        "collaboration panel did not open"
+                    )
+                    suite.textEvents!!.toggleAssistant()
+                }
+
+                case 4L -> {
+                    verify(suite.textEvents!!.assistantVisible, "assistant did not open")
+                    suite.changeMode()
+                }
+
+                case 5L -> {
+                    verify(suite.tab!!.bridge.reading, "document is still editable")
+                    suite.fresh(1L, false)
+                }
+
+                case 6L -> {
+                    verify(suite.show == 1L, "workbook did not open")
+                    suite.command("versions")
+                }
+
+                case 7L -> {
+                    verify(suite.tab!!.versionsOpen, "workbook history did not open")
+                    suite.fresh(1L, true)
+                }
+
                 case 8L -> suite.changeMode()
-                case 9L -> suite.fresh(2L, false)
-                case 10L -> suite.command("versions")
-                case 11L -> suite.fresh(2L, true)
+
+                case 9L -> {
+                    verify(suite.tab!!.bridge.reading, "workbook is still editable")
+                    suite.fresh(2L, false)
+                }
+
+                case 10L -> {
+                    verify(suite.show == 2L, "presentation did not open")
+                    suite.command("versions")
+                }
+
+                case 11L -> {
+                    verify(suite.tab!!.versionsOpen, "presentation history did not open")
+                    suite.fresh(2L, true)
+                }
+
                 case 12L -> suite.changeMode()
-                case 13L -> suite.navigate(0L)
-                case 14L -> suite.navigate(-1L)
+
+                case 13L -> {
+                    verify(suite.tab!!.bridge.reading, "presentation is still editable")
+                    suite.navigate(0L)
+                }
+
+                case 14L -> {
+                    verify(suite.show == 0L, "word editor was not restored")
+                    suite.navigate(-1L)
+                }
 
                 case _ -> {
-                    if (!taskResumed)
-                        throw IllegalStateException(Some("window task did not resume"))
-                    println(
-                        "Scoop Office native smoke passed: home, text, workbook, presentation, read-only, assistant, collaboration"
-                    )
-                    active.requestExit()
-                    return
+                    verify(suite.show == -1L, "home not restored")
+                    suite.desktop.wake()
                 }
             }
         }

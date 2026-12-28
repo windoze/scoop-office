@@ -42,12 +42,17 @@ export function checkInk(run, paginate) {
   const exported = run("render", "", [0, clean.generation]).bytes;
   const proof = paginate(run("command", "检查文档"));
   const end = new TextEncoder().encode(text).length;
+  const middle = text.indexOf("Today");
+  run("place", "", [middle, 0, middle, 0]);
+  const caret = run("geometry", "", [0, proof.generation]).caret;
+  const middleRow = (caret.y + caret.h / 2) * before.pixelHeight / clean.height;
   run("place", "", [end, 0, end, 0]);
   const marked = screen(proof);
   const rows = new Set();
   for (let i = 0; i < before.pixels.length; i++)
     if (before.pixels[i] !== marked.pixels[i]) rows.add(Math.floor(i / (4 * before.pixelWidth)));
-  assert(rows.size && Math.max(...rows) - Math.min(...rows) > 40, "Expected two stationary spelling marks");
+  assert(Math.min(...rows) < middleRow && Math.max(...rows) > middleRow,
+    "Expected spelling marks above and below the correctly spelled middle line");
   assert.deepEqual(run("render", "", [0, proof.generation]).bytes, exported);
   assert.equal(run("save").source, saved.source);
   assert.equal(proof.historyId, clean.historyId);

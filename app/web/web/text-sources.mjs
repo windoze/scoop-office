@@ -6,11 +6,15 @@ export function textConnections({ call, diagnose, apply, blocked, version }) {
   const watchers = new Set();
   let wake;
   function committed() {
-    if (!watchers.size || wake) return;
-    wake = setTimeout(() => {
+    if (wake) return wake;
+    if (!watchers.size) return Promise.resolve();
+    // Concurrent commits share a refresh. Callers may await delivery of
+    // the queued notifications without forcing a second refresh.
+    wake = new Promise(resolve => setTimeout(resolve, 0)).then(() => {
       wake = undefined;
-      for (const refresh of watchers) refresh().catch(() => {});
-    }, 0);
+      return Promise.allSettled(Array.from(watchers, refresh => refresh()));
+    });
+    return wake;
   }
   function revoke(reset = false) {
     ++epoch;

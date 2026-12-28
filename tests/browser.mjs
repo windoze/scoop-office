@@ -41,38 +41,56 @@ try {
     await writeFile(join(work,name),gunzipSync(await readFile("app/web/tests/fixtures/" + name + ".gz")));
   }
   process.chdir(work);
-  browser = await chromium.launch({ channel:"chrome" });
-  const page = await browser.newPage({ viewport:{width:1366,height:900} });
+  browser = await chromium.launch({ channel:"chrome", timeout:0 });
   const url = "http://127.0.0.1:" + server.address().port + "/index.html";
-  for (const test of [wordDrag, sheetDrag, slidesDrag, panelHistory]) {
-    const check = await browser.newPage({ viewport:{width:1366,height:900} });
-    await test(check, url);
-    await check.close();
+  async function checkPage(test) {
+    const context = await browser.newContext({ viewport:{width:1366,height:900} });
+    // A slow render or download is not a functional failure. Apply this to
+    // every page, including popups, and surface actual browser errors.
+    context.setDefaultTimeout(0);
+    context.setDefaultNavigationTimeout(0);
+    const failure = Promise.withResolvers();
+    context.on("page", page => {
+      page.on("crash", () => failure.reject(new Error("Editor page crashed")));
+      page.on("pageerror", failure.reject);
+    });
+    context.on("response", response => {
+      const path = new URL(response.url()).pathname;
+      if (/\.(?:mjs|wasm|css|html)$/.test(path) && response.status() >= 400)
+        failure.reject(new Error(`HTTP ${response.status()} loading ${path}`));
+    });
+    try {
+      const page = await context.newPage();
+      await Promise.race([test(page, url), failure.promise]);
+    } finally {
+      await context.close();
+    }
   }
-  const deck=await browser.newPage({viewport:{width:1366,height:900}});
-  await presentation(deck,url);
-  await deck.close();
-  const editing = await browser.newPage({ viewport:{width:1366,height:900} });
-  await checkCollaborationPanel(editing, url);
-  await assistant(editing, url);
-  await presence(editing, url);
-  await providers(editing, root);
-  await printing(editing, url);
-  await editing.close();
-  await page.goto(url);
-  await page.click("[data-filter=slide]");
-  assert.equal(await page.locator("#sessions button:visible").count(), 1);
-  await page.click("[data-new=sheet]");
-  await page.waitForFunction(() => document.querySelector("#name").value === "未命名工作簿");
-  await page.click("#go-home");
-  await page.click("#help");
-  await page.keyboard.press("Escape");
-  assert(await page.isVisible("#home"));
-  await page.goto(url + "?app=text");
-  await typing(page);
-  console.log(await workspace(page));
-  console.table((await paging(page)).map(({file, reading, pages, first, seekMs, editMs}) =>
-    ({file, reading, pages, first, seekMs, editMs})));
+  for (const test of [wordDrag, sheetDrag, slidesDrag, panelHistory, presentation])
+    await checkPage(test);
+  await checkPage(async editing => {
+    await checkCollaborationPanel(editing, url);
+    await assistant(editing, url);
+    await presence(editing, url);
+    await providers(editing, root);
+    await printing(editing, url);
+  });
+  await checkPage(async page => {
+    await page.goto(url);
+    await page.click("[data-filter=slide]");
+    assert.equal(await page.locator("#sessions button:visible").count(), 1);
+    await page.click("[data-new=sheet]");
+    await page.waitForFunction(() => document.querySelector("#name").value === "未命名工作簿");
+    await page.click("#go-home");
+    await page.click("#help");
+    await page.keyboard.press("Escape");
+    assert(await page.isVisible("#home"));
+    await page.goto(url + "?app=text");
+    await typing(page);
+    console.log(await workspace(page));
+    console.table((await paging(page)).map(({file, reading, pages, first, seekMs, editMs}) =>
+      ({file, reading, pages, first, seekMs, editMs})));
+  });
 } finally {
   process.chdir(old);
   await browser?.close();

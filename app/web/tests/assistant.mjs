@@ -1,3 +1,4 @@
+import { testConnection } from "./probe.mjs";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 
@@ -54,7 +55,7 @@ export default async function assistant(page, url) {
   const locator = selector => page.locator(selector);
   const field = id => locator("#" + id);
   const click = id => field(id).click();
-  const wait = predicate => page.waitForFunction(predicate, null, { timeout: 15000 });
+  const wait = predicate => page.waitForFunction(predicate, null);
   const keys = key => page.keyboard.press(key);
   async function send(question) {
     await field("ai-input").fill(question);
@@ -107,41 +108,42 @@ export default async function assistant(page, url) {
     await field("ai-model").fill("local-test");
     await field("ai-key").fill("local-replay");
     await page.locator('#ai-protocol input[value="openai-chat"]').check();
-    const probe = async state => {
-      await click("ai-test");
-      await locator('#ai-test-status[data-state="' + state + '"]').waitFor({timeout:10000});
-    };
     const saved = () => page.evaluate(() => JSON.stringify(localStorage));
     const previous = await saved();
-    await probe("success");
+    await testConnection(page, "success");
     assert.equal(requests.length, 1);
     assert.equal(requests[0].stream, true);
     assert.equal(requests[0].messages.length, 1);
     assert.equal(requests[0].messages[0].role, "user");
-    assert.match(JSON.stringify(requests[0].messages[0]), /请只回复 OK/);
+    assert.equal(requests[0].messages[0].content, "请只回复 OK。");
     assert(!requests[0].tools?.length);
     assert(!JSON.stringify(requests).includes(title));
     assert(!JSON.stringify(requests).includes(selected));
     await field("ai-key").fill("invalid");
     assert.equal(await field("ai-test-status").getAttribute("data-state"), "");
-    await probe("error");
+    await testConnection(page, "error");
     assert.match(await field("ai-test-status").innerText(), /401/);
     await field("ai-key").fill("local-replay");
     await field("ai-model").fill("unexpected-call");
-    await probe("error");
+    await testConnection(page, "error");
     assert.equal(requests.length, 3);
     await field("ai-model").fill("api-key-test");
     await page.locator('#ai-auth input[value="x-api-key"]').check();
-    await probe("success");
+    await testConnection(page, "success");
     await page.locator('#ai-auth input[value="bearer"]').check();
     assert.equal(await read(), documentText);
     await field("ai-model").fill("slow-test");
-    const sent = page.waitForRequest(r => r.method() === "POST" && r.url().endsWith("/chat/completions"));
-    await probe("pending");
-    await sent;
+    const startStreamingProbe = async () => {
+      const response = page.waitForResponse(r =>
+        r.request().method() === "POST" && r.url().endsWith("/chat/completions"));
+      await click("ai-test");
+      assert.equal((await response).status(), 200);
+      assert.equal(await field("ai-test-status").getAttribute("data-state"), "pending");
+    };
+    await startStreamingProbe();
     await click("ai-test");
     assert.equal(await field("ai-test-status").getAttribute("data-state"), "");
-    await probe("pending");
+    await startStreamingProbe();
     await field("ai-model").fill("local-test");
     assert.equal(await field("ai-test").innerText(), "测试连接");
     assert.equal(await saved(), previous);

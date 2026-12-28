@@ -132,20 +132,17 @@ export async function checkText(run, base) {
   assert.equal((await summary.read()).text, "预算10万元，改为12万元\n摘要待补");
 
   start("A!");
-  const seen = Promise.withResolvers();
-  const expiring = await connect({ from: 0, to: 1, suggest: true, review: true, onReview: seen.resolve });
+  const seen = [];
+  const expiring = await connect({ from: 0, to: 1, suggest: true, review: true, onReview: event => seen.push(event) });
   const initial = await expiring.read();
   assert.equal((await expiring.suggest(1, [{ ref: await expiring.find("A"), text: "B" }])).code, "PendingReview");
   for (let i = 0; i < 256; ++i) run("type", "x");
   assert.equal((await expiring.status(1)).code, "PendingReview");
   run("type", "y");
-  ports.committed();
-  const timeout = setTimeout(() => seen.reject(new Error("Missing expiry notice")), 2500);
-  try {
-    const event = await seen.promise;
-    assert.equal(event.code, "Refresh");
-    assert.equal(event.reason, "HistoryExpired");
-  } finally { clearTimeout(timeout); }
+  await ports.committed();
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].code, "Refresh");
+  assert.equal(seen[0].reason, "HistoryExpired");
   assert.equal((await expiring.events(initial.revision)).code, "HistoryExpired");
   assert.equal((await expiring.syncReviews(0)).events.length, 1);
   assert.equal(expiring.reviews().events.length, 1);

@@ -27,7 +27,13 @@ export async function checkRevisionMedia(run, base) {
     total += run("panelSave", "pptx", [], JSON.stringify(model)).bytes.length;
   }
   const archive = run("panelSave", format, [], JSON.stringify(model)).bytes;
-  assert(archive.length < total / 2, "同一图片不应随历史记录成倍增长");
+  // The current document carries the image. Older, distinct versions
+  // should carry deltas. Their compression ratios vary by ZIP writer.
+  const parts = workspaceParts(archive);
+  for (let i = 0; i < count; i++) {
+    assert(parts.has(`history/${i}.delta`), `Missing shared data for C${i}`);
+    assert(!parts.has(`history/${i}.pptx`), `Duplicated package for C${i}`);
+  }
   run("panelOpen", format, [], archive);
   history("init", { opened: true, repo: "media" });
   for (let i = 0; i <= count; i++) {
@@ -41,4 +47,22 @@ export async function checkRevisionMedia(run, base) {
     revisions: count + 1, fullBytes: total, workspaceBytes: archive.length,
   });
   return archive;
+}
+
+// Read the central directory of this small ZIP fixture. An embedded file
+// may itself contain a path string, so searching the payload is ambiguous.
+function workspaceParts(archive) {
+  const zip = Buffer.from(archive);
+  const end = zip.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+  assert(end >= 0, "Missing ZIP directory");
+  const count = zip.readUInt16LE(end + 10);
+  const names = new Set();
+  let offset = zip.readUInt32LE(end + 16);
+  for (let i = 0; i < count; i++) {
+    assert.equal(zip.readUInt32LE(offset), 0x02014b50);
+    const length = zip.readUInt16LE(offset + 28);
+    names.add(zip.toString("utf8", offset + 46, offset + 46 + length));
+    offset += 46 + length + zip.readUInt16LE(offset + 30) + zip.readUInt16LE(offset + 32);
+  }
+  return names;
 }

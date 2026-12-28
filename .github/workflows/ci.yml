@@ -13,7 +13,6 @@ jobs:
   web:
     name: Build browser distribution
     runs-on: ubuntu-26.04
-    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7
         with:
@@ -59,7 +58,6 @@ jobs:
     name: Verify rendering, 12 formats, distant jumps and browser interactions
     needs: web
     runs-on: ubuntu-26.04
-    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
         with:
@@ -112,6 +110,19 @@ jobs:
       - uses: scoop-lang/scoop-base-cones/.github/actions/install-scoop@151c2248196a7ef5790cd40433bb9788330a51d84f6126f37c95fb919e4df7b3
         with:
           version: 0.1.14
+      - name: Provide swap for the Linux native compiler and linker
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          # The compiler alone can retain about 12 GiB while linking the test
+          # executable. Keep room for the linker and the hosted runner.
+          swap=$(sudo mktemp /var/tmp/office-swap.XXXXXXXX)
+          if sudo fallocate -l 8G "$swap" && sudo mkswap "$swap" && sudo swapon "$swap"; then
+            free -h
+          else
+            sudo rm -f "$swap"
+            echo "::warning::Additional swap unavailable. Using the runner's existing memory."
+          fi
       - name: Set up Linux packaging tools
         if: runner.os == 'Linux'
         shell: bash

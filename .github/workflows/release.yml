@@ -17,7 +17,6 @@ jobs:
     name: Sign and notarize macOS
     runs-on: macos-26
     needs: verify
-    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v7
         with:

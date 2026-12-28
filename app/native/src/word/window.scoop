@@ -175,6 +175,8 @@ internal class WordPane(private val bridge: OfficeBridge, initial: WordEdits) : 
     }
     public override val history: SaveHistory get() = session.editor.saveHistory
     val collaborationVersion: Long get() = session.editor.collaborationVersion
+    val collaborationVisible: Boolean get() = session.collaboration.open
+    val assistantVisible: Boolean get() = session.assistant.open
     public override val position: OfficePosition get() = OfficePosition()
     fun saveCollaboration(): String = session.editor.saveCollaboration()
 

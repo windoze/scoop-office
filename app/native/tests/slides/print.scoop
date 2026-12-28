@@ -16,9 +16,7 @@ import scoop.test.*
                 val document = officePresentationPrintDocument(fonts, deck)
                 assertEquals(2L, document.pageCount)
                 assertEquals(Size(1280.0, 720.0), document.size(1L))
-                val pdf = document.pdf()
-                assertTrue(pdf.size > 200L)
-                assertEquals(37.toByte(), pdf[0L])
+                assertPdfEnvelope(document.pdf())
                 assertFailsWith<IllegalArgumentException> {
                     officePresentationPrintDocument(fonts, PptxPresentation([skip]))
                 }

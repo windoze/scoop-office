@@ -106,4 +106,7 @@ def main():
 
 
 if __name__ == "__main__":
+    # Redirected Windows logs can use CP1252. Escape unsupported characters
+    # only in diagnostics, leaving the Unicode paths passed to the app intact.
+    sys.stdout.reconfigure(errors="backslashreplace")
     main()

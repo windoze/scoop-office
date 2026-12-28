@@ -26,12 +26,18 @@ import scoop.text.layout.*
                 val line = readingAnchor(book, before.viewport, true)!!
                 nav.scroll.remember(book, log)
                 val addition = StringBuilder()
-                for (i in 0L..<36L)
+                for (_ in 0L..<36L)
                     addition.append("补写的前文\n")
                 val text = addition.toString()
                 val draft = officeEditor(doc)
                 draft.type(text)
-                editor.contribute(draft, [TextSplice(ByteRange(0L, 0L), text.byteLength)], true, "assistant-author")
+                editor
+                    .contribute(
+                        draft,
+                        [TextSplice(ByteRange(0L, 0L), text.byteLength)],
+                        true,
+                        "assistant-author"
+                    )
                 nav.scroll.preserve(log)
                 val second = Typesetter(studio.layout, editor.doc).layout()
                 val after = nav.arrange(second, size, 100.0)

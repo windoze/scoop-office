@@ -1,4 +1,4 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
 import scoop.office.pptx.*
 import scoop.platform.time.MonotonicTimeSource

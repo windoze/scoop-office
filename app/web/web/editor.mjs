@@ -1,5 +1,6 @@
 import { fontPicker, syncFont } from "./type-controls.mjs";
 import { createHome, exportFile } from "./home.mjs";
+import { createWordDrops } from "./word-drop.mjs";
 import { createWorkspace, documentFormat, documentName, familyOf } from "./workspace.mjs";
 import { textConnections } from "./text-sources.mjs";
 import { createAssistant } from "./assistant.mjs";
@@ -50,7 +51,10 @@ function fail(error) {
 const workspace = createWorkspace({
   notify, call, status, focus: focusEditor, reading: () => reading,
   wordHistory: redo => action(redo ? "重做" : "撤销"),
-  wordChanged: () => changed, onSwitch: kind => {
+  wordChanged: () => changed, onRevision: () => collaboration.changed(false, true),
+  onSwitch: kind => {
+    collaboration.changed(true);
+    stopDrag();
     assistant.resume();
     if (kind === "text") { updateControls(); resize(); schedule(); }
     else ime.blur();
@@ -84,14 +88,33 @@ const assistant = createAssistant({
   }),
 });
 collaboration = createCollaboration({
-  call, apply, focus: focusEditor, save: () => save("save"),
-  editor: () => ({ active: workspace.current === "text" && !stopped,
+  previewPanel: workspace.preview,
+  call: (kind, action, args, data, allowed) => workspace.current === "text"
+    ? call(kind, action, args, data, allowed) : workspace.historyCommand(action, data, allowed),
+  apply: (...args) => { if (workspace.current === "text") apply(...args); },
+  focus: focusEditor,
+  save: () => workspace.current === "text" ? save("save") : workspace.download(workspace.nativeFormat()),
+  editor: () => ({ active: !stopped, family: workspace.current, format: workspace.nativeFormat(),
     busy: fileBusy || workspace.busy || stopped, reading, composing }),
   updateAssistant: () => assistant.update(),
   invite: () => assistant.invite(),
 });
+const dropBlocked = () => fileBusy || composing || stopped || workspace.playing;
+const wordDrops = createWordDrops({
+  paper, session, notify, state: () => state, bitmap: page => bitmaps.get(page),
+  enabled: () => state && !reading && !dropBlocked() && !workspace.busy &&
+    workspace.current === "text" && $("home").hidden && !document.querySelector("dialog[open]"),
+  async commit(action, args, data, current) {
+    const result = await call("drop", action, args, data, current);
+    if (!result.generation) return false;
+    apply(result, false, true);
+    focusEditor();
+    return true;
+  }
+});
 const home = createHome({ workspace, focus:focusEditor, status, notify, onOpen:openFile,
-  onVisibility: () => assistant.resume(),
+  wordDrops, dropBlocked,
+  onVisibility: () => { if (state) stopDrag(); assistant.resume(); },
   reset: key => key === "text" ? replaceDocument("new") : workspace.reset(true, key)
 });
 const printDocument = createPrinter({ workspace, notify, enabled: () => !!state && !fileBusy && !composing && !stopped });
@@ -126,6 +149,7 @@ function status() {
   if (!home.visible) document.title = (dirty ? "• " : "") + ($("name").value || "未命名") + " · Scoop Office";
 }
 function apply(next, reset = false, reveal = false) {
+  wordDrops.clear();
   const redraw = next.generation !== state?.generation;
   const committed = !reset && next.revision !== state?.revision;
   const wasDirty = changed;
@@ -145,7 +169,7 @@ function apply(next, reset = false, reveal = false) {
   next.reveal = reveal;
   if (!redraw && !reveal && !reset) next.readingPoint = state?.readingPoint;
   state = next;
-  collaboration.changed(reset, committed);
+  if (workspace.current === "text") collaboration.changed(reset, committed);
   if (committed) {
     wordSources.committed();
   }
@@ -666,17 +690,29 @@ async function hit(event, extend) {
   locating = false;
 }
 paper.onpointerdown = event => {
-  if (event.button !== 0 || !event.target.closest(".sheet")) return;
+  if (event.button !== 0 || drag != null || !event.target.closest(".sheet")) return;
   if (event.pointerType === "mouse") event.preventDefault();
   drag = event.pointerId;
   paper.setPointerCapture(drag);
   focusEditor();
-  hit(event, event.shiftKey);
+  if (locating || !wordDrops.begin(event)) hit(event, event.shiftKey);
 };
 paper.onpointermove = event => {
-  if (drag === event.pointerId && event.pointerType !== "touch") hit(event, true);
+  if (drag === event.pointerId && event.pointerType !== "touch" && !wordDrops.move(event)) hit(event, true);
 };
-paper.onlostpointercapture = () => { drag = null; placeInput(); };
+paper.onpointerup = event => {
+  if (drag === event.pointerId) wordDrops.release(event, () => hit(event, false));
+};
+function stopDrag() {
+  if (drag == null) return;
+  if (paper.hasPointerCapture(drag)) paper.releasePointerCapture(drag);
+  drag = null;
+  wordDrops.cancel();
+  placeInput();
+}
+paper.onpointercancel = paper.onlostpointercapture = stopDrag;
+window.addEventListener("blur", stopDrag);
+document.addEventListener("keydown", event => { if (event.key === "Escape") stopDrag(); }, true);
 
 const type = text => { if (text) edit("type", text.replace(/\r\n?/g, "\n")); };
 ime.addEventListener("compositionstart", () => {
@@ -893,6 +929,7 @@ for (const title of Object.keys(ribbons)) {
 }
 tab("开始");
 $("mode").onclick = () => {
+  stopDrag();
   reading = !reading;
   if(reading){
     assistant.release();
@@ -973,14 +1010,15 @@ async function replaceDocument(kind, file, ext = "") {
 function openFile(file) {
   if (!file) return;
   if (!state || fileBusy || workspace.busy) { notify("请稍等，准备就绪后再打开文件"); return false; }
-  if (workspace.current !== "text") document.activeElement.blur();
   if (file.size > maxFileBytes) { notify("请选择不超过 128 MiB 的文件"); return false; }
   const ext = file.name.split(".").pop().toLowerCase();
-  if (ext === "json" || ext === "wordlite") return replaceDocument("load", file);
   const family = familyOf(ext);
+  const workingCopy = ext === "json" || ext === "wordlite";
+  if ((workingCopy || family) && workspace.current !== "text") document.activeElement.blur();
+  if (workingCopy) return replaceDocument("load", file);
   if (family === "text") return replaceDocument("open", file, ext);
   if (family) return workspace.open(family, file, ext);
-  notify("支持 DOCX、XLSX、PPTX、DOC、XLS、PPT、ODT、ODS、ODP、WPS、ET、DPS、WPT、ETT、DPT 与 Word Lite 源文件");
+  notify("支持 .wordlite、.sheetlite、.slidelite、DOCX、XLSX、PPTX、DOC、XLS、PPT、ODT、ODS、ODP、WPS、ET、DPS、WPT、ETT、DPT 与 Word Lite 源文件");
   return false;
 }
 async function save(kind) {

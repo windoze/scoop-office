@@ -1,4 +1,4 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
 import scoop.document.view.PrintDocument
 import scoop.ui.*
@@ -34,7 +34,7 @@ internal class OfficePrinter(private val window: Window) {
     private var finish: (String) -> Unit = { _ -> Unit }
     val pending: Boolean get() = session?.id != None
 
-    fun start(pages: PrintDocument, done: (String) -> Unit) {
+    fun start(active: ActiveApplication, pages: PrintDocument, done: (String) -> Unit) {
         session = Some(window.printPdf(pages.pdf()))
         finish = done
     }

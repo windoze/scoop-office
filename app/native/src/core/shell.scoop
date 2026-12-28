@@ -1,4 +1,4 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
 import scoop.document.view.PrintDocument
 import scoop.graphics.Rect
@@ -84,8 +84,8 @@ internal class OfficeShell(private val window: Window) {
         }
     }
 
-    fun print(pages: PrintDocument, done: (String) -> Unit) {
-        printer.start(pages, done)
+    fun print(active: ActiveApplication, pages: PrintDocument, done: (String) -> Unit) {
+        printer.start(active, pages, done)
     }
 
     fun event(

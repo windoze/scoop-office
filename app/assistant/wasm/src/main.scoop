@@ -1,4 +1,4 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
 import scoop.asyncio.*
 import scoop.json.*
@@ -57,27 +57,41 @@ fun main() {
             try {
                 val input = receive()
                 val config = input["config"]!!
-                val chat = AssistantChat(
-                    config.aiString("endpoint"), config.aiString("model"),
-                    config.aiString("key"), input["start"]!!, config.aiString("protocol")
-                )
-                withLlmClient suspend { client ->
-                    while (true) {
-                        emit(0, "")
-                        val response = assistantStream(client, chat.binding, chat.request()) {
-                            text
-                            ->
-                            emit(1, text)
-                        }
-                        val batch = chat.receive(response)
-                        if (batch.size == 0L) break
-                        for (call in batch) {
-                            emit(2, Json.stringify(chat.tool(call)))
-                            chat.accept(call, receive())
+                if (input.aiBool("testConnection")) {
+                    val model = assistantModel(
+                        config.aiString("endpoint"), config.aiString("model"),
+                        config.aiString("key"), config.aiString("protocol"), config.aiString("auth")
+                    )
+                    val result = withLlmClient suspend { client ->
+                        assistantStream(client, model, assistantTestRequest(), test = true) { _ -> }
+                    }
+                    if (assistantTestPassed(result)) emit(3, "") else emit(4, "incomplete")
+                } else {
+                    val chat = AssistantChat(
+                        config.aiString("endpoint"), config.aiString("model"),
+                        config.aiString("key"), input["start"]!!, config.aiString("protocol"),
+                        config.aiString("auth")
+                    )
+                    withLlmClient suspend { client ->
+                        while (true) {
+                            emit(0, "")
+                            val response = assistantStream(client, chat.binding, chat.request()) {
+                                text
+                                ->
+                                emit(1, text)
+                            }
+                            val batch = chat.receive(response)
+                            if (batch.size == 0L) break
+                            for (call in batch) {
+                                emit(2, Json.stringify(chat.tool(call)))
+                                chat.accept(call, receive())
+                            }
                         }
                     }
+                    emit(3, "")
                 }
-                emit(3, "")
+            } catch (_: LlmTimeoutException) {
+                emit(4, "timeout")
             } catch (e: LlmServiceException) {
                 emit(4, e.status.toString())
             } catch (_: Throwable) {

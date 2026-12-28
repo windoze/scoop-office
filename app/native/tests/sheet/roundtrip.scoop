@@ -1,4 +1,4 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
 import scoop.test.*
 import scoop.office.xlsx.*

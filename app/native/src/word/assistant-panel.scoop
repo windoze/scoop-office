@@ -1,5 +1,6 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
+import scoop.document.editor.*
 import scoop.graphics.*
 import scoop.graphics.text.textStyle
 import scoop.math.*
@@ -40,7 +41,7 @@ internal fun assistantComposer(c: Canvas, buttons: AssistantControls, ui: Assist
         ui.notice
     else if (host.status != "")
         host.status
-    else if (host.busy) "正在协作…" else "Enter 发送 · Shift + Enter 换行"
+    else if (host.busy) "正在等待模型回复…" else "Enter 发送 · Shift + Enter 换行"
     buttons.label(c, status, 16.0, top + 8.0, w - 32.0, if (host.busy) wordBlue else paneMuted)
     val y = h - 45.0
     buttons.label(c, "按需读稿 · 修改会署名，可撤销", 16.0, h - 70.0, w - 32.0, paneMuted)
@@ -80,7 +81,8 @@ internal class AssistantPanel(private val ui: AssistantUi, scope: ComponentScope
     private var shownRange = ui.editor.range
     private var shownRevision = ui.editor.journal.revision
     private var settings = false
-    private var protocol = "openai-chat"
+    private var protocol = ""
+    private var auth = ""
     private var focusSettings = false
     private var configError = ""
     private val composing: Boolean
@@ -127,6 +129,15 @@ internal class AssistantPanel(private val ui: AssistantUi, scope: ComponentScope
                 appearance,
                 options,
                 placeholder = hint,
+                onEdited = { state ->
+                    if (settings) {
+                        if (state === endpoint && key.committedText != "") {
+                            key.replaceAll("")
+                            scope.requestLayout()
+                        }
+                        settingsEdited()
+                    }
+                },
                 onSubmit = { _ -> if (!composing) submit() }
             )
         return control
@@ -134,7 +145,7 @@ internal class AssistantPanel(private val ui: AssistantUi, scope: ComponentScope
     private val draft = field(ui.draft, "输入问题或编辑要求…", TextEditOptions(multiline = true)) { send() }
     private val composer: TextEditHost get() = draft
     private val singleLine = TextEditOptions(wrap = false)
-    private val address = field(endpoint, "服务地址，如 https://api.openai.com/v1", singleLine) {
+    private val address = field(endpoint, "输入 HTTP 或 HTTPS 服务地址", singleLine) {
         modelInput.area.requestFocus()
     }
     private val modelInput = field(model, "输入服务提供的模型名称", singleLine) { secret.area.requestFocus() }
@@ -207,6 +218,7 @@ internal class AssistantPanel(private val ui: AssistantUi, scope: ComponentScope
     }
 
     public override fun onUnmount() {
+        host.cancelTest()
         ui.repaintPanel = {}
     }
 
@@ -217,12 +229,14 @@ internal class AssistantPanel(private val ui: AssistantUi, scope: ComponentScope
 
     private fun toggleSettings(open: Boolean) {
         if (composing) return
+        host.cancelTest()
         settings = open
         ui.notice = ""
         configError = ""
         key.replaceAll("")
         if (open) {
             protocol = host.protocol
+            auth = host.auth
             model.replaceAll(host.model)
             endpoint.replaceAll(host.endpoint)
         }
@@ -231,8 +245,15 @@ internal class AssistantPanel(private val ui: AssistantUi, scope: ComponentScope
         scope.requestLayout()
     }
 
-    private fun applySettings() {
+    private fun settingsEdited() {
+        host.cancelTest()
+        configError = ""
+        scope.requestFrame()
+    }
+
+    private fun applySettings(test: Boolean = false) {
         if (composing || !settings || host.busy) return
+        settingsEdited()
         val url = endpoint.committedText.trim()
         val name = model.committedText.trim()
         if (url == "" || name == "") {
@@ -240,8 +261,16 @@ internal class AssistantPanel(private val ui: AssistantUi, scope: ComponentScope
             scope.requestFrame()
             return
         }
-        host.configure(url, name, key.committedText.trim(), protocol)
-        if (host.endpoint != url || host.model != name) {
+        if (protocol == "") {
+            configError = "请选择模型协议"
+            scope.requestFrame()
+            return
+        }
+        if (test) {
+            host.testConnection(url, name, key.committedText.trim(), protocol, auth)
+            return
+        }
+        if (!host.configure(url, name, key.committedText.trim(), protocol, auth)) {
             configError = host.status
             scope.requestFrame()
             return
@@ -276,15 +305,27 @@ internal class AssistantPanel(private val ui: AssistantUi, scope: ComponentScope
         when (item.kind) {
             case "settings" -> toggleSettings(!settings)
             case "save" -> applySettings()
+            case "test" -> if (host.testing) settingsEdited() else applySettings(test = true)
+
+            case "auth" -> {
+                auth = item.payload
+                settingsEdited()
+            }
 
             case "protocol" -> {
                 protocol = item.payload
-                scope.requestFrame()
+                if (auth == "") auth = assistantAuth(protocol, "")
+                settingsEdited()
             }
 
             case "forget" -> {
                 key.replaceAll("")
-                host.clearKey()
+                settingsEdited()
+                if (!host.clearKey()) configError = host.status
+            }
+
+            case "clearSettings" -> {
+                if (host.clearSettings()) toggleSettings(true) else configError = host.status
             }
 
             case "close" -> ui.hide()
@@ -432,7 +473,7 @@ internal class AssistantPanel(private val ui: AssistantUi, scope: ComponentScope
         buttons
             .label(
                 c,
-                if (settings) "当前文档" else if (host.model == "") "未配置模型" else host.model,
+                if (settings) "本机所有文档" else if (host.model == "") "未配置模型" else host.model,
                 left,
                 33.0,
                 w - left - 16.0,
@@ -482,11 +523,21 @@ internal class AssistantPanel(private val ui: AssistantUi, scope: ComponentScope
     private fun paintSettings(c: Canvas, width: Double) {
         val w = width - 34.0
         buttons.label(c, "服务地址", 17.0, 76.0, w, paneMuted, 13.0, true)
+        if (host.endpoint != "")
+            buttons.button(c, "clearSettings", "清除设置", Rect(width - 105.0, 68.0, 88.0, 28.0))
         buttons.label(c, "模型名称", 17.0, 153.0, w, paneMuted, 13.0, true)
         buttons
             .label(
                 c,
-                if (host.hasKey) "API 密钥  ·  已设置" else "API 密钥",
+                if (host.hasKey &&
+                    endpoint.committedText.trim() ==
+                    host.endpoint &&
+                    key.committedText ==
+                    ""
+                )
+                    "API 密钥  ·  已设置"
+                else
+                    "API 密钥",
                 17.0,
                 230.0,
                 w,
@@ -507,13 +558,53 @@ internal class AssistantPanel(private val ui: AssistantUi, scope: ComponentScope
                     on = protocol == values[i],
                     payload = values[i]
                 )
-        buttons.label(c, "仅本次会话有效，换地址需重填密钥。", 17.0, 341.0, w, faint)
-        buttons.label(c, "发送后，服务可读取正文、选区、批注和版本。", 17.0, 361.0, w, faint)
-        buttons.label(c, "HTTP 不会加密内容或密钥。", 17.0, 381.0, w, faint)
-        if (host.hasKey) buttons.button(c, "forget", "清除会话密钥", Rect(17.0, 406.0, 108.0, 32.0))
-        buttons.button(c, "save", "应用设置", Rect(width - 113.0, 406.0, 96.0, 32.0), primary = true)
-        buttons.label(c, configError, 17.0, 454.0, w, paneRed)
-        if (host.rows.size > 0L) buttons.label(c, "更换模型或密钥将清除本次对话。", 17.0, 478.0, w, paneRed)
+        val option = (w - 78.0) / 2.0
+        buttons.label(c, "认证方式", 17.0, 345.0, 72.0, paneMuted, 12.5, true)
+        buttons
+            .button(
+                c, "auth", "x-api-key", Rect(91.0, 342.0, option, 28.0),
+                on = auth == "x-api-key", payload = "x-api-key"
+            )
+        buttons
+            .button(
+                c, "auth", "Bearer", Rect(95.0 + option, 342.0, option, 28.0),
+                on = auth == "bearer", payload = "bearer"
+            )
+        if (host.hasKey) buttons.button(c, "forget", "清除密钥", Rect(width - 105.0, 222.0, 88.0, 28.0))
+        buttons
+            .button(
+                c, "test", if (host.testing) "取消测试" else "测试连接",
+                Rect(17.0, 388.0, 104.0, 32.0), on = true
+            )
+        buttons
+            .button(
+                c,
+                "save",
+                "保存设置",
+                Rect(width - 121.0, 388.0, 104.0, 32.0),
+                primary = true
+            )
+        if (configError != "") {
+            buttons.label(c, configError, 17.0, 431.0, w, paneRed)
+        } else if (host.testStatus != "") {
+            val color = if (host.testing)
+                wordBlue
+            else if (host.testPassed) Color(0.0, 0.43, 0.34) else paneRed
+            buttons.label(c, host.testStatus, 17.0, 431.0, w, color, 12.5, true)
+        } else {
+            buttons.label(c, "测试仅发送一条短消息，不读取文档。", 17.0, 431.0, w, paneMuted)
+        }
+        buttons.label(c, "密钥以明文保存在本机，换地址需重填。", 17.0, 462.0, w, faint)
+        buttons.label(c, "对话时，服务可读取正文、选区、批注和版本。", 17.0, 482.0, w, faint)
+        buttons.label(c, "HTTP 不会加密内容或密钥。", 17.0, 502.0, w, faint)
+        if (auth == "bearer" || protocol == "anthropic-messages") {
+            val hint = if (auth == "bearer")
+                "令牌直接填入密钥框，无需加 Bearer 前缀。"
+            else
+                "使用 ANTHROPIC_AUTH_TOKEN 时请选择 Bearer。"
+            buttons.label(c, hint, 17.0, 522.0, w, faint)
+        }
+        if (host.rows.size > 0L) buttons.label(c, "更换模型设置会清空对话。", 17.0, 546.0, w, paneRed)
     }
 
     private fun empty(c: Canvas, w: Double, clip: Rect) {

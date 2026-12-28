@@ -1,0 +1,23 @@
+package scoop.office.app
+
+import scoop.asyncio.*
+import scoop.platform.concurrent.Thread
+
+internal class FixtureTasks : OfficeTasks {
+    public override fun start(
+        work: suspend CoroutineScope.() -> Unit,
+        done: () -> Unit
+    ): () -> Unit {
+        val thread = Thread
+            .start {
+                try {
+                    eventLoop().run(work)
+                } catch (_: Throwable) {
+                    // A transport or loop error may contain private request data.
+                } finally {
+                    done()
+                }
+            }
+        return { thread.join() }
+    }
+}

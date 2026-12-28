@@ -6,7 +6,7 @@ const types = [
   ["slide", "演示文稿", "PPTX", "slide"]
 ];
 
-export function createHome({ workspace, focus, reset, status, onOpen, notify, onVisibility }) {
+export function createHome({ workspace, focus, reset, status, onOpen, notify, onVisibility, wordDrops, dropBlocked }) {
   const home = $("home");
   const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl";
   const params = new URLSearchParams(location.search);
@@ -109,18 +109,12 @@ export function createHome({ workspace, focus, reset, status, onOpen, notify, on
     if (key === "escape" && ready) show(false);
     event.stopImmediatePropagation();
   }, true);
-  window.addEventListener("dragover", e => {
-    e.preventDefault();
-    home.classList.add("dragging");
-  });
-  window.addEventListener("dragleave", e => { if (!e.relatedTarget) home.classList.remove("dragging"); });
   function open(file) {
     if (file) return perform(() => onOpen(file));
   }
-  window.addEventListener("drop", event => {
-    event.preventDefault();
-    home.classList.remove("dragging");
-    open(event.dataTransfer.files[0]);
+  installDrops({
+    home, workspace, open, notify, wordDrops,
+    blocked: () => loading || workspace.busy || dropBlocked() || !!document.querySelector("dialog[open]")
   });
   if (!["text","sheet","slide"].includes(params.get("app")) && !params.has("readonly")) {
     show(true);
@@ -134,6 +128,68 @@ export function createHome({ workspace, focus, reset, status, onOpen, notify, on
       if (pending) perform(pending);
     }
   };
+}
+
+// A file may advertise a text path as well. Do not fall back to inserting that
+// path if the file is unsupported, the user declines replacement, or loading fails.
+function installDrops({ home, workspace, open, notify, wordDrops, blocked }) {
+  const panels = $("surface"), header = document.querySelector("body>header");
+  const imageType = type => type === "image/png" || type === "image/jpeg" || type === "image/webp";
+  function destination(x, y) {
+    if (!home.hidden) return;
+    if (workspace.current === "text") return wordDrops;
+    if (workspace.canDropAt(x, y)) return workspace;
+  }
+  function clear() {
+    home.classList.remove("dragging");
+    header.classList.remove("drop-ready");
+    panels.classList.remove("drop-ready");
+    wordDrops.clear();
+  }
+  window.addEventListener("dragover", event => {
+    event.preventDefault();
+    const dt = event.dataTransfer;
+    const files = dt.types.includes("Files");
+    const items = files ? [...dt.items].filter(item => item.kind === "file") : [];
+    const image = items.some(item => item.type.startsWith("image/"));
+    const text = !files && (dt.types.includes("text/plain") || dt.types.includes("text/uri-list"));
+    const available = !blocked() && items.length <= 1;
+    const opening = available && files && !image;
+    const target = available && (items.some(item => imageType(item.type)) || text)
+      && destination(event.clientX, event.clientY);
+    const inserting = !!target && (target !== wordDrops || wordDrops.hover(event.clientX, event.clientY));
+    dt.dropEffect = opening || inserting ? "copy" : "none";
+    home.classList.toggle("dragging", opening && !home.hidden);
+    header.classList.toggle("drop-ready", opening && home.hidden);
+    panels.classList.toggle("drop-ready", inserting && workspace.current !== "text");
+    if (!inserting || workspace.current !== "text") wordDrops.clear();
+  });
+  window.addEventListener("dragleave", event => { if (!event.relatedTarget) clear(); });
+  window.addEventListener("dragend", clear);
+  window.addEventListener("blur", clear);
+  window.addEventListener("drop", async event => {
+    event.preventDefault();
+    clear();
+    if (blocked()) return;
+    const { clientX: x, clientY: y, dataTransfer: dt } = event;
+    const file = dt.files[0];
+    try {
+      if (file || dt.types.includes("Files")) {
+        if (dt.files.length !== 1) return notify("请一次拖入一个文件");
+        const image = /\.(png|jpe?g|webp)$/i.test(file.name) || imageType(file.type);
+        if (!image) {
+          if (file.type.startsWith("image/")) return notify("仅支持 PNG、JPEG 和 WebP 图片");
+          return open(file);
+        }
+        if (!await destination(x, y)?.dropImage(file, x, y))
+          notify("请将 PNG 或 JPEG 图片拖到可编辑的文档区域");
+        return;
+      }
+      const text = dt.getData("text/plain") || dt.getData("text/uri-list")
+        .split(/\r?\n/).find(line => line && !line.startsWith("#"));
+      if (text && !text.includes("\0")) await destination(x, y)?.dropText(text.replace(/\r\n?/g, "\n"), x, y);
+    } catch (error) { notify(error.message || "无法拖入此内容"); }
+  });
 }
 
 export async function exportFile(name, blob, notify) {

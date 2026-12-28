@@ -1,0 +1,252 @@
+package scoop.office.app
+
+import scoop.document.editor.*
+import scoop.document.layout.*
+import scoop.graphics.*
+import scoop.text.layout.LayoutPoint
+import scoop.text.layout.LayoutRect
+import scoop.window.*
+
+/** Track position independently of the last submitted frame. Several wheel events may be
+ * delivered before the next layout. Preserve a fractional page on resize. */
+internal class ScrollPosition {
+    // Coalesce all wheel events between layouts into one absolute request.
+    var request: (Long, Long) -> Unit = { _, _ -> Unit }
+    private fun notify(target: Double, extent: Double, stride: Double) {
+        if (atEnd || target >= 100000.0) {
+            request(100000L, 100000L)
+            return
+        }
+        val first = maxSize(0L, target.toLong())
+        val last = if ((target - first.toDouble()) * stride + extent > stride + 0.00001)
+            first + 1L
+        else
+            first
+        request(first, last)
+    }
+    private var moved = false
+    // Flush before selecting the Book so a ready adjacent band is visible
+    // in the same UI frame. arrange() also supports standalone consumers.
+    fun flush() {
+        if (!moved || !more) return
+        val old = view ?: return
+        val target = wanted ?: (old.offset / old.stride)
+        notify(target, old.extent, old.stride)
+        moved = false
+    }
+    private var view: PageViewport? = None
+    private var goal = 0L
+    private var atEnd = false
+    private var more = false
+    // Retain intent beyond the closed prefix, in page units so it survives resizing.
+    private var wanted: Double? = None
+    // UI only. Wheel events update view before the next layout pass.
+    // A new destination or revision supersedes the last preview.
+    private var preview: Book? = None
+
+    // Keep one real line at its screen position when another contributor
+    // edits upstream. Explicit navigation always wins over deferred layout.
+    private var displayed: Book? = None
+    private var version = -1L
+    private var retained: ReadingAnchor? = None
+
+    fun remember(book: Book, log: WordLog) {
+        if (book.waiting || retained != None || book.story.input.stamp != log.live.input.stamp)
+            return
+        displayed = Some(book)
+        version = log.line.revision
+    }
+
+    fun preserve(log: WordLog) {
+        if (atEnd || wanted != None) return
+        val point = retained ?: readingAnchor(displayed ?: return, view ?: return, true) ?: return
+        val offset = log.mapReading(point.offset, version) ?: return
+        retained = Some(ReadingAnchor(offset, point.fraction))
+        version = log.line.revision
+    }
+
+    private fun anchor(book: Book): ReadingAnchor? {
+        if (atEnd || wanted != None || book.preview || book.waiting) return None
+        val prior = preview ?: return None
+        if (!sameStory(prior.story, book.story)) return None
+        return readingAnchor(prior, view ?: return None)
+    }
+
+    // None means the request has no speculative source position to preserve.
+    // Do not switch to a prefix that would clamp the corrected viewport.
+    fun canAdopt(book: Book): Boolean? {
+        val saved = anchor(book) ?: return None
+        val v = view ?: return None
+        val y = saved.resolve(book, v.height, v.extent) ?: return Some(false)
+        val end = (book.count - 1L).toDouble() * v.stride + v.height
+        return Some(y + v.extent <= end + 0.00001)
+    }
+
+    fun arrangeBook(
+        book: Book,
+        height: Double,
+        extent: Double,
+        follow: Long?,
+        caret: LayoutRect? = None,
+        scale: Double = 1.0
+    ): PageViewport {
+        if (follow != None) retained = None
+        val saved = if (retained != None && !book.waiting)
+            retained
+        else if (follow == None) anchor(book) else None
+        val correction = when (saved) {
+            case Some(val value) -> value.resolve(book, height, extent)
+            case None -> None
+        }
+        if (!book.waiting && (book.complete || correction != None && !book.preview)) retained = None
+        val previous = view
+        val result = arrange(
+            book.backdrop?.count ?: book.count, height, extent, follow,
+            book.complete, correction
+        )
+        preview = if (book.preview && book.contains(result.current) && wanted == None)
+            Some(book)
+        else
+            None
+        // At the minimum zoom a short window can clip even the current page.
+        if (follow != None && caret != None && follow!! < result.count && height > extent) {
+            val base = if (previous?.current == follow)
+                result.scrollBy(previous!!.offset - result.offset)
+            else
+                result
+            val shown = base.reveal(follow!!, caret!!.y * scale, caret!!.height * scale, 12.0)
+            view = Some(shown)
+            return shown
+        }
+        return result
+    }
+    fun arrange(
+        count: Long,
+        height: Double,
+        extent: Double,
+        follow: Long? = None,
+        complete: Boolean = true,
+        correction: Double? = None
+    ): PageViewport {
+        val old = view
+        val stride = height + 24.0
+        val at = when (follow) {
+            case Some(val page) -> page.toDouble() * stride
+            case None ->
+                when (old) {
+                    case Some(val last) ->
+                        if (last.stride == stride)
+                            last.offset
+                        else
+                            last.offset / last.stride * stride
+                    case None -> goal.toDouble() * stride
+                }
+        }
+        if (follow != None) {
+            wanted = None
+            atEnd = false
+        }
+        val target = if (atEnd)
+            count.toDouble() * stride
+        else if (wanted != None) wanted!! * stride else correction ?: at
+        if (moved && !complete && follow == None) {
+            notify(target / stride, extent, stride)
+        }
+        moved = false
+        val result = PageViewport(count, height, extent, 24.0, target)
+        more = !complete
+        if (complete || result.offset >= target) wanted = None
+        if (complete) atEnd = false
+        view = Some(result)
+        return result
+    }
+    fun end() {
+        preview = None
+        retained = None
+        moved = true
+        atEnd = true
+        wanted = None
+    }
+    fun go(page: Long) {
+        preview = None
+        retained = None
+        moved = true
+        atEnd = false
+        goal = maxSize(0L, page)
+        wanted = if (more) Some(goal.toDouble()) else None
+        when (view) {
+            case Some(val v) -> view = Some(v.show(minSize(v.count - 1L, goal)))
+            case None -> Unit
+        }
+    }
+    fun step(delta: Long) {
+        val v = view ?: return
+        val start = wanted?.toLong() ?: v.current
+        go(start + delta)
+    }
+    fun scroll(dy: Double): Boolean {
+        val v = view ?: return false
+        if (!dy.isFinite() || dy == 0.0) return false
+        atEnd = false
+        retained = None
+        moved = true
+        val previous = wanted ?: (v.offset / v.stride)
+        val target = previous + dy / v.stride
+        wanted = if (more && target.isFinite() && target * v.stride > v.maximum)
+            Some(if (target > 10000000.0) 10000000.0 else target)
+        else
+            None
+        val next = v
+            .scrollBy(if (previous == v.offset / v.stride) dy else target * v.stride - v.offset)
+        if (next.offset == v.offset) return wanted != None
+        view = Some(next)
+        return true
+    }
+}
+
+internal struct Frame(
+    val book: Book,
+    val viewport: PageViewport,
+    val x: Double,
+    val y: Double,
+    val scale: Double
+) {
+    val page: Long get() = viewport.current
+    fun screenTop(p: Long): Double = y + viewport.top(p)
+    fun point(p: Point, number: Long): LayoutPoint = LayoutPoint(
+        (p.x - x) / scale,
+        (p.y - screenTop(number)) / scale
+    )
+    fun pageAt(p: Point): Long? = if (book.waiting) None else viewport.pageAt(p.y - y)
+}
+
+internal fun pageFrame(
+    book: Book,
+    scroll: ScrollPosition,
+    size: Size,
+    top: Double,
+    follow: Long? = None,
+    caret: LayoutRect? = None
+): Frame {
+    val paper = book.story.paper
+    val sx = (size.width - 32.0) / paper.width
+    val sy = (size.height - top - 46.0) / paper.height
+    val fit = if (sx < sy) sx else sy
+    val scale = if (fit < 0.1) 0.1 else if (fit > 1.5) 1.5 else fit
+    val height = paper.height * scale
+    val extent = if (sy <= 0.0) 0.0 else sy * paper.height
+    val viewport = scroll
+        .arrangeBook(book, height, extent, follow, caret, scale)
+    return Frame(book, viewport, (size.width - paper.width * scale) / 2.0, top, scale)
+}
+
+internal fun targetAt(frame: Frame, page: Long, point: LayoutPoint): Long? {
+    val layout = frame.book.layout
+    if (page >= layout.contentsPages) return None
+    for (n in layout.page(page).generated) {
+        val item = layout.generated[n]
+        val dest = item.target ?: continue
+        if (point.y >= item.y && point.y < item.y + item.fragment.size.height) return Some(dest)
+    }
+    return None
+}

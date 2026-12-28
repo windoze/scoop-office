@@ -1,8 +1,81 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
+import scoop.document.editor.*
 import scoop.document.editing.*
 import scoop.office.pptx.*
 import scoop.office.editing.*
+import scoop.text.*
+
+/** A producer can edit a different slide from the one on screen. Resolve the
+ * target against the merged deck, without changing the local selection. */
+internal fun slideSummary(
+    event: EditEvent<PresentationPatch>,
+    revision: DeckRevision,
+    action: String = ""
+): String {
+    val patch = event.operation
+    val target = patch.targets[0L].split('/')
+    val intent = when (event.intent) {
+        case EditIntent.Accept -> "接受建议 · "
+        case EditIntent.Undo -> "撤销 · "
+        case EditIntent.Redo -> "重做 · "
+        else -> ""
+    }
+    val pages = revision.deck.slides
+    var page = revision.page
+    if (target[0L] == "slide") {
+        val id = target[1L].toLongOrNone()
+        if (pages.size > 0L && id != Some(pages[page].id))
+            for (i in 0L..<pages.size)
+                if (Some(pages[i].id) == id) {
+                    page = i
+                    break
+                }
+    }
+    val place = if (pages.size == 0L) "" else " · 第 " + (page + 1L).toString() + " 页"
+    if (action != "") return intent + action + place
+    val label = when (target[0L]) {
+        case "theme" -> "更换主题"
+        case "size" -> "调整幻灯片尺寸"
+
+        case "order" -> {
+            val delta = patch.after.slides.size - patch.before.slides.size
+            val change = if (event.intent == EditIntent.Undo) -delta else delta
+            if (change == 0L) "调整幻灯片顺序" else if (change > 0L) "新增幻灯片" else "删除幻灯片"
+        }
+
+        else ->
+            when (target[2L]) {
+                case "name" -> "重命名幻灯片"
+                case "notes" -> "编辑演讲者备注"
+                case "hidden" -> "更改幻灯片可见性"
+                case "background" -> "更改背景"
+                case "section" -> "调整分节"
+                case "sectionName" -> "重命名分节"
+                case "layout" -> "更改版式"
+                case "layoutName" -> "更改版式"
+                case "transition" -> "编辑切换效果"
+                case "animations" -> "编辑动画"
+                case "order" -> if (patch.targets.size == 1L) "调整对象层级" else "增删对象"
+                case "shape" ->
+                    when (target[target.size - 1L]) {
+                        case "x" -> "调整对象位置或尺寸"
+                        case "y" -> "调整对象位置或尺寸"
+                        case "width" -> "调整对象位置或尺寸"
+                        case "height" -> "调整对象位置或尺寸"
+                        case "rotation" -> "调整对象位置或尺寸"
+                        case "flipX" -> "调整对象位置或尺寸"
+                        case "flipY" -> "调整对象位置或尺寸"
+                        case "fill" -> "更改对象颜色"
+                        case "stroke" -> "更改对象颜色"
+                        case "color" -> "更改对象颜色"
+                        else -> "编辑对象内容或格式"
+                    }
+                else -> "更新幻灯片"
+            }
+    }
+    return intent + label + place
+}
 
 private class PendingDeckSave(val ticket: SaveTicket, val deck: PptxPresentation)
 
@@ -16,6 +89,8 @@ internal class DeckHistory(initial: DeckRevision) : SaveHistory {
     val current: DeckRevision get() = steps.current
     val canUndo: Boolean get() = steps.canUndo
     val canRedo: Boolean get() = steps.canRedo
+    val undoLabel: String? get() = steps.undoLabel
+    val redoLabel: String? get() = steps.redoLabel
     val undoCount: Long get() = steps.undoCount
     public override val currentPoint: HistoryPoint get() = versions.currentPoint
     public override val isDirty: Boolean get() = modified
@@ -24,8 +99,8 @@ internal class DeckHistory(initial: DeckRevision) : SaveHistory {
         versions.commit(value)
         modified = PresentationPatch(saved, value).targets.size > 0L
     }
-    fun commit(value: DeckRevision) {
-        steps.commit(value)
+    fun commit(value: DeckRevision, label: String) {
+        steps.commit(value, label)
         sync(value.deck)
     }
     fun amend(value: DeckRevision) {

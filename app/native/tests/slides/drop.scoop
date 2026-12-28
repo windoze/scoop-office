@@ -1,0 +1,198 @@
+package scoop.office.app
+
+import scoop.document.editing.*
+import scoop.graphics.*
+import scoop.graphics.text.FontCollection
+import scoop.office.editing.PresentationPatch
+import scoop.office.pptx.*
+import scoop.test.*
+import scoop.text.*
+
+private struct SlideChange(val actor: String, val summary: String, val saved: DeckRevision)
+
+private fun slideChanges(doc: DeckSession): ArrayList<SlideChange> {
+    val events = ArrayList<SlideChange>()
+    doc.onRevision = Some({ actor, label, saved -> events.add(SlideChange(actor, label, saved)) })
+    return events
+}
+
+private fun deckView(doc: DeckSession): DeckViewport = DeckViewport(
+    Size(1200.0, 800.0),
+    doc,
+    true,
+    0.0,
+    true,
+    "",
+    ""
+)
+
+@Test private class SlideRevisionAndDrop {
+    @Test fun recordAppliedChangesOnlyWithMergedSnapshotAndOriginalAuthor() {
+        val doc = DeckSession(slidesExample(false))
+        val events = slideChanges(doc)
+        val ai = doc
+            .connect(
+                EditSource("ai", "assistant", ActorKind.Agent, "desktop"),
+                EditAccess(write = true, suggest = true)
+            )
+        val start = doc.deck
+        val first = start.slides[0L]
+        val second = start.slides[1L]
+        val last = start.slides[2L]
+        doc.go(1L)
+        doc.select(0L)
+        doc.notes(second.notes)
+        doc.updateShape(doc.shape!!)
+        assertEquals(0L, events.size)
+        doc.notes("本地修改")
+        assertEquals("local", events[0L].actor)
+        assertEquals(1L, events[0L].saved.page)
+        val patch = PresentationPatch(start, start.{slides: [first.{notes: "远程修改"}, second, last]})
+        assertTrue(ai.submit(1L, 0L, patch).applied)
+        assertTrue(ai.submit(1L, 0L, patch).replayed)
+        assertEquals(2L, events.size)
+        assertEquals("ai", events[1L].actor)
+        assertTrue(events[1L].summary.contains("第 1 页"))
+        assertEquals(1L, doc.page)
+        assertEquals(first.notes, events[0L].saved.deck.slides[0L].notes)
+        assertEquals("远程修改", events[1L].saved.deck.slides[0L].notes)
+        assertEquals("本地修改", events[1L].saved.deck.slides[1L].notes)
+        assertTrue(ai.undo(2L).applied)
+        assertTrue(ai.redo(3L).applied)
+        assertTrue(events[2L].summary.startsWith("撤销"))
+        assertTrue(events[3L].summary.startsWith("重做"))
+        val before = doc.deck
+        val proposed = before.{slides: [before.slides[0L], before.slides[1L], last.{notes: "建议"}]}
+        val suggestion = PresentationPatch(before, proposed)
+        val rejected = ai.suggest(1L, ai.revision, suggestion)
+        assertFalse(doc.decide(rejected.proposal!!, false).applied)
+        val pending = ai.suggest(2L, ai.revision, suggestion)
+        assertEquals(4L, events.size)
+        assertTrue(doc.decide(pending.proposal!!, true).applied)
+        assertEquals("ai", events[4L].actor)
+        assertTrue(events[4L].summary.contains("接受建议"))
+        doc.undo()
+        assertEquals("local", events[5L].actor)
+        assertEquals(last.notes, events[5L].saved.deck.slides[2L].notes)
+        doc.redo()
+        assertEquals("建议", events[6L].saved.deck.slides[2L].notes)
+        doc.disconnect()
+    }
+
+    @Test fun restoreOneUndoKeepsOldVersionsAndReservesIds() {
+        val doc = DeckSession(slidesExample(true))
+        val events = slideChanges(doc)
+        doc.insert("rect")
+        val previous = doc.deck
+        val first = PptxSlide([], id = 500L)
+        val last = PptxSlide([PptxShape("旧标题", id = 501L)], id = 502L, notes = "旧备注")
+        val saved = PptxPresentation([first, last])
+        assertFalse(doc.restore(saved, 2L))
+        assertTrue(doc.restore(saved, 1L))
+        assertEquals(1L, doc.page)
+        assertEquals(-1L, doc.selected)
+        assertTrue(events[1L].summary.contains("恢复"))
+        assertFalse(doc.restore(saved, 1L))
+        assertEquals(2L, events.size)
+        doc.undo()
+        assertEquals(0L, doc.page)
+        assertEquals(0L, doc.selected)
+        assertEquals(0L, PresentationPatch(previous, doc.deck).targets.size)
+        doc.redo()
+        assertEquals(1L, doc.page)
+        doc.insert("text")
+        assertTrue(doc.shape!!.id > 501L)
+        assertEquals(1L, events[1L].saved.deck.slides[1L].shapes.size)
+        doc.insertPage()
+        assertTrue(doc.current.id > 502L)
+        doc.present(true)
+        assertFalse(doc.restore(previous, 0L))
+        doc.present(false)
+        doc.reading = true
+        assertFalse(doc.restore(previous, 0L))
+        assertEquals(6L, events.size)
+    }
+
+    @Test fun thumbnailsUseInsertionSlotsAndCancelStaleTargets() {
+        val doc = DeckSession(slidesExample(false))
+        val view = deckView(doc)
+        val source = view.thumb(0L)
+        val last = view.thumb(2L)
+        val start = Point(source.x + 25.0, source.y + 18.0)
+        val to = Point(last.x + 25.0, last.y + last.height * 0.75)
+        val id = doc.current.id
+        val drag = ThumbnailDrag(doc, start)
+        drag.move(Point(start.x, start.y + 2.0))
+        assertTrue(drag.insertion(doc, view) == None)
+        drag.move(to)
+        val slot = drag.insertion(doc, view)!!
+        assertEquals(2L, slot.target)
+        assertTrue(slot.after)
+        assertFalse(doc.history.isDirty)
+        drag.release(doc, view, Some(to))
+        assertEquals(1L, doc.history.undoCount)
+        assertEquals(id, doc.current.id)
+        assertEquals(2L, doc.page)
+        doc.undo()
+        assertEquals(0L, doc.page)
+        assertEquals(id, doc.current.id)
+        val fresh = deckView(doc)
+        val outside = ThumbnailDrag(doc, start)
+        outside.move(to)
+        outside.release(doc, fresh, Some(Point(fresh.page.x, fresh.page.y)))
+        assertFalse(doc.history.isDirty)
+        val stale = ThumbnailDrag(doc, start)
+        stale.move(to)
+        doc.notes("有更新")
+        stale.release(doc, fresh, Some(to))
+        assertEquals(1L, doc.history.undoCount)
+        assertEquals(0L, doc.page)
+        doc.reading = true
+        doc.movePage(2L, true)
+        assertEquals(0L, doc.page)
+    }
+
+    @Test fun externalDropUsesScaledSlideSpaceAndOneUndoPerObject() {
+        val doc = DeckSession(slidesExample(true))
+        val view = deckView(doc)
+        val paper = view.page
+        assertTrue(view.dropPoint(Point(paper.x - 1.0, paper.y)) == None)
+        val center = Point(paper.x + paper.width / 2.0, paper.y + paper.height / 2.0)
+        val location = view.dropPoint(center)!!
+        FontCollection()
+            .use { fonts ->
+                val frame = slideTextFrame(fonts, doc.deck, "第一行\n第二行")
+                assertTrue(doc.dropShape(location, frame))
+                assertEquals("第一行\n第二行", doc.shape!!.text)
+                assertEquals(480L, (doc.shape!!.x + frame.width * 0.5 + 0.5).toLong())
+                assertEquals(270L, (doc.shape!!.y + frame.height * 0.5 + 0.5).toLong())
+            }
+        RasterSurface(32, 16)
+            .use { surface ->
+                surface.draw { canvas -> canvas.clear(deckAccent) }
+                surface
+                    .snapshot()
+                    .use { image ->
+                        val picture = slidePicture(doc.deck, image.encodePng())
+                        assertTrue(doc.dropShape(Point(959.0, 539.0), picture))
+                        assertEquals(928.0, doc.shape!!.x)
+                        assertEquals(524.0, doc.shape!!.y)
+                    }
+            }
+        assertEquals(2L, doc.history.undoCount)
+        doc.undo()
+        assertEquals("text", doc.shape!!.kind)
+        doc.undo()
+        assertFalse(doc.history.isDirty)
+        assertFalse(doc.dropShape(Point(-1.0, 10.0), PptxShape("外部")))
+        assertFalse(doc.dropShape(location, PptxShape("")))
+        doc.present(true)
+        assertTrue(view.dropPoint(center) == None)
+        assertFalse(doc.dropShape(location, PptxShape("放映")))
+        doc.present(false)
+        doc.reading = true
+        assertTrue(view.dropPoint(center) == None)
+        assertFalse(doc.dropShape(location, PptxShape("只读")))
+        assertFalse(doc.history.isDirty)
+    }
+}

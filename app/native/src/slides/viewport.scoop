@@ -1,7 +1,9 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
+import scoop.document.editor.*
 import scoop.graphics.*
 import scoop.office.pptx.*
+import scoop.office.editing.pptxCanEditLabel
 import scoop.ui.text.TextEditMeasurement
 
 private fun extent(n: Double): Double = if (n > 0.0) n else 0.0
@@ -81,7 +83,7 @@ internal class DeckViewport(
         }
         val value = doc.shape
         val text = when (value) {
-            case Some(val shape) -> canEditLabel(shape)
+            case Some(val shape) -> pptxCanEditLabel(shape)
             case None -> false
         }
         val selected = doc.selected >= 0L
@@ -202,7 +204,7 @@ internal class DeckViewport(
             }
 
             case 4L -> {
-                for (n in ["Scoop", "海岸", "夜幕", "暖纸"])
+                for (n in officeSlideThemes)
                     band.tool("theme-" + n, n, doc.deck.theme.name == n)
                 band.gap()
                 val k = doc.current.layout
@@ -378,6 +380,18 @@ internal class DeckViewport(
         )
     }
     fun local(p: Point): Point = Point((p.x - page.x) / scale, (p.y - page.y) / scale)
+    fun dropPoint(p: Point): Point? {
+        if (!doc.editable ||
+            doc.count ==
+            0L ||
+            !stage.contains(p) ||
+            !page.contains(p) ||
+            paletteBox?.contains(p) ==
+            Some(true)
+        )
+            return None
+        return Some(local(p))
+    }
     fun shapeAt(p: Point): Long {
         if (!page.contains(p)) return -1L
         val pt = local(p)

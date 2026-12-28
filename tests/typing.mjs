@@ -94,5 +94,24 @@ export default async function typing(page) {
   await page.keyboard.insertText("新");
   await length(13);
   assert(await page.locator("#panel-redo").isDisabled());
-  console.log("Verified IME, history, canvas and PNG. Typing times (ms)", samples.frames);
+  // A heading changes both the paragraph and the active font. Real Enter must reset both.
+  const fontSize = await page.locator("#字号").inputValue();
+  const bold = page.locator('#ribbon [data-command="加粗"]');
+  await page.locator("#样式").selectOption("标题 1");
+  await page.waitForFunction(size => +document.getElementById("字号").value > +size, fontSize);
+  assert.equal(await bold.getAttribute("aria-pressed"), "true");
+  await page.locator("#ime").focus();
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(size => document.getElementById("字号").value === size, fontSize);
+  assert.equal(await bold.getAttribute("aria-pressed"), "false");
+  await page.keyboard.insertText("正文");
+  await length(16);
+  assert.equal(await page.locator("#字号").inputValue(), fontSize);
+  await page.keyboard.press("Control+z");
+  await page.keyboard.press("Control+z");
+  await length(13);
+  await page.waitForFunction(size => +document.getElementById("字号").value > +size, fontSize);
+  await page.keyboard.press("Control+z");
+  await page.waitForFunction(size => document.getElementById("字号").value === size, fontSize);
+  console.log("Verified heading Enter, IME, history, canvas and PNG. Typing times (ms)", samples.frames);
 }

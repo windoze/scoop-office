@@ -1,6 +1,8 @@
-import { player, prepareDeck, allocate, styles, defaultTransition } from "./presentation.mjs";
+import { prepareDeck, allocate, styles, layouts, defaultTransition, planSlides, placeShape } from "./presentation.mjs";
+import { player } from "./slide-player.mjs";
 import { fontPicker, syncFont, fontCSS } from "./type-controls.mjs";
 import { icon } from "./icons.mjs";
+import { readOfficeImage } from "./drop-image.mjs";
 
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 const color = (value, defaultColor = "transparent") => /^[a-f0-9]{6}$/i.test(value) ? "#" + value : defaultColor;
@@ -11,6 +13,46 @@ const shape = (kind, x, y, width, height, options = {}) => ({
 });
 const page = (name = "", background = "FFFFFF", notes = "", shapes = []) => ({ name, background, notes, hidden:false, shapes });
 const positions = new WeakMap();
+
+// A collaborator can edit another page without changing the current selection.
+// Resolve labels from the committed fields and the merged document.
+export function slideSummary(event, model) {
+  const changes = event.changes;
+  const prefix = {accept:"接受建议 · ", undo:"撤销 · ", redo:"重做 · "}[event.intent] || "";
+  if (!changes.length) return prefix + "更新演示文稿";
+  const order = changes.find(c => c.target === "order") ||
+    changes.find(c => c.target.endsWith("/order"));
+  const [type, uid, field, , key] = (order || changes[0]).target.split("/");
+  if (type === "theme") return prefix + "更换主题";
+  const page = model.slides.findIndex(p => p.uid === Number(uid));
+  const location = page < 0 ? "" : " · 第 " + (page+1) + " 页";
+  if (order && Array.isArray(order.before) && Array.isArray(order.after)) {
+    const {before, after} = order;
+    const growth = (after.length - before.length) * (event.intent === "undo" ? -1 : 1);
+    const longer = before.length > after.length ? before : after;
+    const start = longer.findIndex((id, i) => before[i] !== after[i]);
+    if (order.target === "order") {
+      if (growth) return prefix + (growth > 0 ? "新增幻灯片" : "删除幻灯片") + " · 第 " + (start+1) + " 页";
+      const end = after.findLastIndex((id,i) => before[i] !== id);
+      return prefix + "调整幻灯片顺序 · 第 " + (start+1) + " 至 " + (end+1) + " 页";
+    }
+    if (!growth) return prefix + "调整对象层级" + location;
+    if (growth < 0) return prefix + "删除对象" + location;
+    const kind = model.slides[page]?.shapes.find(s => s.uid === longer[start])?.kind;
+    const noun = {text:"文本框", picture:"图片", table:"表格"}[kind] || (kind ? "形状" : "对象");
+    return prefix + "插入" + noun + location;
+  }
+  const pageActions = {
+    name:"重命名幻灯片", notes:"编辑演讲者备注", hidden:"更改幻灯片可见性", background:"更改背景",
+    section:"调整分节", sectionName:"重命名分节", layout:"更改版式", layoutName:"更改版式",
+    transition:"编辑切换效果", animations:"编辑动画"
+  };
+  if (field !== "shape") return prefix + (pageActions[field] || "更新幻灯片") + location;
+  const action = key === "text" ? "编辑对象文字"
+    : ["x","y","width","height","rotation"].includes(key) ? "调整对象位置或尺寸"
+    : ["color","fill","stroke"].includes(key) ? "更改对象颜色" : "编辑对象格式";
+  return prefix + action + location;
+}
 
 // The sample uses exactly the same editable objects as an opened file.
 export function slideExample(blank = false) {
@@ -128,7 +170,8 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
   const abort = new AbortController();
   const { signal } = abort;
   let index = positions.get(model) || 0, selected, editing, gesture, scale = 1, playing = false;
-  let writing = false, thumbs = [];
+  let writing = false, thumbs = [], generation = 0, composing = false;
+  let dragged, insertion;
   const slide = () => slides[index];
   const control = (text, title, fn, symbol, cls = "") => {
     const b = el("button", "sl-btn " + cls, text);
@@ -147,6 +190,8 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
   };
   const divider = () => toolbar.append(el("span","sep"));
   const root = el("div","sl-work");
+  root.addEventListener("compositionstart", () => { composing = true; });
+  root.addEventListener("compositionend", () => { composing = false; });
   const rail = el("div","sl-rail");
   const list = el("div","sl-list");
   const heading = el("div","sl-head","幻灯片");
@@ -199,28 +244,29 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     if(targets.length<2)return patch(item,{x,y});
     batch(targets.map(s=>[s,{x:s.x+x-item.x,y:s.y+y-item.y}]));
   }
-  function positionSet(axis,mode){
-    const targets=selection(),dim=axis==="x"?"width":"height";
-    if(!targets.length)return;
-    if(targets.length===1)return patch(selected,{[axis]:((axis==="x"?width:height)-selected[dim])*mode});
-    const first=Math.min(...targets.map(s=>s[axis])),last=Math.max(...targets.map(s=>s[axis]+s[dim]));
-    if(mode==="space"){
-      if(targets.length<3)return;
-      let cursor=first;
-      const gap=(last-first-targets.reduce((n,s)=>n+s[dim],0))/(targets.length-1);
-      batch(targets.sort((a,b)=>a[axis]-b[axis]).map(s=>{
-        const value=cursor;
-        cursor+=gap+s[dim];
-        return [s,{[axis]:value}];
-      }));
-    }else batch(targets.map(s=>[s,{[axis]:first+mode*(last-first-s[dim])}]));
+  function arrange(mode) {
+    const targets = selection();
+    if (!targets.length || readonly()) return;
+    const plan = planSlides(model, index, "arrange", {mode, ids:targets.map(s => s.uid)});
+    const byId = new Map(plan.shapes.map(s => [s.uid,s]));
+    const geometry = ["x","y","width","height","rotation","flipX","flipY"];
+    batch(targets.map(s => {
+      const next = byId.get(s.uid);
+      return [s,Object.fromEntries(geometry.filter(k => (s[k] ?? false) !== next[k]).map(k => [k,next[k]]))];
+    }));
+  }
+  function positionSet(axis, mode) {
+    const actions = axis === "x" ? ["left","centerX","right"] : ["top","centerY","bottom"];
+    arrange(mode === "space" ? (axis === "x" ? "distributeX" : "distributeY") : actions[2 * mode]);
   }
   function resizeTable(dr,dc){
     if(selected?.kind!=="table")return;
     const lines=selected.text.split("\n").map(row=>row.split("\t"));
-    const rows=lines.length+dr,cols=Math.max(...lines.map(row=>row.length))+dc;
-    if(rows<1||cols<1||rows*cols>10000)return notify("表格须保留至少一行一列，最多 10,000 格");
-    patch(selected,{formatted:true,text:Array.from({length:rows},(_,i)=>Array.from({length:cols},(_,j)=>lines[i]?.[j]||"").join("\t")).join("\n")});
+    const rows=lines.length+dr,columns=Math.max(...lines.map(row=>row.length))+dc;
+    if(rows<1||columns<1||rows*columns>10000||columns>1000)
+      return notify("表格须保留至少一行一列，最多 1,000 列、10,000 格");
+    const next = planSlides(model,index,"table",{shape:slide().shapes.indexOf(selected),rows,columns});
+    patch(selected,{formatted:true,text:next.text});
   }
   function options() {
     showTools();
@@ -242,9 +288,8 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
   function patch(target, values) {
     if (readonly() || !target || Object.keys(values).every(k => values[k] === target[k])) return;
     const changes = Object.entries(values).filter(([key,value])=>value!==target[key]);
-    const prior = Object.fromEntries(changes.map(([key]) => [key, target[key]]));
     const next = Object.fromEntries(changes);
-    change(() => Object.assign(target,next), () => Object.assign(target,prior), {page:slide(),target,keys:Object.keys(next)});
+    change(() => Object.assign(target,next), undefined, {page:slide(),target,keys:Object.keys(next)});
   }
   function format(values) {
     const targets=selection().filter(canText);
@@ -268,41 +313,42 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     added.uid=allocate(model,"slide");
     selected = undefined;
     index = at;
-    change(() => slides.splice(at,0,added), () => slides.splice(at,1));
+    change(() => slides.splice(at,0,added));
     reveal();
   }
   function deleteSlide() {
     if (readonly() || slides.length <= 1) return;
-    const at = index, old = slide();
+    const at = index;
     selected = undefined;
-    change(() => slides.splice(at,1), () => slides.splice(at,0,old));
+    change(() => slides.splice(at,1));
     reveal();
   }
   function removeShape() {
     if (readonly() || !selected) return;
-    const chosen=selection();
-    if(chosen.length>1){
-      const ids=new Set(chosen.map(s=>s.uid)),p=slide();
-      mark(undefined);
-      return batch([[p,{shapes:p.shapes.filter(s=>!ids.has(s.uid)),animations:p.animations.filter(f=>!ids.has(f.target))}]]);
-    }
-    const list = slide().shapes, prior = selected, at = list.indexOf(prior);
+    const page = slide(), ids = selection().map(item => item.uid);
+    const next = planSlides(model, index, "remove", {ids});
+    const items = new Map(page.shapes.map(s => [s.uid, s]));
+    multiple.clear();
     selected = undefined;
-    const p=slide(),fx=p.animations;
-    const keep=fx.filter(f=>f.target!==prior.uid);
-    const animated=keep.length!==fx.length;
-    if (at >= 0) change(() => {list.splice(at,1);if(animated)p.animations=keep;},
-      () => {list.splice(at,0,prior);if(animated)p.animations=fx;});
+    batch([[page, {shapes:next.shapes.map(s => items.get(s.uid)), animations:next.animations}]]);
   }
   function addShape(item, edit = false) {
-    if (readonly()) return;
+    if (readonly() || signal.aborted) return false;
     if (!slide()) insertSlide(false);
+    if (!slide()) return false;
     const list = slide().shapes, at = list.length;
-    multiple.clear();item.uid=allocate(model,"shape");
-    selected = item;
-    change(() => list.push(item), () => list.splice(at,1));
+    item.uid = allocate(model,"shape");
+    change(() => {
+      list.push(item);
+      if (slide()?.shapes === list) {
+        multiple.clear();
+        selected = item;
+      }
+    });
+    if (list[at] !== item) return false;
     if (edit) begin(true);
     else stage.focus({preventScroll:true});
+    return true;
   }
   function add(kind) {
     if(kind==="table")return addShape(shape("table",width*.28,height*.35,width*.44,height*.3,{text:"项目\t数值\n示例\t100",size:18}));
@@ -327,28 +373,84 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
   }
   const file = el("input");
   file.type = "file";
-  file.accept = "image/png,image/jpeg";
+  file.accept = "image/png,image/jpeg,image/webp";
   file.hidden = true;
   file.onchange = () => {
-    const source = file.files[0], target = slide();
+    const source = file.files[0];
     file.value = "";
-    if (!source) return;
-    if (source.size > 16 * 1024 * 1024 || !["image/png","image/jpeg"].includes(source.type))
-      return notify("请选择不超过 16 MiB 的 PNG 或 JPEG 图片");
-    const reader = new FileReader();
-    reader.onerror = () => notify("读取图片失败");
-    reader.onload = async () => {
-      if (signal.aborted) return;
-      const img = new Image();
-      img.src = reader.result;
-      try { await img.decode(); } catch { notify("无法解码图片"); return; }
-      if (signal.aborted || target !== slide()) return;
-      const factor = Math.min(width*.7 / img.naturalWidth, height*.7 / img.naturalHeight, 1);
-      const w = img.naturalWidth*factor, h = img.naturalHeight*factor;
-      addShape(shape("picture",(width-w)/2,(height-h)/2,w,h,{image:img.src,insertedImage:img.src}));
-    };
-    reader.readAsDataURL(source);
+    if (source) insertImage(source);
   };
+  function dropPoint(clientX, clientY) {
+    if (signal.aborted || readonly() || !slide() || composing || dragged || gesture ||
+        !Number.isFinite(clientX) || !Number.isFinite(clientY)) return;
+    const box = canvas.getBoundingClientRect();
+    if (clientX < box.left || clientX >= box.right || clientY < box.top || clientY >= box.bottom) return;
+    return { x:(clientX-box.left)*width/box.width, y:(clientY-box.top)*height/box.height };
+  }
+  function place(item, point) {
+    Object.assign(item, placeShape(model, item, point));
+    return addShape(item);
+  }
+  async function insertImage(source, at) {
+    const target = slide(), version = generation;
+    let image;
+    try {
+      image = await readOfficeImage(source);
+    } catch (error) {
+      if (!signal.aborted) notify(error.message);
+      return false;
+    }
+    if (signal.aborted || readonly() || target !== slide() || generation !== version) return false;
+    if (at) {
+      const next = dropPoint(at.clientX, at.clientY);
+      if (!next || next.x !== at.x || next.y !== at.y) return false;
+    }
+    const factor = Math.min(width*.7 / image.width, height*.7 / image.height, 1);
+    return place(shape("picture", 0, 0, image.width*factor, image.height*factor, {
+      image:image.src, insertedImage:image.src
+    }), at || {x:width/2, y:height/2});
+  }
+  function dropImage(source, clientX, clientY) {
+    const point = dropPoint(clientX, clientY);
+    return point ? insertImage(source, {...point, clientX, clientY}) : false;
+  }
+  function dropText(value, clientX, clientY) {
+    const point = dropPoint(clientX, clientY);
+    if (!point || typeof value !== "string" || !value || value.includes("\0")) return false;
+    const item = shape("text", 0, 0, width*.6, height*.7, {
+      text:value.replace(/\r\n?/g, "\n"), size:24, font:model.theme.body, color:model.theme.colors[0]
+    });
+    // Measure with the actual slide font and wrapping before committing the frame.
+    const sample = renderShape(item, -1);
+    Object.assign(sample.style, {visibility:"hidden", width:"max-content", maxWidth:item.width+"px", height:"auto"});
+    canvas.append(sample);
+    try {
+      item.width = Math.min(item.width, Math.max(64, sample.offsetWidth + 2));
+      sample.style.width = item.width + "px";
+      item.height = Math.min(item.height, Math.max(42, sample.offsetHeight + 2));
+      sample.style.height = item.height + "px";
+      item.size = fitText(sample, item.size);
+    } finally {
+      sample.remove();
+    }
+    return place(item, point);
+  }
+  frame.addEventListener("dragover", event => {
+    const data = event.dataTransfer;
+    if (!data || !dropPoint(event.clientX, event.clientY)) return;
+    const supported = data.types.includes("Files")
+      ? [...data.items].some(item => item.type === "image/png" || item.type === "image/jpeg")
+      : data.types.includes("text/plain") || data.types.includes("text/uri-list");
+    if (!supported) return;
+    const bounds = frame.getBoundingClientRect();
+    frame.style.setProperty("--drop-x", event.clientX - bounds.left + "px");
+    frame.style.setProperty("--drop-y", event.clientY - bounds.top + "px");
+    frame.classList.add("sl-drop");
+  });
+  frame.addEventListener("dragleave", event => {
+    if (!frame.contains(event.relatedTarget)) frame.classList.remove("sl-drop");
+  });
+  frame.addEventListener("drop", () => frame.classList.remove("sl-drop"));
   if (!reading) {
     tool("新建页","新建幻灯片",() => insertSlide(false),"plus");
     copySlide = tool("","复制当前幻灯片",() => insertSlide(true),"copyPage");
@@ -412,17 +514,9 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
       item,
       Object.fromEntries(Object.entries(props).filter(([key, value]) => item[key] !== value)),
     ]);
-    const before = updates.map(([item, props]) => [
-      item,
-      Object.fromEntries(Object.keys(props).map((k) => [k, item[k]])),
-    ]);
-    const set = (values) => {
-      for (const [item, props] of values) Object.assign(item, props);
-    };
-    change(
-      () => set(updates),
-      () => set(before)
-    );
+    change(() => {
+      for (const [item, props] of updates) Object.assign(item, props);
+    });
   }
   function range(at = index) {
     let a = at,
@@ -432,141 +526,53 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     while (b < slides.length && slides[b].section === key) b++;
     return [a, b];
   }
-  function section(action, name) {
-    if (!slide() || readonly()) return;
-    const [a, b] = range(),
-      rows = slides.slice(a, b);
-    const guid = () => "{" + crypto.randomUUID().toUpperCase() + "}";
-    if (action === "new") {
-      const existing = guid(),
-        added = guid();
-      batch(
-        slides.flatMap((p, i) =>
-          i >= index && i < b
-            ? [[p, { section: added, sectionName: "新节 " + (index + 1) }]]
-            : !p.section
-              ? [[p, { section: existing, sectionName: "默认节" }]]
-              : []
-        )
-      );
-      tools.querySelector("input")?.select();
-    } else if (action === "rename" && name.trim()) {
-      batch(rows.map((p) => [p, { sectionName: name.trim() }]));
-    } else if (action === "remove") {
-      const adjacent = slides[a - 1] ?? slides[b];
-      batch(
-        rows.map((p) => [p, { section: adjacent?.section || "", sectionName: adjacent?.sectionName || "" }])
-      );
-    } else if (action === "up" || action === "down") {
-      const up = action === "up";
-      if (up ? !a : b === slides.length) return;
-      const dest = up ? range(a - 1)[0] : range(b)[1] - (b - a);
-      const move = (from, to) => {
-        const current = slide();
-        slides.splice(to, 0, ...slides.splice(from, b - a));
-        index = slides.indexOf(current);
-      };
-      change(
-        () => move(a, dest),
-        () => move(dest, a)
-      );
-    }
+  function applyOutline(plan, current) {
+    const pages = new Map(slides.map(s => [s.uid, s]));
+    change(() => {
+      const ordered = plan.map(({uid, section, sectionName}) =>
+        Object.assign(pages.get(uid), {section, sectionName}));
+      slides.splice(0, slides.length, ...ordered);
+      index = slides.indexOf(current);
+    });
   }
-  function movePage(d) {
-    const at = index,
-      to = index + d;
-    if (!slides[to]) return;
-    const across = slides[at].section !== slides[to].section;
-    const swap = () => {
-      const x = slides[at],
-        y = slides[to];
-      if (across) {
-        [x.section, y.section] = [y.section, x.section];
-        [x.sectionName, y.sectionName] = [y.sectionName, x.sectionName];
-      }
-      [slides[at], slides[to]] = [y, x];
-      index = index === at ? to : index === to ? at : index;
-    };
-    change(swap, swap);
+  function section(mode, name) {
+    if (!slide() || readonly()) return;
+    if (mode === "new") name = "新节 " + (index + 1);
+    applyOutline(planSlides(model, index, "section", {mode, name}), slide());
+    if (mode === "new") tools.querySelector("input")?.select();
+  }
+  function movePage(target, after, from = index) {
+    const item = slides[from];
+    if (readonly() || !item || !slides[target] || from === target) return;
+    applyOutline(planSlides(model, from, "move", {target, after}), item);
+    reveal();
   }
   function design(theme) {
-    const updates = [[model, { theme }]];
-    for (const p of slides) {
-      updates.push([p, { background: theme.colors[1] }]);
-      p.shapes.forEach((s, i) => {
-        const slot = model.theme.colors.indexOf(s.fill);
-        const value = {};
-        if (s.fill) value.fill = theme.colors[slot < 0 ? 4 + (i % 6) : slot];
-        if (s.stroke) value.stroke = theme.colors[4];
-        if (canText(s)) {
-          const heading = ["title", "ctrTitle"].includes(s.placeholder) || s.size >= 30;
-          Object.assign(value, {
-            font: heading ? theme.heading : theme.body,
-            color: s.fill ? "FFFFFF" : theme.colors[heading ? 2 : 0],
-            formatted: true,
-          });
-        }
-        updates.push([s, value]);
+    const plan = planSlides(model, index, "design", {name:theme.name});
+    const updates = [[model, {theme:plan.theme}]];
+    for (const [i,p] of slides.entries()) {
+      const next = plan.slides[i];
+      updates.push([p, {background:next.background}]);
+      p.shapes.forEach((s,j) => {
+        const {font, color, fill, stroke} = next.shapes[j];
+        updates.push([s, canText(s) ? {font, color, fill, stroke, formatted:true} : {fill, stroke}]);
       });
     }
     batch(updates);
   }
-  const layouts = {
-    title: "标题幻灯片",
-    obj: "标题和内容",
-    twoObj: "两栏内容",
-    titleOnly: "仅标题",
-    blank: "空白",
-  };
   function layout(kind) {
-    const page = slide(),
-      slots = { title: 2, obj: 2, twoObj: 3, titleOnly: 1, blank: 0 }[kind];
-    const title = kind === "title",
-      two = kind === "twoObj",
-      items = [...page.shapes];
-    const updates = [];
-    let i = 0;
-    function place(s) {
-      const first = i === 0,
-        third = i === 2;
-      updates.push([
-        s,
-        {
-          placeholder: first ? (title ? "ctrTitle" : "title") : title ? "subTitle" : "body",
-          placeholderIndex: i++,
-          x: width * (third ? 0.52 : 0.07),
-          y: height * (title ? (first ? 0.31 : 0.54) : first ? 0.07 : 0.27),
-          width: width * (two && !first ? 0.41 : 0.86),
-          height: height * (first ? 0.17 : title ? 0.19 : 0.63),
-          align: title ? "center" : "left",
-          formatted: true,
-        },
-      ]);
-    }
-    for (const s of items) {
-      if (i < slots && s.kind === "text") place(s);
-      else if (s.placeholder) updates.push([s, { placeholder: "", placeholderIndex: 0 }]);
-    }
-    while (i < slots) {
-      const item = shape("text", 0, 0, 100, 100, {
-        uid: allocate(model, "shape"),
-        text: i ? (title ? "副标题" : "内容") : "标题",
-        size: i ? 22 : 36,
-        bold: !i,
-        font: i ? model.theme.body : model.theme.heading,
-        color: model.theme.colors[0],
-      });
-      items.push(item);
-      place(item);
-    }
-    updates.push([
-      page,
-      {
-        layout: kind,
-        layoutName: layouts[kind],
-        ...(items.length === page.shapes.length ? {} : { shapes: items }),
-      },
-    ]);
+    const current = slide(), next = planSlides(model, index, "layout", {kind});
+    const updates = [], prior = new Map(current.shapes.map(s => [s.uid,s]));
+    const shapes = next.shapes.map(shape => {
+      const item = prior.get(shape.uid);
+      if (!item) return shape;
+      const {placeholder, placeholderIndex, x, y, width, height, align} = shape;
+      updates.push([item, placeholder
+        ? {placeholder, placeholderIndex, x, y, width, height, align, formatted:true}
+        : {placeholder, placeholderIndex}]);
+      return item;
+    });
+    updates.push([current, {layout:kind, layoutName:next.layoutName, shapes}]);
     batch(updates);
   }
   function layer(delta,edge=false){
@@ -574,9 +580,7 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     const objects=slide().shapes,from=objects.indexOf(selected);
     const to=edge?(delta<0?0:objects.length-1):from+delta;
     if(from===to||from<0||to<0||to>=objects.length)return;
-    // Keep the array identity held by add/remove history. Shape ids and animation targets stay intact.
-    const move=(i,j)=>objects.splice(j,0,...objects.splice(i,1));
-    change(()=>move(from,to),()=>move(to,from));
+    change(() => objects.splice(to, 0, ...objects.splice(from, 1)));
   }
   function showTools() {
     tools.replaceChildren();
@@ -630,8 +634,8 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
         button("下移节", () => section("down"), false, b === slides.length);
         button("移除节", () => section("remove"));
       }
-      button("上移页", () => movePage(-1), false, index === 0);
-      button("下移页", () => movePage(1), false, index === slides.length - 1);
+      button("上移页", () => movePage(index-1, false), false, index === 0);
+      button("下移页", () => movePage(index+1, true), false, index === slides.length - 1);
       button("隐藏幻灯片", () => patch(p, { hidden: !p.hidden }), p.hidden);
     }
     if (tab === "设计") {
@@ -726,12 +730,12 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
       const chosen=selection(),off=!chosen.length;
       button("全选对象",selectAll);
       button("直线",()=>add("line"));
-      for(const [name,prop] of [["水平翻转","flipX"],["垂直翻转","flipY"]])button(name,()=>batch(chosen.map(s=>[s,{[prop]:!s[prop]}])),!!selected?.[prop],off);
+      for(const [name,prop] of [["水平翻转","flipX"],["垂直翻转","flipY"]])button(name,()=>arrange(prop),!!selected?.[prop],off);
       button("项目符号",()=>format({bullet:selected?.bullet?"":"•"}),!!selected?.bullet,!canText(selected));
       button("无轮廓",()=>batch(chosen.map(s=>[s,{stroke:""}])),false,off);
       if(!off)input("轮廓",color(selected.stroke,"#365b75"),v=>batch(chosen.map(s=>[s,{stroke:v.slice(1).toUpperCase()}])),"color");
       for(const [name,axis] of [["横向分布","x"],["纵向分布","y"]])button(name,()=>positionSet(axis,"space"),false,chosen.length<3);
-      for(const [name,key] of [["等宽","width"],["等高","height"]])button(name,()=>batch(chosen.map(s=>[s,{[key]:chosen[0][key]}])),false,chosen.length<2);
+      for(const [name,key] of [["等宽","width"],["等高","height"]])button(name,()=>arrange(key === "width" ? "sameWidth" : "sameHeight"),false,chosen.length<2);
       tools.append(el("span","sl-tip",chosen.length>1?"已选 "+chosen.length+" 个对象":"Shift + 单击可多选"));
     }
     if(tab==="表格"){
@@ -754,8 +758,8 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
         button(name,()=>positionSet(axis,k),!off&&selection().length===1&&item[axis]===value,off);
       }
       tools.append(el("span","sep"));
-      button("左转 90°",()=>batch(selection().map(s=>[s,{rotation:(s.rotation||0)-90}])),false,off);
-      button("右转 90°",()=>batch(selection().map(s=>[s,{rotation:(s.rotation||0)+90}])),false,off);
+      button("左转 90°",()=>arrange("rotateLeft"),false,off);
+      button("右转 90°",()=>arrange("rotateRight"),false,off);
       if(off)tools.append(el("span","sl-tip","选择对象后按幻灯片边缘或中心对齐"));
     }
     if (tab === "放映") {
@@ -806,6 +810,67 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
       else item.querySelector(".sl-mini").replaceChildren();
     }
   }, {root:list, rootMargin:"180px"});
+  function clearInsertion() {
+    if (insertion) delete insertion.button.dataset.insert;
+    insertion = undefined;
+  }
+  function cancelPageDrag() {
+    clearInsertion();
+    dragged?.classList.remove("sl-dragging");
+    dragged = undefined;
+  }
+  function locateInsertion(event) {
+    clearInsertion();
+    if (!dragged || readonly() || !dragged.isConnected) return;
+    const horizontal = getComputedStyle(list).flexDirection === "row";
+    const axis = horizontal ? "left" : "top", size = horizontal ? "width" : "height";
+    const coord = horizontal ? event.clientX : event.clientY;
+    let button = event.target.closest(".sl-thumb");
+    // Include the gap between previews, without opening a collapsed section.
+    if (!button && event.target === list) {
+      for (const thumb of thumbs) {
+        if (thumb.hidden) continue;
+        button = thumb;
+        const r = thumb.getBoundingClientRect();
+        if (r[axis] + r[size] >= coord) break;
+      }
+    }
+    if (!button || button === dragged || button.hidden) return;
+    const box = button.getBoundingClientRect();
+    const after = coord >= box[axis] + box[size] / 2;
+    button.dataset.insert = after ? "after" : "before";
+    insertion = {button, after};
+  }
+  list.addEventListener("dragstart", event => {
+    const button = event.target.closest(".sl-thumb");
+    if (!button || readonly() || composing || !event.dataTransfer) return;
+    dragged = button;
+    dragged.classList.add("sl-dragging");
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("application/x-scoop-slide", String(button.slide.uid));
+  });
+  list.addEventListener("dragover", event => {
+    if (!dragged) return;
+    event.stopPropagation();
+    locateInsertion(event);
+    if (insertion) {
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "move";
+    }
+  });
+  list.addEventListener("dragleave", event => {
+    if (!list.contains(event.relatedTarget)) clearInsertion();
+  });
+  list.addEventListener("dragend", cancelPageDrag);
+  list.addEventListener("drop", event => {
+    if (!dragged) return;
+    event.stopPropagation();
+    event.preventDefault();
+    locateInsertion(event);
+    const from = slides.indexOf(dragged.slide), slot = insertion;
+    cancelPageDrag();
+    if (slot) movePage(slides.indexOf(slot.button.slide), slot.after, from);
+  });
   let railKey;
   function previews() {
     const next=JSON.stringify(slides.map(s=>[s.uid,s.section,s.sectionName,s.hidden]));
@@ -818,6 +883,7 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
         const mini = el("span","sl-mini");
         mini.style.aspectRatio = width + "/" + height;
         btn.dataset.thumb = i;
+        btn.draggable = !reading;
         btn.classList.toggle("sl-hidden",!!s.hidden);
         btn.slide = s;
         btn.append(el("span","sl-index",i+1),mini);
@@ -877,6 +943,9 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     options();
   }
   function refresh() {
+    generation++;
+    cancelPageDrag();
+    frame.classList.remove("sl-drop");
     index = clamp(index,0,Math.max(slides.length-1,0));
     positions.set(model,index);
     anchor=slide()?.uid;
@@ -945,6 +1014,23 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     if (playing && !document.fullscreenElement) present(false);
   },{signal});
   stage.onclick = () => { if (playing && playback.clickable) step(1); };
+  function fitText(field, originalSize) {
+    const fits = size => {
+      field.style.fontSize = size + "px";
+      return field.scrollHeight <= field.clientHeight && field.scrollWidth <= field.clientWidth;
+    };
+    if (fits(originalSize)) return originalSize;
+    let lo = Math.min(1, originalSize), hi = originalSize;
+    for (let i = 0; i < 10 && hi - lo > 0.1; i++) {
+      const mid = (lo + hi) / 2;
+      if (fits(mid)) lo = mid;
+      else hi = mid;
+    }
+    // Leave room for differences in font fallback on desktop Office.
+    const size = Math.max(1, Math.floor(lo * 9.7) / 10);
+    field.style.fontSize = size + "px";
+    return size;
+  }
   function begin(selectAll=false) {
     if (readonly() || !canText(selected) || editing) return;
     const item = selected;
@@ -962,22 +1048,7 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
       if (item.kind !== "table" && field.clientHeight > 0 && field.clientWidth > 0) {
         // Measure only the active textbox. Use the same point size in the
         // saved model, the slide and its thumbnail, in one undo operation.
-        const fits = size => {
-          field.style.fontSize = size + "px";
-          return field.scrollHeight <= field.clientHeight && field.scrollWidth <= field.clientWidth;
-        };
-        let next = originalSize;
-        if (!fits(next)) {
-          let lo = Math.min(1, next), hi = next;
-          for (let i = 0; i < 10 && hi - lo > 0.1; i++) {
-            const mid = (lo + hi) / 2;
-            if (fits(mid)) lo = mid;
-            else hi = mid;
-          }
-          // Leave room for differences in font fallback on desktop Office.
-          next = Math.max(1, Math.floor(lo * 9.7) / 10);
-          field.style.fontSize = next + "px";
-        }
+        const next = fitText(field, originalSize);
         if (next !== item.size) Object.assign(values, {size:next, formatted:true});
       }
       editValue(item,values);
@@ -1093,11 +1164,23 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
   reveal();
   return {
     refresh,
+    dropText,
+    dropImage,
+    canDropAt: (x, y) => !!dropPoint(x, y),
+    position: () => index,
+    goTo(page) {
+      if (!Number.isInteger(page) || !slides[page] || signal.aborted) return;
+      if (collapsed.delete(slides[page].section)) railKey = undefined;
+      go(page);
+    },
     get playing(){ return playing; },
-    remote(receipt){
-      const activeEdit=editing && document.activeElement===editing ? [editing.selectionStart,editing.selectionEnd] : null;
+    followSelection(){
       const pos=slides.findIndex(s=>s.uid===anchor);
       if(pos>=0)index=pos;
+    },
+    remote(receipt){
+      const activeEdit=editing && document.activeElement===editing ? [editing.selectionStart,editing.selectionEnd] : null;
+      this.followSelection();
       const key="slide/"+anchor+"/";
       if(playing && !receipt.changes.some(c=>c.target.startsWith(key+"shape/") ||
           [key+"animations",key+"transition",key+"order",key+"background"].includes(c.target))){

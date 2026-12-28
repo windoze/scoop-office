@@ -1,0 +1,143 @@
+package scoop.office.app
+
+import scoop.document.editor.*
+import scoop.graphics.*
+import scoop.text.*
+import scoop.text.layout.*
+import scoop.text.layout.skia.*
+import scoop.window.TextMovement
+import scoop.window.TextDeletion
+
+internal fun FormulaPad.move(how: TextMovement, extend: Boolean) {
+    val pos = when (how) {
+        case WordLeft -> input.adjacent(false, true)
+        case WordRight -> input.adjacent(true, true)
+        case WordBackward -> input.adjacent(false, true)
+        case WordForward -> input.adjacent(true, true)
+        case Backward -> input.adjacent(false)
+        case Forward -> input.adjacent(true)
+        case Left ->
+            if (!extend && input.range.start != input.range.end)
+                Position(input.range.start)
+            else
+                input.adjacent(false)
+        case Right ->
+            if (!extend && input.range.start != input.range.end)
+                Position(input.range.end)
+            else
+                input.adjacent(true)
+        case DocumentEnd -> Position(input.doc.length)
+        case ParagraphEnd -> Position(input.doc.length)
+        case LineEnd -> Position(input.doc.length)
+        case LineRight -> Position(input.doc.length)
+        case Down -> Position(input.doc.length)
+        case _ -> Position(0L)
+    }
+    input.move(pos, extend)
+}
+
+internal fun FormulaPad.delete(how: TextDeletion) {
+    when (how) {
+        case Backward -> input.erase(false)
+        case Forward -> input.erase(true)
+        case WordBackward -> input.erase(false, true)
+        case WordForward -> input.erase(true, true)
+
+        case _ -> {
+            val at = when (how) {
+                case LineStart -> 0L
+                case ParagraphStart -> 0L
+                case _ -> input.doc.length
+            }
+            if (input.range.start == input.range.end) input.move(Position(at), true)
+            input.type("")
+        }
+    }
+}
+
+internal class FormulaPanel(val pad: FormulaPad, private val studio: Studio, width: Double) {
+    private val origin = if (width > 400.0) width * 0.56 else width - 8.0
+    private val field = Rect(16.0, 116.0, if (origin > 50.0) origin - 32.0 else 10.0, 36.0)
+    private val source = pad.input.doc.input
+    private val line = studio.layout.prepare(source).natural()
+    private val cursor = pad.input.selection.cursor
+    private val caretRect = line.caret(line.snap(cursor) ?: cursor)?.primary ?:
+        LayoutRect(0.0, 0.0, 1.0, 18.0)
+    private val x = field.x +
+        8.0 -
+        (if (caretRect.x > field.width - 18.0) caretRect.x - field.width + 18.0 else 0.0)
+    private val y = field.y + (field.height - line.size.height) / 2.0
+    val caret = caretRect.{x: x + caretRect.x, y: y + caretRect.y}
+    private val previewWidth = width - origin - 17.0
+    private var error = ""
+    private val preview: InlineArt? = try {
+        Some(studio.art.resolve("math", source.text))
+    } catch (ex: IllegalArgumentException) {
+        error = ex.message ?: "请检查表达式"
+        None
+    }
+
+    fun place(at: Point, extend: Boolean): Boolean {
+        if (!field.contains(at)) return false
+        val hit = line.hitTest(LayoutPoint(at.x - x, at.y - y)) ?: return false
+        pad.input.move(hit.position, extend)
+        return true
+    }
+
+    fun paint(c: Canvas, width: Double) {
+        c.drawRect(Rect(0.0, 83.0, width, 90.0), Paint(Color.White))
+        c.drawRect(Rect(0.0, 172.0, width, 1.0), Paint(rule))
+        studio.label(c, "公式源码    /    回车确认    Esc 取消", 16.0, 90.0, 12.0, teal, true)
+        c.drawRoundRect(field, 5.0, 5.0, Paint(wash))
+        c.save()
+        try {
+            c.clipRect(field)
+            val selection = pad.input.range
+            for (box in line.selection(selection)) {
+                val r = box.rect
+                c
+                    .drawRect(
+                        Rect(x + r.x, y + r.y, r.width, r.height),
+                        Paint(Color(0.73, 0.89, 0.97))
+                    )
+            }
+            studio.renderer.draw(c, line, Point(x, y), uniformPalette(PaintStyle(ink)))
+            if (selection.start == selection.end) c.drawRect(caret.rect(), Paint(action))
+        } finally {
+            c.restore()
+        }
+        if (previewWidth <= 0.0) return
+        c.save()
+        try {
+            c.clipRect(Rect(origin, 84.0, previewWidth, 86.0))
+            when (preview) {
+                case Some(val art) -> {
+                    val sx = previewWidth / art.width
+                    val sy = 76.0 / art.height
+                    val fit = if (sx < sy) sx else sy
+                    val scale = if (fit < 1.0) fit else 1.0
+                    c
+                        .translate(
+                            origin + (previewWidth - art.width * scale) / 2.0,
+                            127.0 - art.height * scale / 2.0
+                        )
+                    c.scale(scale, scale)
+                    art.paint(studio, c, 0.0, 0.0)
+                }
+
+                case None ->
+                    studio
+                        .label(
+                            c,
+                            shortLabel(error, 30L),
+                            origin,
+                            117.0,
+                            13.0,
+                            Color(0.68, 0.12, 0.14)
+                        )
+            }
+        } finally {
+            c.restore()
+        }
+    }
+}

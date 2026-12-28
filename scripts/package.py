@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+from xml.etree import ElementTree
 from zipfile import ZipFile
 
 from native import default_target, toolchain_info
@@ -51,6 +52,7 @@ def main():
     options.add_argument("--headless", action="store_true", help="Use raster surfaces for macOS CI")
     options.add_argument("--offline", action="store_true")
     options.add_argument("--ui", type=Path, default=ROOT.parent / "scoop-ui")
+    options.add_argument("--local-window", action="store_true", help="Build scoop.window from the --ui checkout")
     options.add_argument("--output", type=Path, default=ROOT / "artifacts")
     args = options.parse_args()
     os.chdir(ROOT)
@@ -60,6 +62,7 @@ def main():
     assert version == tomllib.loads(Path("app/native/Cone.toml").read_text())["cone"]["version"]
     host = default_target(toolchain_info()["Host"])
     run(sys.executable, "scripts/native.py", "--bundle", "--target", host, "--ui", args.ui,
+        *(["--local-window"] if args.local_window else []),
         *(["--offline"] if args.offline else []))
     out = args.output
     out.mkdir(exist_ok=True, parents=True)
@@ -68,11 +71,14 @@ def main():
     prefix = "Scoop-Office-" + version
     with tempfile.TemporaryDirectory() as d:
         work = Path(d)
-        fixture = ROOT / "vendor/scoop-text/examples/word-lite/regression/fixtures/Apache-POI/sample.docx"
+        sample = ROOT / "docs/examples/风起五丈原-设问.wordlite"
+        run(binary, "--preview", work / "sample", "--open", sample, timeout=60)
+        fixture = work / "sample.docx"
         odt = work / "converted.odt"
         run(binary, "--convert", fixture, odt, timeout=60)
         with ZipFile(odt) as archive:
             assert archive.testzip() is None and "content.xml" in archive.namelist()
+            assert "风起五丈原" in "".join(ElementTree.fromstring(archive.read("content.xml")).itertext())
         if sys.platform == "darwin":
             app = base / "app" / "Scoop Office.app"
             run("codesign", "--verify", "--deep", "--strict", app)

@@ -1,18 +1,36 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
+import scoop.document.editor.*
 import scoop.json.*
 import scoop.text.*
 import scoop.ui.text.TextEditorState
 import scoop.window.Utf8Selection
 
+internal fun wordCollaborationUi(
+    studio: Studio,
+    editor: Editor,
+    writable: () -> Boolean,
+    detach: () -> Unit,
+    changed: () -> Unit,
+    close: () -> Unit,
+    save: () -> Unit
+): CollaborationUi = CollaborationUi(
+    studio, { action, value, note, cue -> editor.cooperate(action, value, note, cue) },
+    { writable() && editor.marked == None }, detach, changed, close, save
+)
+
+// The panel only knows the collaboration command contract. Format adapters own
+// their edit sessions, reference resolution and the read-only preview.
 internal class CollaborationUi(
     val studio: Studio,
-    val editor: Editor,
+    private val request: (String, String, String, String) -> JsonValue,
     private val writable: () -> Boolean,
     private val detach: () -> Unit,
     private val changed: () -> Unit,
     val close: () -> Unit,
-    val save: () -> Unit
+    val save: () -> Unit,
+    val format: String = "wordlite",
+    private val endPreview: () -> Unit = {}
 ) {
     var open = false
     var invite: () -> Unit = {}
@@ -36,7 +54,7 @@ internal class CollaborationUi(
     private var snapshot: JsonValue? = None
     val state: JsonValue
         get() {
-            val value = snapshot ?: editor.cooperate()
+            val value = snapshot ?: request("state", "", "", "")
             snapshot = Some(value)
             return value
         }
@@ -52,17 +70,7 @@ internal class CollaborationUi(
             if (bytes.start == bytes.end) return targetRef
             return targetRef + "#bytes=" + bytes.start.toString() + "," + bytes.end.toString()
         }
-    val needsArchive: Boolean
-        get() {
-            val people = authors
-            for (i in 0L..<people.size) {
-                val item = people[i]
-                if (item.aiLong("pending") > 0L && (open || item.aiString("id") != active))
-                    return true
-            }
-            return false
-        }
-    val available: Boolean get() = writable() && editor.marked == None
+    val available: Boolean get() = writable()
     val composing: Boolean get() = message.isComposing || reference.isComposing || name.isComposing
 
     fun invalidate() {
@@ -71,6 +79,7 @@ internal class CollaborationUi(
     }
     fun toggle() {
         if (!available || composing) return
+        if (open) leavePreview()
         open = !open
         restoreVersion = None
         if (open) invalidate()
@@ -79,11 +88,16 @@ internal class CollaborationUi(
         notice = text
         warning = error
     }
+    fun leavePreview() {
+        restoreVersion = None
+        if (page == "preview") endPreview()
+        page = "history"
+    }
     fun back() {
         if (composing) return
         if (confirmingRestore)
             restoreVersion = None
-        else if (page != "history") page = "history" else close()
+        else if (page != "history") leavePreview() else close()
         inform("")
     }
     private fun preview(action: String, value: String, result: JsonValue) {
@@ -116,7 +130,7 @@ internal class CollaborationUi(
         if (!available || composing) return
         inform("")
         if (action == "take" || action == "return") {
-            val result = editor.cooperate(action)
+            val result = request(action, "", "", "")
             inform(result.aiString("message"), !result.aiBool("ok"))
             invalidate()
             return
@@ -132,7 +146,7 @@ internal class CollaborationUi(
             case "use" -> {
                 if (targetRef == "") return
                 reference.replaceAll(previewReference)
-                page = "history"
+                leavePreview()
                 return
             }
 
@@ -146,7 +160,7 @@ internal class CollaborationUi(
             val expected = restoreVersion
             restoreVersion = None
             if (Some(state.aiLong("version")) != expected) {
-                inform("正文有变化，请重新核对", true)
+                inform("文档有变化，请重新核对", true)
                 return
             }
             detach()
@@ -162,13 +176,12 @@ internal class CollaborationUi(
         val committing = action == "commit" || action == "all"
         val previous = if (committing) commits.size else 0L
         val report = try {
-            editor
-                .cooperate(
-                    action,
-                    value,
-                    if (committing) note else "",
-                    if (committing) ref else ""
-                )
+            request(
+                action,
+                value,
+                if (committing) note else "",
+                if (committing) ref else ""
+            )
         } catch (_: Throwable) {
             inform("操作未完成，请检查当前稿和引用", true)
             return
@@ -189,7 +202,7 @@ internal class CollaborationUi(
                 reference.replaceAll("")
                 scroll = 0.0
             }
-            page = "history"
+            leavePreview()
         }
         changed()
     }

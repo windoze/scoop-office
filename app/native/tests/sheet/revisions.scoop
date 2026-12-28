@@ -1,0 +1,212 @@
+package scoop.office.app
+
+import scoop.document.editing.EditAccess
+import scoop.office.editing.*
+import scoop.office.xlsx.*
+import scoop.test.*
+import scoop.text.*
+
+@Test
+private class SheetRevisionTest {
+    @Test
+    fun localAndPortChangesAreRecordedAfterCommitOnly() {
+        val b = SheetBook(sheetExample(true))
+        val actors = ArrayList<String>()
+        val details = ArrayList<String>()
+        val versions = ArrayList<XlsxWorkbook>()
+        b.onRevision = Some(
+            { actor, summary, saved ->
+                actors.add(actor)
+                details.add(summary)
+                versions.add(saved)
+            }
+        )
+        b.undo()
+        b.redo()
+        b.page.select(0L, 0L)
+        b.edit("6")
+        b.edit("6")
+        val port = SheetPort(
+            b, "ai", EditAccess(write = true, suggest = true, review = true),
+            [WorkbookRegion(1L, XlsxMerge(0L, 0L, 4L, 3L))]
+        )
+        val writes = [WorkbookWrite(1L, 0L, 1L, "formula", "A1*2")]
+        assertEquals("PendingReview", port.submit(1L, writes).code)
+        assertEquals("Rejected", port.review(1L, false).code)
+        assertEquals("PendingReview", port.submit(2L, writes).code)
+        assertEquals(1L, actors.size)
+        assertEquals("Accepted", port.review(2L, true).code)
+        assertEquals("Accepted", port.review(2L, true).code)
+        assertEquals(
+            "Applied",
+            port.submit(3L, [WorkbookWrite(1L, 3L, 2L, "text", "备注")], [], false).code
+        )
+        assertEquals(3L, actors.size)
+        assertEquals("local", actors[0L])
+        assertEquals("ai", actors[1L])
+        assertEquals("ai", actors[2L])
+        assertTrue(details[0L].contains("A1"))
+        assertTrue(details[1L].contains("B1"))
+        assertTrue(details[2L].contains("C4"))
+        b.undo()
+        b.redo()
+        assertEquals("local", actors[3L])
+        assertTrue(details[3L].startsWith("撤销"))
+        assertTrue(details[4L].startsWith("重做"))
+        assertEquals(1L, versions[0L].sheets[0L].cells.size)
+        assertEquals("12", versions[1L].sheets[0L].cells[1L].value)
+        assertEquals(3L, versions[2L].sheets[0L].cells.size)
+        assertEquals("备注", versions[3L].sheets[0L].cells[1L].value)
+        assertEquals("12", versions[4L].sheets[0L].cells[1L].value)
+        b.reading = true
+        b.edit("ignored")
+        b.undo()
+        assertEquals(5L, versions.size)
+    }
+
+    @Test
+    fun restoreReplacesBookAndFocusAsOneUndoStep() {
+        val b = SheetBook(sheetExample(true))
+        assertTrue(b.page.go("D4:E5"))
+        b.edit("新稿")
+        val port = SheetPort(b, "agent", EditAccess(write = true), [])
+        val saved = XlsxWorkbook(
+            [XlsxSheet("目录"), XlsxSheet("旧稿", [XlsxCell(1L, 2L, "原稿", style = 1L)])],
+            [XlsxStyle(), XlsxStyle(bold = true)], date1904 = true
+        )
+        val revisions = ArrayList<XlsxWorkbook>()
+        b.onRevision = Some({ _, _, snapshot -> revisions.add(snapshot) })
+        assertFalse(b.restore(saved, OfficePosition(5L)))
+        assertEquals(0L, revisions.size)
+        assertTrue(port.connected)
+        assertTrue(b.restore(saved, OfficePosition(1L, 1L, 2L)))
+        assertFalse(port.connected)
+        assertEquals(1L, revisions.size)
+        assertEquals(1L, revisions[0L].active)
+        assertEquals("C2", b.page.selection.address())
+        assertEquals("原稿", b.page.text())
+        assertTrue(b.style(b.page.selected!!.style).bold)
+        assertTrue(b.date1904)
+        b.undo()
+        assertFalse(b.date1904)
+        assertEquals(0L, b.active)
+        assertEquals(1L, b.pages.size)
+        assertEquals("D4:E5", b.page.selection.address())
+        assertEquals("新稿", b.page.text())
+        assertEquals(1L, b.snapshot().styles.size)
+        b.redo()
+        assertEquals("C2", b.page.selection.address())
+        assertEquals("原稿", b.page.text())
+        b.edit("修改")
+        assertEquals(4L, revisions.size)
+        assertEquals("原稿", revisions[0L].sheets[1L].cells[0L].value)
+        assertTrue(revisions[2L].sheets[0L].cells === revisions[3L].sheets[0L].cells)
+        b.reading = true
+        assertFalse(b.restore(saved, OfficePosition()))
+        assertEquals("修改", b.page.text())
+        assertEquals(4L, revisions.size)
+    }
+}
+
+private class SheetClock {
+    var value = -1L
+    var calls = 0L
+    fun sample(): Long {
+        calls += 1L
+        return value
+    }
+}
+
+@Test
+private class SheetPortRevisionTest {
+    @Test
+    fun everyApprovalAndItsHistoryUseOneCivilClockSample() {
+        val time = SheetClock()
+        val book = SheetBook(sheetExample(true)) { time.sample() }
+        val saved = ArrayList<XlsxWorkbook>()
+        book.onRevision = Some({ _, _, snapshot -> saved.add(snapshot) })
+        val p = SheetPort(
+            book, "agent", EditAccess(suggest = true, review = true),
+            [WorkbookRegion(1L, XlsxMerge(0L, 0L, 2L, 1L))]
+        )
+        val ops = [
+            WorkbookWrite(1L, 0L, 0L, "formula", "TODAY()"),
+            WorkbookWrite(1L, 1L, 0L, "formula", "NOW()")
+        ]
+        val plan = p.submit(1L, ops)
+        assertEquals("25568", plan.changes[0L].patch.next!!.value)
+        time.value = 0L
+        val before = time.calls
+        assertEquals("Accepted", p.review(1L, true).code)
+        assertEquals(before + 1L, time.calls)
+        assertEquals("25569", book.page.cell(0L, 0L)!!.value)
+        assertEquals("25569", book.page.cell(1L, 0L)!!.value)
+        assertEquals("25569", saved[0L].sheets[0L].cells[0L].value)
+        time.value = 86400000L
+        assertTrue(p.review(1L, true).replayed)
+        assertEquals(1L, saved.size)
+        book.undo()
+        book.redo()
+        assertEquals("25570", book.page.cell(0L, 0L)!!.value)
+    }
+
+    @Test
+    fun foreignCommitKeepsNewerDisjointUndoAndRedo() {
+        val book = SheetBook(sheetExample(true))
+        book.edit("first")
+        book.page.select(0L, 1L)
+        book.edit("25%")
+        val p = SheetPort(
+            book, "agent", EditAccess(write = true),
+            [WorkbookRegion(1L, XlsxMerge(0L, 0L, 2L, 1L))]
+        )
+        val writes = [WorkbookWrite(1L, 0L, 0L, "text", "foreign")]
+        assertEquals("Applied", p.submit(1L, writes, [], false).code)
+        assertEquals(1L, book.history.undoCount)
+        book.undo()
+        assertEquals("foreign", book.page.cell(0L, 0L)!!.value)
+        assertTrue(book.page.cell(0L, 1L)?.value == None)
+        p.refresh()
+        assertEquals(
+            "Applied",
+            p.submit(2L, [WorkbookWrite(1L, 0L, 0L, "text", "again")], [], false).code
+        )
+        assertEquals(1L, book.history.redoCount)
+        book.redo()
+        assertEquals("again", book.page.cell(0L, 0L)!!.value)
+        assertEquals("0.25", book.page.cell(0L, 1L)!!.value)
+        p.refresh()
+        assertEquals(
+            "Applied",
+            p.submit(3L, [WorkbookWrite(1L, 1L, 0L, "number", "0.75", 1L)], [], false).code
+        )
+        assertFalse(book.history.canUndo)
+    }
+
+    @Test
+    fun editsUndoRedoAndStructuralChangesExpirePendingReview() {
+        val book = SheetBook(sheetExample(true))
+        val p = SheetPort(
+            book, "agent", EditAccess(suggest = true, review = true),
+            [WorkbookRegion(1L, XlsxMerge(0L, 0L, 2L, 1L))]
+        )
+        val ops = [WorkbookWrite(1L, 0L, 1L, "text", "target")]
+        assertEquals("PendingReview", p.submit(1L, ops).code)
+        assertEquals("PendingReview", p.submit(2L, ops).code)
+        book.edit("local")
+        for (i in 1L..127L) {
+            book.undo()
+            book.redo()
+            assertEquals(1L + 2L * i, book.frame().revision)
+        }
+        book.undo()
+        assertEquals("PendingReview", p.status(1L)!!.code)
+        assertEquals("Accepted", p.review(1L, true).code)
+        assertEquals("HistoryExpired", p.status(2L)!!.reason)
+        assertEquals("Refresh", p.review(2L, true).code)
+        p.refresh()
+        assertEquals("PendingReview", p.submit(3L, ops).code)
+        book.arrangeSheet("insertRows")
+        assertEquals("HistoryExpired", p.status(3L)!!.reason)
+    }
+}

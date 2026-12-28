@@ -36,11 +36,12 @@ jobs:
       - name: Validate browser code and signing orchestration
         run: |
           npm ci --ignore-scripts
-          scoop fmt --check app/web/src/*.scoop app/assistant/*.scoop app/assistant/wasm/src/*.scoop
+          scoop fmt --check app/web/src/*.scoop app/web/common/*.scoop app/web/panels/src/*.scoop app/assistant/*.scoop app/assistant/wasm/src/*.scoop
           for file in app/web/web/*.mjs scripts/*.mjs tests/*.mjs; do node --check "$file"; done
-          npm test
       - name: Compile the editor, Skia and format libraries
         run: python app/web/build.py build/web
+      - name: Test ports against the compiled editor
+        run: npm test
       - name: Make standalone web distribution
         run: |
           mkdir -p artifacts

@@ -1,0 +1,105 @@
+package scoop.office.app
+
+import scoop.document.editor.*
+import scoop.graphics.*
+import scoop.test.*
+import scoop.text.*
+import scoop.window.*
+
+@Test
+private class NativeWordDrops {
+    private fun offer(formats: DragFormats, copy: Boolean = true): DropOffer {
+        val side = ModifierSides(None, None)
+        return DropOffer(
+            formats, DragEffects(copy, true, false), LogicalPosition(0.0, 0.0),
+            Modifiers(false, false, false, false, false, false, side, side, side, side), false
+        )
+    }
+
+    @Test
+    fun externalDragsNeverMoveSourcesOrPastePaths() {
+        val both = offer(DragFormats(true, true, true))
+        val files = DropDecision.Accept(DragFormat.Files, DragEffect.Copy)
+        assertEquals(files, officeExternalOffer(both, true))
+        assertEquals(files, officeExternalOffer(both, false))
+        val text = offer(DragFormats(true, false, false))
+        assertEquals(DropDecision.Reject, officeExternalOffer(text, false))
+        assertEquals(
+            DropDecision.Accept(DragFormat.Text, DragEffect.Copy),
+            officeExternalOffer(text, true)
+        )
+        val url = offer(DragFormats(false, true, false))
+        assertEquals(
+            DropDecision.Accept(DragFormat.Url, DragEffect.Copy),
+            officeExternalOffer(url, true)
+        )
+        assertEquals(DropDecision.Reject, officeExternalOffer(offer(both.formats, false), true))
+        assertEquals(
+            DropDecision.Reject,
+            officeExternalOffer(offer(DragFormats(false, false, false)), true)
+        )
+    }
+
+    @Test
+    fun externalTextUsesTheDropPositionAndPreservesUndoAndComposition() {
+        val e = officeEditor(wordExample(true))
+        e.type("甲乙丙")
+        e.select(Position(3L), Position(0L))
+        val before = e.selection
+        e.saveHistory.markSaved()
+        assertTrue(e.dropText(Position(6L), "🌱\n"))
+        assertEquals("甲乙🌱\n丙", e.doc.text())
+        assertEquals("甲乙🌱\n".byteLength, e.selection.cursor.offset)
+        e.undo()
+        assertEquals("甲乙丙", e.doc.text())
+        assertEquals(before, e.selection)
+        assertFalse(e.saveHistory.isDirty)
+        val pending = TextInputOperation.Preedit("zh", None, TextReplacement.CurrentSelection)
+        e.native(TextInputBatch(None, [pending]), 1L)
+        assertFalse(e.dropText(Position(0L), "x"))
+        assertFalse(e.dropSelection(Position(0L), false))
+        e.cancelPreedit()
+        assertEquals("甲乙丙", e.doc.text())
+        assertFalse(e.saveHistory.isDirty)
+    }
+
+    @Test
+    fun renderedSelectionAndInsertionUseTheSameZoomedViewport() {
+        Studio()
+            .use { studio ->
+                val editor = officeEditor(wordExample(true))
+                editor.type("第一个段落\n第二个段落")
+                editor.select(ByteRange(0L, 3L))
+                val book = Typesetter(studio.layout, editor.doc).layout()
+                val nav = WordNavigation(studio)
+                nav.zoomBy(1.0, -30L)
+                val view = nav.arrange(book, Size(1040.0, 740.0), 100.0)
+                val box = wordDragBoxes(view, editor.range)[0L]
+                val text = Point(box.x + box.width * 0.2, box.y + box.height * 0.5)
+                assertEquals(Some(0L), wordDropPosition(view, text)?.offset)
+                assertTrue(wordDropPosition(view, Point(0.0, text.y)) == None)
+                assertTrue(wordDropPosition(view, Point(text.x, 80.0)) == None)
+                assertTrue(wordDropPosition(view, Point(text.x, 735.0)) == None)
+                nav.invalidate()
+            }
+    }
+
+    @Test
+    fun imageAnchorDoesNotReplaceSelectionAndWebpBecomesPortable() {
+        val editor = officeEditor(wordExample(true))
+        editor.type("甲乙丙")
+        editor.select(ByteRange(0L, 3L))
+        val image = Image.fromRgba(1, 1, Array<Byte>(4L) { _ -> 255.toByte() })
+        val webp = image.use { source -> source.encodeWebp() }
+        assertEquals(Some("image/webp"), officeImageMime(webp))
+        val png = officeDropImage(webp)
+        assertEquals(Some("image/png"), officeImageMime(png))
+        insertPicture(editor, png, 6L)
+        assertEquals("甲乙丙", editor.doc.text())
+        assertEquals(Some(6L), editor.doc.paper.objects[0L].anchor)
+        editor.undo()
+        assertEquals(0L, editor.doc.paper.objects.size)
+        assertEquals(ByteRange(0L, 3L), editor.range)
+        assertFailsWith<IllegalArgumentException> { officeDropImage("not an image".toByteArray()) }
+    }
+}

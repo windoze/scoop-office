@@ -1,0 +1,40 @@
+{
+  "valid": [
+    ["https://api.example.org", "openai-chat", "", "https://api.example.org/v1/chat/completions"],
+    [" https://API.example.org:443/v1/ ", "openai-chat", "", "https://api.example.org/v1/chat/completions"],
+    ["http://127.0.0.1:8080///", "openai-responses", "", "http://127.0.0.1:8080/v1/responses"],
+    ["http://[::1]:8080/proxy/", "openai-responses", "bearer", "http://[::1]:8080/proxy/responses"],
+    ["https://example.org/chat/completions", "openai-chat", "", "https://example.org/chat/completions"],
+    ["https://example.org/custom/chat/completions/", "openai-responses", "", "https://example.org/custom/responses"],
+    ["https://example.org/a/../v1/responses", "openai-chat", "", "https://example.org/v1/chat/completions"],
+    ["https://example.org/custom//messages/", "openai-chat", "", "https://example.org/custom/chat/completions"],
+    ["https://example.org/pre%2Ffix/v1", "openai-chat", "x-api-key", "https://example.org/pre%2Ffix/v1/chat/completions"],
+    ["https://example.org", "anthropic-messages", "", "https://example.org/v1/messages"],
+    ["https://example.org/messages", "anthropic-messages", "bearer", "https://example.org/messages"],
+    ["https://example.org/anthropic/", "anthropic-messages", "", "https://example.org/anthropic/messages"],
+    ["https://example.org/anthropic", "anthropic-messages", "bearer", "https://example.org/anthropic/v1/messages"],
+    ["https://example.org/anthropic/messages/", "anthropic-messages", "bearer", "https://example.org/anthropic/messages"],
+    ["https://example.org/anthropic/v1/", "anthropic-messages", "bearer", "https://example.org/anthropic/v1/messages"],
+    ["https://example.org/anthropic/v1/messages", "anthropic-messages", "bearer", "https://example.org/anthropic/v1/messages"],
+    ["https://example.org/proxy/chat/completions", "anthropic-messages", "bearer", "https://example.org/proxy/v1/messages"]
+  ],
+  "invalid": [
+    "",
+    "/v1",
+    "file:///tmp/config",
+    "https:example.org",
+    "https:///example.org",
+    "https://user@example.org",
+    "http://user:pwd@example.org",
+    "https://@example.org",
+    "https://example.org/path?query=1",
+    "https://example.org/path?",
+    "https://example.org/#fragment",
+    "https://example.org/#",
+    "https://example.org:0",
+    "https://127.1",
+    "http://example.org/path with spaces",
+    "http://example.org\\path",
+    "https://example.org/invalid%2"
+  ]
+}

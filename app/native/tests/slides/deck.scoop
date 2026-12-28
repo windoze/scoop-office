@@ -1,8 +1,10 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
+import scoop.document.editor.*
 import scoop.test.*
 import scoop.text.*
 import scoop.office.pptx.*
+import scoop.office.editing.pptxEditLabel
 import scoop.office.objects.*
 import scoop.graphics.*
 import scoop.graphics.text.FontCollection
@@ -72,7 +74,7 @@ private class NativePresentation {
     @Test fun nativeSlideEditsSurviveRoundtrip() {
         val state = DeckSession(slidesExample(true))
         state.insert("text")
-        state.updateShape(editedLabel(state.shape!!, "一段文字\n开场"))
+        state.updateShape(pptxEditLabel(state.shape!!, "一段文字\n开场"))
         state.font { f -> f.{size: 33.0, bold: true, color: "178361"} }
         state.align("center")
         state.notes("发言提纲")
@@ -117,7 +119,7 @@ private class NativePresentation {
                 )
             ]
         )
-        val next = editedLabel(src, "开场😀链接")
+        val next = pptxEditLabel(src, "开场😀链接")
         assertEquals(next.text, pptxText(next.paragraphs))
         assertTrue(next.paragraphs[0L].runs[0L].font.bold)
         assertEquals("https://example.org", next.paragraphs[0L].runs[2L].hyperlink)
@@ -326,7 +328,7 @@ private class NativePresentation {
                 )
                 val fitted = fitLabel(fonts, item, item.font.size)
                 assertTrue(fitted.font.size < item.font.size)
-                val shorter = fitLabel(fonts, editedLabel(fitted, ""), item.font.size)
+                val shorter = fitLabel(fonts, pptxEditLabel(fitted, ""), item.font.size)
                 assertEquals(item.font.size, shorter.font.size)
             }
     }
@@ -335,7 +337,7 @@ private class NativePresentation {
         val doc = DeckSession(slidesExample(true))
         doc.insert("rect")
         doc.insert("text")
-        doc.updateShape(editedLabel(doc.shape!!, "Title"))
+        doc.updateShape(pptxEditLabel(doc.shape!!, "Title"))
         doc.font { f -> f.{family: "Georgia", underline: true} }
         doc.layer(false)
         assertEquals(0L, doc.selected)

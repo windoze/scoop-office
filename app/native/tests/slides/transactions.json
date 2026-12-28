@@ -1,0 +1,16 @@
+{
+  "pages": [256, 257, 258, 259],
+  "sections": ["{A0C10011-AD48-4FB0-9140-101010101010}", "{A0C10011-AD48-4FB0-9140-202020202020}"],
+  "moves": [
+    { "from": 0, "target": 3, "after": true,  "order": [257, 258, 259, 256], "section": 1 },
+    { "from": 3, "target": 0, "after": false, "order": [259, 256, 257, 258], "section": 0 },
+    { "from": 1, "target": 2, "after": false, "order": [256, 257, 258, 259], "section": 1 }
+  ],
+  "shape": 41,
+  "effect": "zoom",
+  "author": "assistant",
+  "reviewer": "desk",
+  "title": "沿河而行",
+  "notes": "沿河步道有三处停留点。",
+  "history": { "retained": 256, "expired": 257 }
+}

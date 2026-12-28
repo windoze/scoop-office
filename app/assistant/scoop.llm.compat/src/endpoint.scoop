@@ -1,0 +1,33 @@
+package scoop.llm.compat
+
+import scoop.text.*
+import scoop.url.Url
+
+/** Return the base for the client's generationUrl. A complete /messages
+ * endpoint selects its exact parent even for a versioned gateway. */
+public fun modelBaseUrl(endpoint: String, gateway: Boolean = false): Url {
+    val base = Url.parse(endpoint.trim())
+    val authority = base.authority ?: throw IllegalArgumentException(Some("Endpoint"))
+    if ((base.scheme != Some("http") && base.scheme != Some("https")) ||
+        authority.encodedUserInfo !=
+        None ||
+        base.encodedQuery !=
+        None ||
+        base.encodedFragment !=
+        None
+    )
+        throw IllegalArgumentException(Some("Endpoint"))
+    val origin = base.httpOrigin()
+    val path = base.resolve(base).encodedPath.trimEnd { c -> c == '/' }
+    var prefix = path
+    for (suffix in ["/messages", "/responses", "/chat/completions"]) {
+        if (!path.endsWith(suffix)) continue
+        prefix = path.substring(0L, path.charLength - suffix.charLength).trimEnd { c -> c == '/' }
+        break
+    }
+    val versioned = path ==
+        "" ||
+        (gateway && !path.endsWith("/messages") && !prefix.endsWith("/v1"))
+    val root = if (versioned) prefix + "/v1" else prefix
+    return Url.parse(origin.toString()).copy { encodedPath = root }
+}

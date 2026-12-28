@@ -1,5 +1,6 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
+import scoop.document.editor.*
 import scoop.collections.*
 import scoop.office.*
 import scoop.office.xlsx.*
@@ -49,6 +50,49 @@ private class NativeFiles {
     }
 
     @Test
+    fun sheetAndSlideWorkspacesRestoreContentAndEditingPosition() {
+        val book = sheetExample(false)
+        val deck = slidesExample(false)
+        val sheet = writeWorkspace(
+            OfficeFile.Workbook(book),
+            workbookSuffix,
+            OfficePosition(0L, 6L, 3L)
+        )
+        val slides = writeWorkspace(
+            OfficeFile.Presentation(deck),
+            presentationSuffix,
+            OfficePosition(1L)
+        )
+        val tab = readWorkspace(sheet, workbookSuffix)
+        val screen = readWorkspace(slides, presentationSuffix)
+        when (tab.model) {
+            case Workbook(val restored) -> {
+                assertEquals(book.sheets.size, restored.sheets.size)
+                assertEquals(book.sheets[0L].name, restored.sheets[0L].name)
+                assertEquals(book.sheets[0L].cells.size, restored.sheets[0L].cells.size)
+                assertEquals(6L, tab.position!!.row)
+                assertEquals(3L, tab.position!!.column)
+            }
+
+            case _ -> assertTrue(false)
+        }
+        when (screen.model) {
+            case Presentation(val restored) -> {
+                assertEquals(deck.slides.size, restored.slides.size)
+                assertEquals(deck.slides[0L].shapes.size, restored.slides[0L].shapes.size)
+                assertEquals(1L, screen.position!!.page)
+            }
+
+            case _ -> assertTrue(false)
+        }
+        assertFailsWith<IllegalArgumentException> { readWorkspace(sheet, presentationSuffix) }
+        assertFailsWith<IllegalArgumentException> { readWorkspace(slides, workbookSuffix) }
+        assertFailsWith<IllegalArgumentException> {
+            writeWorkspace(OfficeFile.Workbook(book), presentationSuffix, OfficePosition())
+        }
+    }
+
+    @Test
     fun nativeExtensionsAndLimits() {
         assertEquals(0L, officeKind(officeSuffix(Path.fromString("a.b.DoCx"))))
         assertEquals(1L, officeKind("et"))
@@ -61,13 +105,27 @@ private class NativeFiles {
         assertEquals("风起五丈原.wordlite", collaborationName("风起五丈原.docx"))
         assertEquals("初稿.wordlite", collaborationName("初稿"))
         assertTrue(officeSaveExtensions(0L).contains(collaborationSuffix))
-        assertEquals("docx", officeSaveExtensions(0L)[0L])
-        assertEquals(collaborationSuffix, officeSaveExtensions(0L, true)[0L])
+        for (kind in 0L..2L) {
+            val formats = officeSaveExtensions(kind)
+            assertEquals(officeNativeExtensions[kind], formats[0L])
+            assertEquals(5L, formats.size)
+            for (ext in formats) {
+                assertEquals(kind, officeKind(ext))
+                val selected = officeSaveExtensions(kind, ext)
+                assertEquals(ext, selected[0L])
+                assertEquals(5L, selected.size)
+                for (other in formats)
+                    assertTrue(selected.contains(other))
+            }
+        }
+        assertEquals("docx", officeSaveExtensions(0L, "DOCX")[0L])
+        assertEquals("et", officeSaveExtensions(1L, "ett")[0L])
+        assertEquals("dps", officeSaveExtensions(2L, "dpt")[0L])
         assertFalse(officeSaveExtensions(1L).contains(collaborationSuffix))
         assertEquals("预算.v2 - 副本.wps", officeCopyName("预算.v2.WPT", "wpt"))
         assertEquals("培训 - 副本.dps", officeCopyName("培训.dpt", "dpt"))
         assertTrue(officeImportLimit >= 96L * 1024L * 1024L)
-        assertEquals(16L, officeOpenExtensions.size)
+        assertEquals(18L, officeOpenExtensions.size)
         assertEquals(12L, officeExtensions.size)
         val p = createTempFile(prefix = "scoop-office-size-")
         try {

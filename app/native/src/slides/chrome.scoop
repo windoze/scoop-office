@@ -1,5 +1,6 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
+import scoop.document.editor.*
 import scoop.graphics.*
 import scoop.office.pptx.*
 import scoop.text.*
@@ -66,7 +67,8 @@ private fun drawRail(
     studio: Studio,
     art: SlideArtwork,
     view: DeckViewport,
-    doc: DeckSession
+    doc: DeckSession,
+    insertion: SlideInsertion?
 ) {
     if (view.rail <= 0.0 || view.footer <= view.top) return
     c.drawRect(Rect(0.0, view.top, view.rail, view.footer - view.top), Paint(thumbGray))
@@ -145,6 +147,19 @@ private fun drawRail(
                     list.drawLine(Point(6.0, r.y + 16.0), Point(24.0, r.y + 2.0), Paint(deckMuted))
                 }
             }
+            when (insertion) {
+                case Some(val slot) -> {
+                    val y = deckClamp(
+                        slot.y,
+                        view.strip.y + 3.0,
+                        view.strip.y + view.strip.height - 3.0
+                    )
+                    list.drawCircle(Point(12.0, y), 3.0, Paint(deckAccent))
+                    list.drawRect(Rect(12.0, y - 1.0, view.rail - 22.0, 2.0), Paint(deckAccent))
+                }
+
+                case None -> Unit
+            }
             if (view.maxScroll > 0.0 && view.strip.height > 20.0) {
                 val h = deckClamp(
                     view.strip.height * view.strip.height / (view.maxScroll + view.strip.height),
@@ -192,7 +207,9 @@ internal fun drawSlides(
     field: String,
     drag: PptxShape?,
     hover: String,
-    palette: String
+    palette: String,
+    insertion: SlideInsertion? = None,
+    drop: Point? = None
 ) {
     val size = view.size
     val area = Rect(0.0, 0.0, size.width, size.height)
@@ -226,6 +243,16 @@ internal fun drawSlides(
                             selectionFrame(stage, view, drag ?: target)
                         else if (doc.marked(target.id)) selectionFrame(stage, view, target)
                     }
+                when (drop) {
+                    case Some(val at) -> {
+                        stage.drawRect(page, Paint(deckAccent, PaintingStyle.Stroke, 3.0))
+                        stage.drawCircle(at, 8.0, Paint(Color.White))
+                        stage.drawCircle(at, 7.0, Paint(deckAccent, PaintingStyle.Stroke, 2.0))
+                        stage.drawCircle(at, 2.5, Paint(deckAccent))
+                    }
+
+                    case None -> Unit
+                }
                 Unit
             } else
                 studio
@@ -268,7 +295,7 @@ internal fun drawSlides(
     }
     c.drawRect(Rect(0.0, 0.0, size.width, view.top), Paint(Color.White))
     c.drawRect(Rect(0.0, view.footer, size.width, 36.0), Paint(Color.White))
-    drawRail(c, studio, art, view, doc)
+    drawRail(c, studio, art, view, doc, insertion)
     if (view.notesHeight > 0.0 && view.notes.width > 28.0) {
         val box = view.notes
         c.drawRect(box, Paint(Color.White))

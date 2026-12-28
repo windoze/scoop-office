@@ -1,5 +1,5 @@
 // Optional asset regeneration. npm install --no-save --ignore-scripts lucide-react@0.468.0 react@18 svgpath@2.6.0
-// Run from the repository root and format the generated Scoop file with scoop fmt.
+// Both hosts use the same paths. Browser-only icons may also use SVG arcs.
 const fs = require("node:fs");
 const path = require("node:path");
 const svgpath = require("svgpath");
@@ -43,7 +43,7 @@ function source(id){
   return icons[id].render({},null).props.iconNode.map(node => svgpath(pathFor(node)).abs().toString()).join(" ");
 }
 const credit="Lucide 0.468.0. Generated with scripts/lucide.cjs. See packaging/Lucide-LICENSE.txt.";
-let native="// "+credit+"\npackage scoop.examples.wordlite\n\ninternal fun lucidePath(name:String):String=when(name){\n";
+const paths = {};
 for(const [name,id] of Object.entries(office)){
   const commands=svgpath(source(id)).abs().unshort().unarc().round(3);
   if(commands.err)throw Error(commands.err);
@@ -58,12 +58,9 @@ for(const [name,id] of Object.entries(office)){
     }
     return [op,...points].join(" ");
   }).join(" ");
-  native+=`    case "${name}" -> "${data}"\n`;
+  paths[name]=data;
 }
-native+="    else -> \"\"\n}\n";
-fs.writeFileSync("app/native/src/core/glyphs.scoop",native);
+paths["打印"] = "M 6 8 L 6 3 L 18 3 L 18 8 M 6 17 L 2 17 L 2 8 L 22 8 L 22 17 L 18 17 M 6 14 L 18 14 L 18 21 L 6 21 Z M 17 11 L 18 11";
+const extra=Object.fromEntries(Object.entries(more).map(([k,v])=>[k,source(v)]));
+fs.writeFileSync("app/assets/lucide.json", JSON.stringify({credit,paths,extra},null,2)+"\n");
 fs.copyFileSync(path.join(root,"LICENSE"),"packaging/Lucide-LICENSE.txt");
-const js="app/web/web/icons.mjs";
-const names=Object.entries({...office,...more}).map(([k,v])=>[k,source(v)]);
-const original=fs.readFileSync(js,"utf8");
-fs.writeFileSync(js,"// "+credit+"\nconst shapes = "+JSON.stringify(Object.fromEntries(names),null,2)+";\n"+original.slice(original.indexOf("export function icon")));

@@ -225,6 +225,35 @@ export async function checkFormats(run, base) {
   const dateBook = { ...sheetExample(), date1904: true };
   assert.equal(open(save(dateBook, "xlsx"), "xlsx").date1904, true);
   assert.equal(open(save(sheetExample(true), "xlsx"), "xlsx").date1904, false);
+  // Only the exact successful history record may supply derived results.
+  // Revision and civil time can coincide across separate documents.
+  const history = (action, data) =>
+    JSON.parse(run("panelHistory", action, [], JSON.stringify({ format: "sheetlite", ...data })).source);
+  const initial = sheetExample(true), position = { page: 0, row: 0, column: 0 };
+  history("init", { repo: "bookA", model: initial, position });
+  const recordSheet = (sheetSession, sheetRevision, value) => {
+    const model = sheetExample(true);
+    const stamp = { sheetSession, sheetRevision, localMillis: 0 };
+    model.sheets[0].cells = [{ row: 0, col: 0, kind: "number", formula: "TODAY()+" + value, value: "" }];
+    history("record", { actor: "planner", summary: "更新单元格", model: { ...model, ...stamp }, position });
+    return { ...stamp, recordedSheet: true, derived: true };
+  };
+  const recorded = recordSheet("bookA", 1, 1);
+  assert.equal(evaluate(recorded)[0][0][3], "25570");
+  assert.equal(evaluate({ ...recorded, localMillis: 1 }), null);
+  assert.equal(evaluate({ ...recorded, sheetSession: "other" }), null);
+  const undone = recordSheet("bookA", 2, 0);
+  assert.equal(evaluate(recorded), null);
+  assert.equal(evaluate(undone)[0][0][3], "25569");
+  const state = history("state", {});
+  history("restore", { value: "C0", expected: state.version });
+  assert.equal(evaluate(undone), null);
+  history("init", { repo: "bookB", model: initial, position });
+  const other = recordSheet("bookB", 1, 3);
+  assert.equal(evaluate(recorded), null);
+  assert.equal(evaluate(other)[0][0][3], "25572");
+  open(save(initial, "xlsx"), "xlsx");
+  assert.equal(evaluate(other), null);
   for (const ext of ["pptx", "ppt", "odp", "dps"]) {
     const deck = open(save(slideExample(), ext), ext);
     assert.equal(deck.slides.length, 3, ext);

@@ -1,5 +1,6 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
+import scoop.document.editor.*
 import scoop.platform.concurrent.Thread
 import scoop.platform.concurrent.Mutex
 import scoop.text.layout.skia.SkiaFonts
@@ -45,13 +46,11 @@ internal class WindowStart(doc: Story) : Closeable {
         active: ActiveApplication,
         window: Window,
         shell: OfficeShell,
-        opening: OpenProbe?,
         mount: (Desktop, ActiveApplication) -> Unit
     ) {
-        opening?.mark("window")
         val proxy = active.proxy()
         val wake: () -> Unit = { val _ = proxy.post { _ -> Unit } }
-        pending = Some({ app -> attach(app, host, window, shell, wake, opening, mount) })
+        pending = Some({ app -> attach(app, host, window, shell, wake, mount) })
         lock.withLock { signal = wake }
         tryAttach(active)
     }
@@ -73,30 +72,14 @@ internal class WindowStart(doc: Story) : Closeable {
         window: Window,
         shell: OfficeShell,
         wake: () -> Unit,
-        opening: OpenProbe?,
         mount: (Desktop, ActiveApplication) -> Unit
     ) {
         val view = Studio(platform = Some(fonts!!))
         studio = Some(view)
         fonts = None
-        opening?.mark("studio")
-        val pages = BackgroundPages(
-            view.faces,
-            opening?.eager == Some(true),
-            { part, control ->
-                opening?.waitForContent(part, control)
-                Unit
-            }
-        ) { control ->
-            opening?.gate(control)
-            Unit
-        }
+        val pages = BackgroundPages(view.faces)
         pager = Some(pages)
         pages.notifyWith(wake)
-        when (opening) {
-            case Some(val watch) -> watch.wake = wake
-            case None -> Unit
-        }
         val owner = Desktop(view, pages, host, window, wake, shell)
         desktop = Some(owner)
         mount(owner, active)

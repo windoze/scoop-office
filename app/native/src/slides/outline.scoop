@@ -1,5 +1,6 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
+import scoop.document.editor.*
 import scoop.collections.HashMap
 import scoop.office.pptx.*
 
@@ -61,6 +62,9 @@ internal class SlideOutline {
         if (id == "") return
         folds[id] = folds[id] != Some(true)
         cached = None
+    }
+    fun reveal(id: String) {
+        if (folds[id] == Some(true)) toggle(id)
     }
     fun measure(slides: Array<PptxSlide>, pitch: Double): SlideRows {
         when (cached) {

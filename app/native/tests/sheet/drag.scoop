@@ -1,0 +1,137 @@
+package scoop.office.app
+
+import scoop.document.editor.*
+import scoop.graphics.*
+import scoop.office.xlsx.*
+import scoop.test.*
+import scoop.text.*
+
+@Test
+private class SheetDragTest {
+    @Test
+    fun dragTheBorderPreservesGrabPositionAndRejectsStaleSources() {
+        val b = SheetBook(sheetExample(true))
+        val f = SheetFrame(Size(1000.0, 600.0), b, 0L)
+        b.paste("a\tb\nc\td")
+        assertTrue(b.page.go("A1:B2"))
+        val box = f.box(b.page.selection)
+        assertTrue(f.beginRangeDrag(Point(box.x + 12.0, box.y + 12.0))?.source == None)
+        val origin = Point(box.x + box.width, box.y + 45.0)
+        val drag = f.beginRangeDrag(origin)!!
+        assertTrue(drag.target(f, Point(origin.x + 1.0, origin.y)) == None)
+        assertEquals(
+            Some(XlsxMerge(1L, 0L, 2L, 1L)),
+            drag.target(f, Point(origin.x, origin.y + 30.0))
+        )
+        assertTrue(drag.target(f, Point(f.grid.x - 10.0, f.grid.y)) == None)
+        val end = Point(f.grid.x + 390.0, f.grid.y + 105.0)
+        assertEquals(Some(XlsxMerge(2L, 2L, 3L, 3L)), drag.target(f, end))
+        assertEquals(Some(XlsxAddress(3L, 3L)), f.dropCell(end))
+        f.scroll(112.0, 60.0)
+        assertEquals(Some(XlsxAddress(5L, 4L)), f.dropCell(end))
+        assertTrue(f.dropCell(Point(100.0, 52.0)) == None)
+        b.edit("changed")
+        assertTrue(drag.target(f, end) == None)
+        b.reading = true
+        assertTrue(f.dropCell(end) == None)
+        assertTrue(f.beginRangeDrag(origin)?.source == None)
+    }
+
+    @Test
+    fun rangeMoveCopyAndUndoPreserveSheetAndSelection() {
+        val b = SheetBook(sheetExample(true))
+        b.paste("7\t=A1*3")
+        assertTrue(b.page.go("A1:B1"))
+        b.format("bold")
+        val summaries = ArrayList<String>()
+        b.onRevision = Some({ _, summary, _ -> summaries.add(summary) })
+        b.transfer(XlsxAddress(0L, 0L), false)
+        assertEquals(0L, summaries.size)
+        b.transfer(XlsxAddress(0L, 1L), false)
+        assertEquals(1L, summaries.size)
+        assertTrue(summaries[0L].contains("A1:B1 → B1:C1"))
+        assertEquals("B1:C1", b.page.selection.address())
+        assertTrue(b.page.cell(0L, 0L)?.value == None)
+        assertEquals("B1*3", b.page.selected!!.formula)
+        assertEquals("21", b.page.selected!!.value)
+        assertTrue(b.style(b.page.selected!!.style).bold)
+        b.undo()
+        assertEquals("A1:B1", b.page.selection.address())
+        assertEquals("A1*3", b.page.selected!!.formula)
+        b.redo()
+        b.transfer(XlsxAddress(2L, 1L), true)
+        assertEquals("B3:C3", b.page.selection.address())
+        assertEquals("B3*3", b.page.selected!!.formula)
+        assertEquals("21", b.page.cell(0L, 2L)!!.value)
+        b.undo()
+        assertEquals("B1:C1", b.page.selection.address())
+        assertTrue(b.page.cell(2L, 2L)?.value == None)
+        b.reading = true
+        b.transfer(XlsxAddress(1L, 1L), false)
+        assertEquals(5L, summaries.size)
+        assertEquals("B1:C1", b.page.selection.address())
+    }
+
+    @Test
+    fun tsvAtPointerIsAtomicAndUsesNormalCellTyping() {
+        val b = SheetBook(sheetExample(true))
+        val at = Some(XlsxAddress(1L, 2L))
+        b.paste("001\t75%\r\n4\t=C3*2\r\n", at)
+        assertEquals("C2:D3", b.page.selection.address())
+        assertEquals("001", b.page.cell(1L, 2L)!!.value)
+        assertEquals("0%", b.style(b.page.cell(1L, 3L)!!.style).numberFormat)
+        assertEquals("8", b.page.selected!!.value)
+        assertEquals(1L, b.history.undoCount)
+        b.undo()
+        assertEquals("A1", b.page.selection.address())
+        assertEquals(0L, b.page.count)
+        assertFailsWith<IllegalArgumentException> {
+            b.paste("a\tb", Some(XlsxAddress(0L, sheetCols - 1L)))
+        }
+        assertEquals("A1", b.page.selection.address())
+        assertEquals(0L, b.page.count)
+        b.redo()
+        assertEquals("C2:D3", b.page.selection.address())
+        b.reading = true
+        b.paste("changed", at)
+        assertEquals("001", b.page.cell(1L, 2L)!!.value)
+    }
+
+    @Test
+    fun imageDropIsAnchoredAndRoundTripsAsAnImage() {
+        val b = SheetBook(sheetExample(true))
+        val png = RasterSurface(32, 24)
+            .use { surface ->
+                surface.draw { c -> c.drawRect(Rect(0.0, 0.0, 32.0, 24.0), Paint(Color.White)) }
+                surface.snapshot().use { image -> image.encodePng() }
+            }
+        val drawing = sheetPicture(XlsxAddress(2L, 3L), png)
+        b.insertImage(drawing)
+        assertEquals("D3", b.page.selection.address())
+        assertEquals(24.0, b.page.selectedDrawing!!.width)
+        assertEquals(18.0, b.page.selectedDrawing!!.height)
+        val picture = readXlsx(writeXlsx(b.snapshot())).sheets[0L].drawings[0L]
+        assertEquals("image/png", picture.item.mime)
+        assertEquals(2L, picture.row)
+        assertEquals(3L, picture.column)
+        val frame = SheetFrame(Size(1000.0, 600.0), b, 0L)
+        val rect = frame.art(drawing)
+        val drag = frame.beginDrawingDrag(Point(rect.x + 12.0, rect.y + 8.0))!!
+        val end = Point(rect.x + 124.0, rect.y + 68.0)
+        assertEquals(Some(XlsxMerge(4L, 4L, 4L, 4L)), drag.target(frame, end))
+        b.moveDrawing(4L, 4L, true)
+        assertTrue(drag.target(frame, end) == None)
+        assertEquals("E5", b.page.selection.address())
+        assertEquals(2L, b.page.info.drawings.size)
+        b.clear()
+        assertEquals(1L, b.page.info.drawings.size)
+        b.undo()
+        b.undo()
+        b.undo()
+        assertEquals(0L, b.page.info.drawings.size)
+        assertEquals("A1", b.page.selection.address())
+        b.reading = true
+        b.insertImage(drawing)
+        assertEquals(0L, b.page.info.drawings.size)
+    }
+}

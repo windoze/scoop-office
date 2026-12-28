@@ -1,0 +1,334 @@
+package scoop.office.app
+
+import scoop.collections.HashMap
+import scoop.document.editing.*
+import scoop.json.*
+import scoop.office.editing.*
+import scoop.office.pptx.*
+import scoop.text.*
+
+private fun presentationCode(code: EditCode): String = when (code) {
+    case Applied -> "Applied"
+    case PendingReview -> "PendingReview"
+    case Rejected -> "Rejected"
+    case NoPermission -> "NoPermission"
+    case Disconnected -> "Disconnected"
+    case SequenceGap -> "SequenceGap"
+    case ReusedSequence -> "ReusedSequence"
+    case ReceiptExpired -> "ReceiptExpired"
+    case HistoryExpired -> "HistoryExpired"
+    case FutureRevision -> "FutureRevision"
+    case UnknownProposal -> "UnknownProposal"
+    case QueueFull -> "QueueFull"
+    case NoHistory -> "NoHistory"
+    case Overlap -> "Overlap"
+    case PreconditionFailed -> "PreconditionFailed"
+    case NoChange -> "NoChange"
+    case ModelFailure -> "ModelFailure"
+    // The synchronous browser API reports an orphan animation and malformed
+    // effects as InvalidRange. Absent operation targets are caught at lookup.
+    else -> "InvalidRange"
+}
+
+private fun reviewName(state: ReviewState): String = when (state) {
+    case Accepted -> "Accepted"
+    case Rejected -> "Rejected"
+    case Refresh -> "Refresh"
+    case Cancelled -> "Cancelled"
+    case Pending -> "PendingReview"
+}
+
+private fun projection(data: JsonValue): PptxPresentation = saveDeck(
+    PptxPresentation([]),
+    data,
+    projection = true
+)
+
+private fun presentationList(data: JsonValue, key: String): Array<String> {
+    val list = data.list(key)
+    return Array<String>(list.size) { i -> list[i].asString() }
+}
+
+private fun failure(code: String): JsonValue = jsonObject { add("code", stringValue(code)) }
+
+/** One editor per live deck, including any deck still reachable via restore
+ * undo. The browser retains the original parts, input state and view objects.
+ * This session owns all commits, proposal dependencies and inverse patches. */
+private class PresentationController(id: String, initial: PptxPresentation) {
+    private val edits = EditSession<PptxPresentation, PresentationPatch>(
+        id, initial, PresentationEdits(), undoCapacity = 80L, stableTargets = true
+    )
+    private val identifiers = PptxIdentifiers(initial)
+    private val ports = HashMap<String, EditPort<PptxPresentation, PresentationPatch>>()
+    private val monitor = edits
+        .connect(
+            EditSource("host", "reviews", ActorKind.Human, "web"), EditAccess(review = true)
+        )
+    init {
+        ports["canvas"] = edits
+            .connect(
+                EditSource("local", "canvas", ActorKind.Human, "web"), EditAccess(write = true)
+            )
+    }
+    private fun connect(data: JsonValue, key: String): JsonValue {
+        val source = data["source"]!!
+        val kind = when (source.string("kind")) {
+            case "agent" -> ActorKind.Agent
+            case "service" -> ActorKind.Service
+            else -> ActorKind.Human
+        }
+        ports[key] = edits
+            .connect(
+                EditSource(source.string("actor"), key, kind, "web"),
+                EditAccess(data.flag("write"), data.flag("suggest"), data.flag("review"))
+            )
+        return jsonObject {}
+    }
+
+    // A single keystroke sends just the edited page, without media. Structural
+    // operations supply the whole order and are checked as one transaction.
+    private fun candidate(data: JsonValue): PptxPresentation {
+        val next = projection(data["model"]!!)
+        if (!data.flag("single")) return next
+        val current = edits.current
+        val page = next.slides[0L]
+        return current.{
+            slides: Array<PptxSlide>(current.slides.size) { i ->
+                val old = current.slides[i]
+                if (page.id == old.id) page else old
+            }
+        }
+    }
+
+    private fun propose(
+        port: EditPort<PptxPresentation, PresentationPatch>,
+        data: JsonValue,
+        draft: Boolean
+    ): EditReceipt<PresentationPatch> {
+        val base = data.number("base")
+        val n = data.number("sequence")
+        val before = edits.current
+        val after = if (data.flag("mismatch")) before else candidate(data)
+        val operation = PresentationPatch(before, after, presentationList(data, "checks"))
+        val paths = presentationList(data, "reads")
+        val reads: Array<PresentationPatch> = if (paths.size == 0L)
+            []
+        else
+            [PresentationPatch(before, before, paths)]
+        return if (draft)
+            port.suggestReading(base, operation, reads, n)
+        else
+            port.submitReading(n, base, operation, reads)
+    }
+    private fun proposal(id: Long): EditProposal<PresentationPatch>? {
+        for (p in edits.proposals)
+            if (p.id == id) return Some(p)
+        return None
+    }
+    private fun respond(
+        at: Long,
+        result: EditReceipt<PresentationPatch>?,
+        op: String
+    ): JsonValue {
+        val reviews = monitor.reviewsSince(at)!!
+        val current = edits.current
+        val allocator = identifiers
+        return jsonObject {
+            add(
+                "decisions",
+                listing(reviews) { event, _ ->
+                    val p = event.proposal
+                    jsonObject {
+                        add("id", integer(p.id))
+                        add("state", stringValue(reviewName(p.state)))
+                        add("code", stringValue(presentationCode(p.outcome!!.code)))
+                    }
+                }
+            )
+            if (result?.revision != None) {
+                val r = result!!
+                add("code", stringValue(presentationCode(r.code)))
+                if (r.proposal?.id != None) add("id", integer(r.proposal!!.id))
+                if (r.conflictRevision > 0L) add("conflictRevision", integer(r.conflictRevision))
+                if (r.applied) {
+                    val event = r.event!!
+                    add("revision", integer(event.revision))
+                    add("base", integer(event.base))
+                    add("compensates", integer(event.compensates))
+                    if (op == "undo" || op == "redo" || op == "accept")
+                        add("model", slideData(current, projection = true))
+                    if (event.operation.targets.size > 0L) {
+                        for (key in event.operation.targets)
+                            if (key == "order" || key.endsWith("/order")) {
+                                allocator.reserve(current)
+                                break
+                            }
+                    }
+                }
+            }
+        }
+    }
+    fun command(data: JsonValue, action: String): JsonValue {
+        val key = data.string("port")
+        if (action == "connect") return connect(data, key)
+        if (action == "allocate") {
+            val uid = if (data.string("kind") == "slide")
+                identifiers.slide()
+            else
+                identifiers.shape()
+            return jsonObject { add("uid", integer(uid)) }
+        }
+        if (action == "plan") return presentationPlan(edits.current, identifiers, data)
+        val port = ports[key] ?: return failure("Disconnected")
+        val at = monitor.reviewVersion
+        val n = data.number("sequence")
+        if (action == "cancel" || action == "close") {
+            if (action == "cancel")
+                port.cancelSuggestions()
+            else {
+                port.close()
+                val _ = ports.remove(key)
+            }
+            return respond(at, None, action)
+        }
+        val expected = data.number("expected")
+        val result = when (action) {
+            case "undo" -> {
+                if (expected != 0L && port.undoRevision != expected) return failure("NoHistory")
+                port.undo(n)
+            }
+
+            case "redo" -> {
+                if (expected != 0L && port.redoRevision != expected) return failure("NoHistory")
+                port.redo(n)
+            }
+
+            case "submit" -> propose(port, data, false)
+            case "suggest" -> propose(port, data, true)
+            case "accept" ->
+                port.accept(n, proposal(data.number("id")) ?: return failure("UnknownProposal"))
+            case "reject" ->
+                port.reject(proposal(data.number("id")) ?: return failure("UnknownProposal"))
+            else -> return failure("InvalidRange")
+        }
+        return respond(at, Some(result), action)
+    }
+}
+
+// Local gestures ask for the same immutable candidate that the native editor
+// uses. Only the subsequent commit changes the session or creates history.
+private fun presentationPlan(
+    deck: PptxPresentation,
+    identifiers: PptxIdentifiers,
+    data: JsonValue
+): JsonValue {
+    val page = data.number("page")
+    val slide = deck.slides[page]
+    val command = data.string("command")
+    if (command == "design")
+        return slideData(officeSlideDesign(deck, data.string("name")), projection = true)
+    if (command == "move" || command == "section") {
+        val next = if (command == "move")
+            pptxMoveSlide(deck, page, data.number("target"), data.flag("after"))
+        else
+            pptxEditSection(deck, page, data.string("mode"), data.string("name"), "默认节")
+        return listing(next.slides) { p, _ ->
+            jsonObject {
+                add("uid", integer(p.id))
+                add("section", stringValue(p.section.id))
+                add("sectionName", stringValue(p.section.name))
+            }
+        }
+    }
+    val values = data.list("ids")
+    val ids = Array<Long>(values.size) { i -> values[i].asLong() }
+    val next = when (command) {
+        case "layout" -> officeSlideLayout(deck, page, data.string("kind")) { identifiers.shape() }
+        case "remove" -> pptxRemoveShapes(slide, ids)
+        case "arrange" ->
+            pptxArrange(
+                slide, ids, data.string("mode"),
+                if (ids.size == 1L) deck.width else 0.0, if (ids.size == 1L) deck.height else 0.0
+            )
+
+        case "table" -> {
+            val item = slide.shapes[data.number("shape")]
+            val table = pptxResizeTable(item, data.number("rows"), data.number("columns"))
+            return jsonObject { add("text", stringValue(table.text)) }
+        }
+
+        else -> throw IllegalArgumentException(Some("Unknown presentation action"))
+    }
+    return slideData(deck.{slides: [next]}, projection = true)["slides"]!![0L]
+}
+
+private val presentationSessions = HashMap<String, PresentationController>()
+
+internal fun presentationEdit(data: JsonValue): JsonValue {
+    val action = data.string("action")
+    val session = data.string("session")
+    when (action) {
+        case "styles" ->
+            return jsonObject {
+                add(
+                    "styles",
+                    listing(officeSlideThemes) { name, _ ->
+                        slideData(
+                            PptxPresentation([], theme = officeTheme(name)),
+                            projection = true
+                        )["theme"]!!
+                    }
+                )
+                add(
+                    "layouts",
+                    jsonObject {
+                        for (kind in officeSlideLayouts)
+                            add(kind, stringValue(officeSlideLayoutName(kind)))
+                    }
+                )
+            }
+        case "prepare" ->
+            return slideData(identifyPresentation(projection(data["model"]!!)), projection = true)
+
+        case "open" -> {
+            presentationSessions[session] = PresentationController(
+                session,
+                projection(data["model"]!!)
+            )
+            return jsonObject {}
+        }
+
+        case "dispose" -> {
+            val _ = presentationSessions.remove(session)
+            return jsonObject {}
+        }
+
+        case "place" -> {
+            val item = pptxPlaceShape(
+                PptxPresentation([], data.decimal("width"), data.decimal("height")),
+                PptxShape(width = data.decimal("w"), height = data.decimal("h")),
+                data.decimal("x"), data.decimal("y")
+            )
+            return jsonObject {
+                add("x", measure(item.x))
+                add("y", measure(item.y))
+            }
+        }
+
+        case "timeline" -> {
+            val page = projection(data["model"]!!).slides[0L]
+            return listing(pptxTimeline(page)) { cue, _ ->
+                jsonObject {
+                    add("group", integer(cue.group))
+                    add("start", integer(cue.start))
+                    add("end", integer(cue.end))
+                }
+            }
+        }
+
+        else -> {
+            val instance = presentationSessions[session] ?: return failure("Disconnected")
+            return instance.command(data, action)
+        }
+    }
+}

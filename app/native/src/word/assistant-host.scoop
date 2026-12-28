@@ -1,9 +1,8 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
+import scoop.document.editor.*
 import scoop.collections.*
 import scoop.json.*
-import scoop.platform.env.homeDirectory
-import scoop.platform.fs.*
 import scoop.text.*
 import scoop.text.layout.LayoutEngine
 
@@ -13,51 +12,31 @@ internal class WordAssistantHost(
     private val changed: () -> Unit,
     private val refresh: () -> Unit,
     private val layout: LayoutEngine? = None,
-    private val presenceChanged: () -> Unit = {}
+    private val presenceChanged: () -> Unit = {},
+    private val settings: AssistantSettings = AssistantSettings(),
+    private val tasks: OfficeTasks = WindowTasks()
 ) {
     private val messages = ArrayList<AssistantRow>()
     private var turn = 0L
     private var chat: AssistantChat? = None
     private var worker: AssistantStream? = None
+    private var probe: AssistantStream? = None
+    val testing: Boolean get() = probe?.ready != None
+    var testStatus = ""
+    var testPassed = false
     private val stopping = ArrayList<AssistantStream>()
     private var partial = ""
-    private var key = ""
     private var closed = false
-    var endpoint = ""
-    var model = ""
-    var protocol = "openai-chat"
+    val endpoint: String get() = settings.profile.endpoint
+    val model: String get() = settings.profile.model
+    val protocol: String get() = settings.profile.protocol
+    val auth: String get() = settings.profile.auth
+    private val key: String get() = settings.profile.key
     var status = ""
     val takenCount: Long get() = editor.contributions.active.activity.areas.size
-    // Optional, per-user defaults only. No configuration is read from a document.
     init {
-        when (layout) {
-            case Some(_) -> loadDefaults();
-            case None -> Unit
-        }
-    }
-    private fun loadDefaults() {
-        if (closed || endpoint != "") return
-        try {
-            val home = homeDirectory() ?: return
-            val file = home.resolve(Path.fromString(".config/scoop-office/ai.json"))
-            if (!file.exists() || file.metadata().size > 32768L) return
-            val prefs = Json.parse(file.readText())
-            val base = prefs.aiString("endpoint")
-            val name = prefs.aiString("model").trim()
-            val secret = prefs.aiString("key")
-            val _ = assistantUrl(base)
-            if (name == "") return
-            val api = prefs.aiString("protocol")
-            if (api != "") {
-                aiRequire(["openai-chat", "openai-responses", "anthropic-messages"].contains(api))
-                protocol = api
-            }
-            endpoint = base
-            model = name
-            key = secret
-        } catch (_: Exception) {
-            status = "本机模型配置不可用，请在设置中填写"
-        }
+        settings.attach(this)
+        status = settings.warning
     }
     val hasKey: Boolean get() = key != ""
     val busy: Boolean get() = worker?.ready != None
@@ -71,41 +50,105 @@ internal class WordAssistantHost(
             return out.toArray()
         }
 
-    fun configure(endpoint: String, model: String, key: String, protocol: String = "openai-chat") {
-        if (closed) return
+    fun cancelTest() {
+        when (probe) {
+            case Some(val active) -> {
+                active.stop()
+                stopping.add(active)
+            }
+
+            case None -> Unit
+        }
+        probe = None
+        testStatus = ""
+        testPassed = false
+    }
+
+    // A probe never starts an editor turn, dispatches tools or applies the draft settings.
+    fun testConnection(
+        endpoint: String,
+        model: String,
+        secret: String,
+        protocol: String,
+        auth: String = ""
+    ) {
+        if (closed || busy || testing) return
+        testPassed = false
         try {
-            val _ = assistantUrl(endpoint)
+            val token = if (secret == "" && endpoint == this.endpoint) key else secret
+            val binding = assistantModel(endpoint, model, token, protocol, auth)
+            probe = Some(AssistantStream(binding, assistantTestRequest(), wake, tasks, test = true))
+            testStatus = "正在等待模型回复…"
         } catch (_: Throwable) {
-            status = "请填写有效的 HTTP 或 HTTPS 模型地址"
+            testStatus = "请检查服务地址、模型名称和协议"
+        }
+        refresh()
+    }
+
+    private fun pollTest() {
+        val active = probe ?: return
+        if (!active.ready) return
+        probe = None
+        val result = active.finish()
+        testStatus = when (result) {
+            case Some(val reply) -> {
+                testPassed = assistantTestPassed(reply)
+                if (testPassed) "连接成功，已收到模型回复" else "未收到完整的文本回复，请检查模型"
+            }
+
+            case None -> active.failure
+        }
+        refresh()
+    }
+
+    fun configure(
+        endpoint: String,
+        model: String,
+        key: String,
+        protocol: String = "openai-chat",
+        auth: String = ""
+    ): Boolean {
+        if (closed) return false
+        val scheme = try {
+            val _ = assistantUrl(endpoint)
+            aiRequire(model.trim() != "")
+            assistantAuth(protocol, auth)
+        } catch (_: Throwable) {
+            status = "请检查服务地址、模型名称、协议和认证方式"
             refresh()
-            return
+            return false
         }
-        if (protocol !=
-            this.protocol ||
-            endpoint !=
-            this.endpoint ||
-            model !=
-            this.model ||
-            (key != "" && key != this.key)
-        ) {
-            forget()
-        }
-        if (endpoint != this.endpoint || key != "") this.key = key
-        this.protocol = protocol
-        this.endpoint = endpoint
-        this.model = model
-        status = "已应用到当前会话，本机默认设置保持不变"
+        val token = if (endpoint == this.endpoint && key == "") this.key else key
+        return saveProfile(
+            AssistantProfile(endpoint, model.trim(), token, protocol, scheme),
+            "已保存模型设置"
+        )
+    }
+
+    fun settingsChanged() {
+        forget()
+        status = "模型设置已更新"
         refresh()
     }
-    fun clearKey() {
-        if (closed) return
-        if (hasKey) {
-            forget()
+
+    private fun saveProfile(value: AssistantProfile, message: String): Boolean {
+        if (closed) return false
+        cancelTest()
+        try {
+            settings.save(value)
+        } catch (_: Exception) {
+            status = "保存失败，请检查本机配置目录的写入权限"
+            refresh()
+            return false
         }
-        key = ""
-        status = "已清除本次会话的密钥"
+        status = if (settings.persistent) message else "设置仅在本次运行中有效"
         refresh()
+        return true
     }
+
+    fun clearKey(): Boolean = saveProfile(settings.profile.{key: ""}, "已清除本机密钥")
+    fun clearSettings(): Boolean = saveProfile(AssistantProfile(), "已清除本机模型设置")
+
     fun handoff(action: String) {
         if (closed || editor.marked != None) return
         val result = editor.cooperate(action)
@@ -141,9 +184,10 @@ internal class WordAssistantHost(
         }
         stopping.clear()
         messages.clear()
-        key = ""
+        settings.detach(this)
     }
     fun stop() {
+        cancelTest()
         // Revoke this turn immediately. A slow socket must not block typing
         // or a new request, and its final response must never be dispatched.
         when (worker) {
@@ -182,9 +226,9 @@ internal class WordAssistantHost(
                 return false
             }
             turn = start.aiLong("turn")
-            val connection = AssistantChat(endpoint, model, key, start, protocol)
+            val connection = AssistantChat(endpoint, model, key, start, protocol, auth)
             chat = Some(connection)
-            worker = Some(connection.request(wake))
+            worker = Some(connection.request(wake, tasks))
             messages.add(AssistantRow("user", text))
             status = ""
             refresh()
@@ -206,12 +250,14 @@ internal class WordAssistantHost(
                 stopping.removeAt(i)
             }
         }
+        pollTest()
         if (closed || defer || editor.marked != None) return
         val active = worker ?: return
         val complete = active.ready
         val delta = active.takeText()
         if (!complete) {
             if (delta != "") {
+                status = "正在接收回复…"
                 partial += delta
                 refresh()
             }
@@ -226,7 +272,7 @@ internal class WordAssistantHost(
             if (response.text.trim() != "") messages.add(AssistantRow("assistant", response.text))
             val next = connection.advance(response) { id, name, args -> tool(id, name, args) }
             if (next) {
-                worker = Some(connection.request(wake))
+                worker = Some(connection.request(wake, tasks))
             } else {
                 val n = turn
                 val _ = exchange(
@@ -242,7 +288,10 @@ internal class WordAssistantHost(
             }
         } catch (_: Throwable) {
             stop()
-            status = "未能完成回复，请检查模型连接或缩小请求"
+            status = when (result) {
+                case None -> active.failure
+                case Some(_) -> "未收到完整回复，请检查模型协议或重试"
+            }
         }
         refresh()
     }

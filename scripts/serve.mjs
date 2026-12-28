@@ -13,7 +13,7 @@ const types = {
   ".otf": "font/otf", ".ttf": "font/ttf", ".zip": "application/zip", ".txt": "text/plain",
 };
 
-async function chat(req, res, endpoint, preset, protocol) {
+async function chat(req, res, { url, bearerUrl, preset, protocol }) {
   if (req.headers["content-type"]?.split(";")[0].trim() !== "application/json")
     return res.writeHead(415).end();
   const chunks = [];
@@ -28,17 +28,21 @@ async function chat(req, res, endpoint, preset, protocol) {
   const headers = { "Content-Type": "application/json" };
   const messages = protocol === "anthropic-messages";
   if (messages) headers["anthropic-version"] = "2023-06-01";
-  const auth = messages ? "x-api-key" : "authorization";
+  if (req.headers.authorization && req.headers["x-api-key"]) return res.writeHead(400).end();
+  const bearer = req.headers.authorization ||
+    (!req.headers["x-api-key"] && preset?.protocol === protocol && preset.auth === "bearer");
+  const auth = bearer ? "authorization" : "x-api-key";
   if (req.headers[auth]) headers[auth] = req.headers[auth];
   else if (preset?.key && protocol === preset.protocol) {
     let model;
     try { model = JSON.parse(body)?.model; }
     catch { return res.writeHead(400).end(); }
-    if (model === preset.model) headers[auth] = messages ? preset.key : "Bearer " + preset.key;
+    const ownerModel = messages && bearer ? preset.model.replace(/\[1m\]$/, "").trim() : preset.model;
+    if (model === ownerModel) headers[auth] = bearer ? "Bearer " + preset.key : preset.key;
   }
   const stop = new AbortController();
   res.once("close", () => stop.abort());
-  const response = await fetch(endpoint, {
+  const response = await fetch(bearer && bearerUrl ? bearerUrl : url, {
     method: "POST", headers, body, redirect: "error",
     signal: AbortSignal.any([stop.signal, AbortSignal.timeout(180000)]),
   });
@@ -56,12 +60,12 @@ export async function servePersonalOffice(directory = "build/web", port = 0, hom
   const settings = JSON.parse(await readFile(file, "utf8"));
   if (typeof settings.model !== "string" || !settings.model.trim() || /[<>&"\r\n]/.test(settings.model))
     throw Error("请检查本机模型名称");
-  const preset = connection(settings.endpoint, settings.model, settings.key || "", settings.protocol);
+  const preset = connection(settings.endpoint, settings.model, settings.key || "", settings.protocol, settings.auth);
   return serveAt(preset.endpoint, directory, port, preset);
 }
 
 export async function serveOffice(model, directory = "build/web", port = 0) {
-  return serveAt(connection(model, "local", "").endpoint, directory, port);
+  return serveAt(model, directory, port);
 }
 
 async function serveAt(endpoint, directory, port, preset) {
@@ -69,7 +73,12 @@ async function serveAt(endpoint, directory, port, preset) {
   const targets = new Map();
   for (const [protocol, path] of routes) {
     const [host, base] = official.get(protocol);
-    targets.set("/v1" + path, { url:connection(endpoint, "local", "", protocol).endpoint, protocol, preset });
+    if (endpoint) {
+      const url = connection(endpoint, "local", "", protocol).endpoint;
+      const bearerUrl = protocol === "anthropic-messages"
+        ? connection(endpoint, "local", "", protocol, "bearer").endpoint : url;
+      targets.set("/v1" + path, { url, bearerUrl, protocol, preset });
+    }
     targets.set("/api/model/" + host + "/v1" + path, { url:base + path, protocol });
   }
   const server = createServer(async (req, res) => {
@@ -82,7 +91,7 @@ async function serveAt(endpoint, directory, port, preset) {
       const route = targets.get(req.url);
       if (req.method === "POST" && route) {
         if (req.headers.origin !== "http://" + host) return res.writeHead(403).end();
-        await chat(req, res, route.url, route.preset, route.protocol);
+        await chat(req, res, route);
         return;
       }
       if (req.method !== "GET") return res.writeHead(405).end();

@@ -1,4 +1,4 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
 import scoop.document.view.PrintDocument
 import scoop.graphics.RasterSurface

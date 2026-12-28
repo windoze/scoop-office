@@ -20,12 +20,12 @@ body[data-family=slide] button.primary:hover:not(:disabled) { background:#933919
 #panel-actions button { padding-inline:6px }
 #panel-tools .swatch { padding-inline:8px; display:flex; gap:6px; align-items:center; cursor:pointer }
 .swatch input[type=color] { width:23px; height:23px; padding:0; border:0; cursor:pointer; background:transparent }
-#sheet-info { color:var(--quiet); margin-left:6px; font-size:12px; white-space:nowrap }
+:is(#sheet-info,#version-sheet-info) { color:var(--quiet); margin-left:6px; font-size:12px; white-space:nowrap }
 .formula-row { height:40px; flex:none; gap:8px; padding-inline:14px; border-bottom:1px solid var(--rule) }
 .formula-row input { border-color:transparent; padding:4px; border-radius:4px; font-size:13px }
-.formula-row #address { width:100px; text-align:center; font-variant-numeric:tabular-nums; color:#2a514c; font-weight:600 }
+.formula-row :is(#address,#version-address) { width:100px; text-align:center; font-variant-numeric:tabular-nums; color:#2a514c; font-weight:600 }
 .formula-row i { font:italic bold 17px Georgia,serif; color:#748b93 }
-.formula-row #cell-input { flex:1 }
+.formula-row :is(#cell-input,#version-cell-input) { flex:1 }
 .grid-view { position:relative; flex:1; min-width:0; min-height:0; overflow:auto; overflow-anchor:none; overscroll-behavior:contain; outline:none!important; user-select:none; font-variant-numeric:tabular-nums }
 .grid-space { position:relative; min-width:100%; min-height:100%; overflow:hidden }
 .grid-title,.grid-cell,.sheet-art { position:absolute; overflow:hidden; display:block; white-space:nowrap; text-overflow:ellipsis; line-height:29px; padding:0 8px; border-right:1px solid #e0e7e9; border-bottom:1px solid #e0e7e9 }
@@ -51,7 +51,7 @@ body[data-family=slide] button.primary:hover:not(:disabled) { background:#933919
   #formats { padding:3px 4px }
   #panel-tools { gap:3px }
 }
-@media(max-width:570px) { #switches button {font-size:13px} #sheet-info {display:none} }
+@media(max-width:570px) { #switches button {font-size:13px} :is(#sheet-info,#version-sheet-info) {display:none} }
 
 /* The toolbar stays reachable in small windows without covering the grid. */
 .sheet-ribbon {display:grid;gap:4px;min-width:0}
@@ -66,7 +66,7 @@ body[data-family=slide] button.primary:hover:not(:disabled) { background:#933919
 .sheet-tools .chart-hint {font-size:12px;color:var(--quiet);padding-left:6px}
 .sheet-status {flex:none;justify-content:space-between;background:#f4f7f8;border-top:1px solid var(--rule)}
 .sheet-status .book-tabs {border-top:0;min-width:0}
-.sheet-status #sheet-info {margin-right:20px;white-space:pre;font-variant-numeric:tabular-nums}
+.sheet-status :is(#sheet-info,#version-sheet-info) {margin-right:20px;white-space:pre;font-variant-numeric:tabular-nums}
 .grid-cell,.grid-title {display:flex;flex-direction:column;justify-content:center;line-height:1.25}
 .grid-title {cursor:default}
 .sheet-resize {position:absolute;right:0;top:0;width:6px;height:100%;cursor:col-resize}

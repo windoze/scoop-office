@@ -129,3 +129,86 @@ test("loopback relay uses only fixed routes and never lends the personal key to 
     assert(!last.headers.has("x-api-key") && !last.headers.has("authorization"));
   }
 });
+
+test("Anthropic gateways accept a Claude Code base URL or a complete messages endpoint", () => {
+  const base = "https://model.example.org/anthropic";
+  for (const suffix of ["", "/", "/v1", "/v1/", "/v1/messages", "/v1/messages/"]) {
+    const value = connection(base + suffix, "example", "", "anthropic-messages", "bearer");
+    assert.equal(value.endpoint, base + "/v1/messages");
+  }
+  assert.equal(connection(base + "/messages", "example", "", "anthropic-messages", "bearer").endpoint,
+    base + "/messages");
+  assert.equal(connection(base, "example", "", "anthropic-messages").endpoint, base + "/messages");
+});
+
+test("a personal Anthropic bearer preset never sends both headers or lends its token to another model", async t => {
+  const home = await mkdtemp(join(tmpdir(), "office-bearer-"));
+  t.after(() => rm(home, { recursive:true, force:true }));
+  const dir = join(home, ".config/scoop-office");
+  await mkdir(dir, { recursive:true });
+  await writeFile(join(dir, "ai.json"), JSON.stringify({
+    endpoint:"https://model.example.org/anthropic/", model:"fixture[1m]",
+    protocol:"anthropic-messages", auth:"bearer", key:"preset-only",
+  }));
+  const host = await servePersonalOffice("app/web/web", 0, home);
+  t.after(() => host.close());
+  const origin = "http://127.0.0.1:" + host.address().port;
+  const local = globalThis.fetch;
+  const visits = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    visits.push({url, headers:new Headers(options.headers)});
+    return new Response("data: [DONE]\\n\\n", {headers:{"content-type":"text/event-stream"}});
+  });
+  const post = (model, headers = {}) => local(origin + "/v1/messages", {
+    method:"POST", headers:{"Content-Type":"application/json", origin, ...headers},
+    body:JSON.stringify({model, stream:true}),
+  });
+  await post("fixture");
+  assert.equal(visits[0].url, "https://model.example.org/anthropic/v1/messages");
+  assert.equal(visits[0].headers.get("authorization"), "Bearer preset-only");
+  assert(!visits[0].headers.has("x-api-key"));
+  await post("other");
+  assert(!visits[1].headers.has("authorization"));
+  await post("fixture", {"x-api-key":"browser-only"});
+  assert(!visits[2].headers.has("authorization"));
+  assert.equal(visits[2].headers.get("x-api-key"), "browser-only");
+  assert.equal((await post("fixture", {authorization:"Bearer conflict", "x-api-key":"also"})).status, 400);
+  assert.equal(visits.length, 3);
+});
+
+test("a launcher without a preset serves the app without a default model", async t => {
+  const host = await serveOffice(undefined, "app/web/web");
+  t.after(() => host.close());
+  const origin = "http://127.0.0.1:" + host.address().port;
+  assert.equal((await fetch(origin)).status, 200);
+  const endpoint = origin + "/v1/chat/completions";
+  assert.equal((await fetch(endpoint, {method:"POST", headers:{origin}})).status, 405);
+});
+
+test("Chat and Responses respect an explicit API key and reject conflicting credentials", async t => {
+  const visits = [];
+  const host = await serveOffice("https://model.example.org/v1", "app/web/web");
+  t.after(() => host.close());
+  const origin = "http://127.0.0.1:" + host.address().port;
+  const local = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    visits.push({url, headers:new Headers(options.headers)});
+    return new Response("{}", {headers:{"content-type":"application/json"}});
+  });
+  for (const protocol of ["openai-chat", "openai-responses"]) {
+    const config = connection(origin, "fixture", "local-test", protocol, "x-api-key");
+    assert.equal(config.auth, "x-api-key");
+    assert.throws(() => connection(origin, "fixture", "", protocol, "unknown"));
+    const post = extra => local(config.endpoint, {
+      method:"POST", headers:{"Content-Type":"application/json", origin, "x-api-key":config.key, ...extra},
+      body:JSON.stringify({model:"fixture"}),
+    });
+    assert.equal((await post({})).status, 200);
+    const sample = visits.at(-1);
+    assert.equal(sample.headers.get("x-api-key"), "local-test");
+    assert(!sample.headers.has("authorization"));
+    assert(!sample.headers.has("anthropic-version"));
+    assert.equal((await post({authorization:"Bearer other"})).status, 400);
+  }
+  assert.equal(visits.length, 2);
+});

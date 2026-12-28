@@ -1,9 +1,11 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
+import scoop.document.editor.*
 import scoop.collections.LinkedHashMap
 import scoop.graphics.*
 import scoop.graphics.text.*
 import scoop.office.pptx.*
+import scoop.office.editing.pptxRestyleLabel
 import scoop.text.*
 
 /** Measure the new text in document coordinates. Preserve the original font
@@ -36,34 +38,15 @@ internal fun fitLabel(fonts: FontCollection, shape: PptxShape, original: Double)
     }
     if (shape.font.size == target) return shape
     val ratio = target / deckClamp(shape.font.size, 1.0, 1000.0)
-    return restyledLabel(shape) { f -> f.{size: deckClamp(f.size * ratio, 1.0, 1000.0)} }
+    return pptxRestyleLabel(shape) { f -> f.{size: deckClamp(f.size * ratio, 1.0, 1000.0)} }
 }
 
 internal fun slidePicture(deck: PptxPresentation, bytes: Array<Byte>): PptxShape {
-    val type = if (bytes.size >=
-        4L &&
-        (bytes[0L].toInt() and 255) ==
-        0x89 &&
-        bytes[1L].toInt() ==
-        80 &&
-        bytes[2L].toInt() ==
-        78 &&
-        bytes[3L].toInt() ==
-        71
-    )
-        "image/png"
-    else if (bytes.size >=
-        3L &&
-        (bytes[0L].toInt() and 255) ==
-        255 &&
-        (bytes[1L].toInt() and 255) ==
-        216 &&
-        (bytes[2L].toInt() and 255) ==
-        255
-    )
-        "image/jpeg"
-    else
-        throw IllegalArgumentException(Some("请选择 PNG 或 JPEG 图片"))
+    val type = when (officeImageMime(bytes)) {
+        case Some("image/png") -> "image/png"
+        case Some("image/jpeg") -> "image/jpeg"
+        else -> throw IllegalArgumentException(Some("请选择 PNG 或 JPEG 图片"))
+    }
     return Image
         .decode(bytes)
         .use { bitmap ->

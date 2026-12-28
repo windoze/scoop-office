@@ -1,5 +1,6 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
+import scoop.document.editor.*
 import scoop.document.layout.*
 import scoop.text.*
 import scoop.text.layout.*

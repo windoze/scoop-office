@@ -1,0 +1,130 @@
+package scoop.office.app
+
+import scoop.document.editing.*
+import scoop.json.*
+import scoop.office.editing.*
+import scoop.office.pptx.*
+import scoop.test.*
+
+private const val transactions = scoop.compiler.includeStr("transactions.json")
+
+/** tests/slides.test.mjs uses the same ids, section moves and review window. */
+@Test private class SharedPresentationTransactions {
+    private val vector = Json.parse(transactions)
+    private val ids = vector["pages"]!!
+    private val sections = vector["sections"]!!
+    private val shape = PptxShape(vector["title"]!!.asString(), id = vector["shape"]!!.asLong())
+    private val animation = PptxAnimation(shape.id, vector["effect"]!!.asString())
+    private val notes = vector["notes"]!!.asString()
+    private val author = EditSource(
+        vector["author"]!!.asString(),
+        "writer",
+        ActorKind.Agent,
+        "test"
+    )
+    private val reviewer = EditSource(
+        vector["reviewer"]!!.asString(),
+        "reviewer",
+        ActorKind.Service,
+        "test"
+    )
+
+    @Test fun movesKeepNotesAndEffectsWithThePage() {
+        val pages = Array<PptxSlide>(ids.size) { i ->
+            val group = i / 2L
+            PptxSlide(
+                [shape], id = ids[i].asLong(), notes = notes, animations = [animation],
+                section = PptxSection(sections[group].asString(), group.toString())
+            )
+        }
+        val moves = vector["moves"]!!
+        for (i in 0L..<moves.size) {
+            val entry = moves[i]
+            val doc = DeckSession(PptxPresentation(pages))
+            doc.go(entry["from"]!!.asLong())
+            val id = doc.current.id
+            doc.select(0L)
+            doc.movePage(entry["target"]!!.asLong(), entry["after"]!!.asBoolean())
+            for (j in 0L..<ids.size)
+                assertEquals(entry["order"]!![j].asLong(), doc.deck.slides[j].id)
+            assertEquals(sections[entry["section"]!!.asLong()].asString(), doc.current.section.id)
+            assertEquals(id, doc.current.id)
+            assertEquals(notes, doc.current.notes)
+            assertEquals(animation, doc.current.animations[0L])
+            doc.undo()
+            assertFalse(doc.history.isDirty)
+            assertEquals(id, doc.current.id)
+            doc.redo()
+            doc.remove()
+            assertEquals(0L, doc.current.animations.size)
+            doc.undo()
+            assertEquals(shape.id, doc.current.animations[0L].target)
+        }
+    }
+
+    @Test fun serviceReviewOwnsItsInverseAndLocalReviewSharesTheCanvas() {
+        val doc = DeckSession(PptxPresentation([PptxSlide([shape])]))
+        val writer = doc.connect(author, EditAccess(suggest = true))
+        val desk = doc.connect(reviewer, EditAccess(write = true, review = true))
+        val start = doc.deck
+        val patch = PresentationPatch(start, start.{slides: [doc.current.{notes: notes}]})
+        val first = writer.suggest(1L, 0L, patch).proposal!!
+        val accepted = desk.accept(1L, first)
+        assertEquals(author, accepted.event!!.author)
+        assertEquals(reviewer, accepted.event!!.source)
+        assertEquals(ReviewState.Accepted, first.state)
+        assertFalse(doc.history.canUndo)
+        doc.undo()
+        assertEquals(notes, doc.current.notes)
+        assertTrue(desk.undo(2L).applied)
+        assertFalse(doc.history.isDirty)
+        val second = writer.suggest(2L, writer.revision, patch).proposal!!
+        assertTrue(doc.decide(second, true).applied)
+        assertTrue(doc.history.canUndo)
+        doc.undo()
+        assertFalse(doc.history.isDirty)
+        doc.redo()
+        assertEquals(notes, doc.current.notes)
+    }
+
+    @Test fun proposalExpiresOnlyAfterTheLastRetainedEdit() {
+        val doc = DeckSession(PptxPresentation([PptxSlide([shape])]))
+        val writer = doc.connect(author, EditAccess(suggest = true))
+        val desk = doc.connect(reviewer, EditAccess(write = true, review = true))
+        val patch = PresentationPatch(doc.deck, doc.deck.{slides: [doc.current.{notes: notes}]})
+        val p = writer.suggest(1L, 0L, patch).proposal!!
+        val window = vector["history"]!!
+        for (i in 1L..window["expired"]!!.asLong()) {
+            doc.replace(doc.current.{name: i.toString()})
+            if (i == window["retained"]!!.asLong()) assertEquals(ReviewState.Pending, p.state)
+        }
+        assertEquals(ReviewState.Refresh, p.state)
+        assertEquals(EditCode.HistoryExpired, desk.accept(1L, p).code)
+        assertEquals(EditCode.HistoryExpired, writer.suggestion(1L)!!.code)
+        assertEquals(1L, writer.reviewVersion)
+        assertEquals(80L, doc.history.undoCount)
+    }
+
+    @Test fun removingATargetCannotInvalidateAPeerEffect() {
+        val doc = DeckSession(PptxPresentation([PptxSlide([])]))
+        doc.add(shape)
+        val desk = doc.connect(reviewer, EditAccess(write = true))
+        val item = doc.shape!!
+        val timeline = doc.current.{animations: [animation.{target: item.id}]}
+        assertTrue(
+            desk
+                .submit(
+                    1L,
+                    desk.revision,
+                    PresentationPatch(doc.deck, doc.deck.{slides: [timeline]})
+                )
+                .applied
+        )
+        doc.undo()
+        assertEquals(EditCode.MissingTarget, doc.receipt!!.code)
+        assertEquals(1L, doc.current.shapes.size)
+        assertTrue(desk.undo(2L).applied)
+        doc.undo()
+        assertFalse(doc.history.isDirty)
+    }
+}

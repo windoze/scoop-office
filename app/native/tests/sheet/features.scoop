@@ -1,4 +1,4 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
 import scoop.office.xlsx.*
 import scoop.test.*
@@ -122,7 +122,7 @@ private class SheetFeatureTest {
         val i = p.chartIndex
         b.chart("title", "开支")
         b.chart("bar")
-        b.moveChart(10L, 2L)
+        b.moveDrawing(10L, 2L)
         val d = readXlsx(writeXlsx(b.snapshot())).sheets[0L].drawings[i]
         assertEquals("开支", d.chart!!.title)
         assertEquals("bar", d.chart!!.kind)

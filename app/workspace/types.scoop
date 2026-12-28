@@ -1,0 +1,10 @@
+package scoop.office.app
+
+internal const val officeImportLimit = 134217728L
+
+internal const val workbookSuffix = "sheetlite"
+
+internal const val presentationSuffix = "slidelite"
+
+/** Location captured together with a workbook or presentation snapshot. */
+internal struct OfficePosition(val page: Long = 0L, val row: Long = 0L, val column: Long = 0L)

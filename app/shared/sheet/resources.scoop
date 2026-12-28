@@ -1,0 +1,14 @@
+package scoop.office.app
+
+import scoop.document.editor.Studio
+import scoop.document.view.PrintDocument
+import scoop.office.xlsx.XlsxWorkbook
+
+// The host already owns a font engine and a decoded-image cache.
+internal fun Studio.sheetGraphics(): SheetGraphics {
+    val owner = this
+    return SheetGraphics(layout, renderer, { data -> owner.picture(data) })
+}
+
+internal fun officeWorkbookPrintDocument(studio: Studio, book: XlsxWorkbook): PrintDocument =
+    sheetPrintDocument(studio.sheetGraphics(), book)

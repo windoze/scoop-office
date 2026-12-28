@@ -1,3 +1,6 @@
+import { panelEdit } from "./panel-engine.mjs";
+export { player, timeline } from "./slide-player.mjs";
+
 // The host owns the document and binds each producer to a distinct port.
 // No executable callbacks, DOM handles or original embedded parts cross the port.
 const copy = structuredClone;
@@ -27,111 +30,50 @@ export const defaultTransition = () => ({
   advance: -1,
   click: true,
 });
-export const styles = [
-  {
-    name: "Scoop",
-    heading: "Arial",
-    body: "Arial",
-    colors: [
-      "000000",
-      "FFFFFF",
-      "203444",
-      "F2F5F6",
-      "0A7365",
-      "BD643F",
-      "4866A3",
-      "AA852D",
-      "7064AA",
-      "538EAA",
-      "005EA0",
-      "653988",
-    ],
-  },
-  {
-    name: "海岸",
-    heading: "Georgia",
-    body: "Arial",
-    colors: [
-      "143345",
-      "F3FAFA",
-      "245569",
-      "D7EEEE",
-      "087F89",
-      "F18751",
-      "2476AD",
-      "72AC9D",
-      "9472C0",
-      "DCAF52",
-      "006EC2",
-      "603BA3",
-    ],
-  },
-  {
-    name: "夜幕",
-    heading: "Arial",
-    body: "Arial",
-    colors: [
-      "F4F6FF",
-      "18213B",
-      "D6DCF8",
-      "283558",
-      "80B9FF",
-      "EE9C70",
-      "4FCFBB",
-      "F2CE83",
-      "CFAEFF",
-      "F69FAE",
-      "89D7FF",
-      "F1AEFF",
-    ],
-  },
-  {
-    name: "暖纸",
-    heading: "Georgia",
-    body: "Georgia",
-    colors: [
-      "472A20",
-      "FFF7ED",
-      "804024",
-      "F4EAD8",
-      "BA4728",
-      "366D60",
-      "DEA749",
-      "8B938A",
-      "906E96",
-      "DE8246",
-      "225A83",
-      "813965",
-    ],
-  },
-];
-const counters = new WeakMap();
-export function prepareDeck(doc) {
-  doc.theme ??= copy(styles[0]);
-  let next = counters.get(doc) || { slide: 256, shape: 2 };
-  const reserve = (rows, key) => {
-    const used = new Set();
-    for (const item of rows) if (item.uid) next[key] = Math.max(next[key], item.uid + 1);
-    for (const item of rows) {
-      if (!item.uid || used.has(item.uid)) item.uid = next[key]++;
-      used.add(item.uid);
-    }
+export const { styles, layouts } = panelEdit("presentation", {action:"styles"});
+
+// Media, imported object indexes and DOM identity stay with the host. Only
+// the typed, editable projection crosses the synchronous Wasm boundary.
+const run = data => panelEdit("presentation", data);
+const controllers = new WeakMap();
+const initialized = new WeakSet();
+const dispose = new FinalizationRegistry(session => run({ action:"dispose", session }));
+
+function projection(doc, page) {
+  return {
+    width: doc.width, height: doc.height, theme: doc.theme,
+    slides: (page ? [page] : doc.slides).map(({ shapes, ...slide }) => ({
+      ...slide, shapes: shapes.map(({ image, insertedImage, media, label, ...shape }) => shape),
+    })),
   };
-  reserve(doc.slides, "slide");
-  for (const s of doc.slides) {
-    reserve(s.shapes, "shape");
-    s.transition ??= defaultTransition();
-    s.animations ??= [];
-    s.section ??= "";
-    s.sectionName ??= "";
-    s.layout ??= "cust";
-    s.layoutName ??= "";
+}
+
+export function prepareDeck(doc) {
+  if (initialized.has(doc)) return doc;
+  const ready = run({ action:"prepare", model: projection(doc) });
+  doc.theme ??= ready.theme;
+  doc.width ??= ready.width;
+  doc.height ??= ready.height;
+  for (const [i, page] of doc.slides.entries()) {
+    const { shapes, ...props } = ready.slides[i];
+    Object.assign(page, props);
+    for (const [j, item] of page.shapes.entries()) Object.assign(item, shapes[j]);
   }
-  counters.set(doc, next);
+  initialized.add(doc);
   return doc;
 }
-export function allocate(doc, key) {
-  return counters.get(doc)[key]++;
+
+export function allocate(doc, kind) {
+  return controllers.get(doc)({ action:"allocate", kind }).uid;
+}
+
+export function planSlides(doc, page, command, options = {}) {
+  return controllers.get(doc)({ action:"plan", page, command, ...options });
+}
+
+export function placeShape(doc, item, point) {
+  return run({ action:"place", width:doc.width, height:doc.height,
+    w:item.width, h:item.height, x:point.x, y:point.y });
 }
 
 const metadata = [
@@ -165,73 +107,40 @@ const editable = [
   "placeholder",
   "placeholderIndex",
   "formatted",
+  "flipX",
+  "flipY",
+  "bullet",
 ];
-const rgb = (c) => typeof c === "string" && /^[a-f0-9]{6}$/i.test(c);
-const ms = (n) => Number.isInteger(n) && n >= 0 && n <= 600000;
-function valid(key, v, slide) {
+// Check wire types and browser-only import restrictions here. PresentationEdits
+// validates colors, section continuity, timing and references on the final deck.
+const timing = n => Number.isInteger(n) && n >= 0 && n <= 600000;
+function wellFormed(key, v) {
   switch (key) {
     case "theme":
-      return (
-        v &&
-        typeof v.name === "string" &&
-        typeof v.heading === "string" &&
-        typeof v.body === "string" &&
-        Array.isArray(v.colors) &&
-        v.colors.length === 12 &&
-        v.colors.every(rgb)
-      );
+      return v && ["name","heading","body"].every(k => typeof v[k] === "string") &&
+        Array.isArray(v.colors) && v.colors.length === 12 && v.colors.every(c => typeof c === "string");
     case "transition":
-      return (
-        v &&
-        ["none", "cut", "fade", "wipe", "push", "cover"].includes(v.effect) &&
-        ["l", "r", "u", "d"].includes(v.direction) &&
-        ms(v.duration) &&
-        (v.advance === -1 || ms(v.advance)) &&
-        typeof v.click === "boolean"
-      );
+      return v && typeof v.effect === "string" && v.effect !== "pull" &&
+        ["l","r","u","d"].includes(v.direction) && timing(v.duration) &&
+        (v.advance === -1 || timing(v.advance)) && typeof v.click === "boolean";
     case "animations":
-      return (
-        Array.isArray(v) &&
-        v.every(
-          (f) =>
-            f &&
-            slide.shapes.some((s) => s.uid === f.target) &&
-            ["click", "with", "after"].includes(f.trigger) &&
-            ["appear", "fade", "fly", "wipe", "zoom"].includes(f.effect) &&
-            ms(f.duration) &&
-            f.duration > 0 &&
-            ms(f.delay) &&
-            typeof f.exit === "boolean"
-        )
-      );
-    case "color":
-    case "background":
-      return rgb(v);
-    case "fill":
-    case "stroke":
-      return v === "" || rgb(v);
-    case "x":
-    case "y":
-    case "rotation":
+      return Array.isArray(v) && v.every(f => f && Number.isSafeInteger(f.target) &&
+        typeof f.effect === "string" && typeof f.trigger === "string" &&
+        timing(f.duration) && timing(f.delay) && typeof f.exit === "boolean");
+    case "x": case "y": case "rotation":
       return Number.isFinite(v);
-    case "size":
-    case "width":
-    case "height":
-      return Number.isFinite(v) && v > 0 && v <= 1000000;
-    case "hidden":
-    case "bold":
-    case "italic":
-    case "underline":
-    case "formatted":
+    case "size": case "width": case "height":
+      return Number.isFinite(v) && v > 0;
+    case "hidden": case "bold": case "italic": case "underline":
+    case "formatted": case "flipX": case "flipY":
       return typeof v === "boolean";
     case "placeholderIndex":
-      return Number.isSafeInteger(v) && v >= 0;
-    case "section":
-      return v === "" || (typeof v === "string" && /^\{[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\}$/i.test(v));
+      return Number.isSafeInteger(v);
     default:
       return typeof v === "string";
   }
 }
+
 function fields(doc, scope) {
   // Most edits are a keystroke or gesture on one object. Avoid walking the
   // entire deck (and its media) on every input event.
@@ -261,26 +170,6 @@ function delta(before, after) {
   }
   return changes;
 }
-// A PowerPoint section is a single contiguous run with one shared name.
-// Check the proposed *whole* transaction before mutating any live object.
-function validSections(doc, staged) {
-  if (!staged.some(({ key, op }) => key === "order" || op.field === "section" || op.field === "sectionName"))
-    return true;
-  const patch = new Map(staged.map(({ key, op }) => [key, op.value]));
-  const seen = new Map(),
-    pages = new Map(doc.slides.map((p) => [p.uid, p]));
-  let last = "";
-  for (const uid of patch.get("order") ?? ids(doc.slides)) {
-    const p = pages.get(uid),
-      prefix = "slide/" + uid + "/";
-    const id = (patch.get(prefix + "section") ?? p.section).toUpperCase();
-    const name = patch.get(prefix + "sectionName") ?? p.sectionName;
-    if ((!id && name) || (id && seen.has(id) && (last !== id || seen.get(id) !== name))) return false;
-    if (id) seen.set(id, name);
-    last = id;
-  }
-  return true;
-}
 function structuralField(doc, op, page) {
   const shape = op.field === "shape",
     uid = shape ? op.shape : op.slide;
@@ -300,13 +189,14 @@ function structuralField(doc, op, page) {
     s.uid >= 2 &&
     s.uid <= 0xfffffffe &&
     ["text", "shape", "rectangle", "ellipse", "line", "table", "roundRect", "rect"].includes(s.kind) &&
+    (s.name === undefined || typeof s.name === "string") &&
+    (s.bullets === undefined || typeof s.bullets === "boolean") &&
     Object.keys(s).every(
       (k) => ["uid", "kind", "name", "flipX", "flipY", "bullets"].includes(k) || editable.includes(k)
     ) &&
-    editable.every((k) => s[k] === undefined || valid(k, s[k], page)) &&
-    ["x", "y", "width", "height"].every((k) => valid(k, s[k], page));
+    editable.every((k) => s[k] === undefined || wellFormed(k, s[k])) &&
+    ["x", "y", "width", "height"].every((k) => wellFormed(k, s[k]));
   return {
-    position: at,
     get: () => items.find((v) => v.uid === uid) ?? null,
     check(v) {
       if (v === null) return at >= 0 && (shape || items.length > 1);
@@ -322,7 +212,7 @@ function structuralField(doc, op, page) {
         v.shapes.every(checkShape) &&
         new Set(ids(v.shapes)).size === v.shapes.length &&
         Object.keys(v).every((k) => ["uid", "shapes", ...metadata].includes(k)) &&
-        metadata.every((k) => v[k] === undefined || valid(k, v[k], v))
+        metadata.every((k) => v[k] === undefined || wellFormed(k, v[k]))
       );
     },
     set(v) {
@@ -358,7 +248,7 @@ function locate(doc, op) {
   const target = s || p || doc;
   return {
     get: () => target[field],
-    check: (v) => valid(field, v, p),
+    check: (v) => wellFormed(field, v),
     set: (v) => {
       target[field] = copy(v);
     },
@@ -391,6 +281,72 @@ function advice(code) {
   }
 }
 
+// Hold only detached view objects needed for replay. In particular, a shape
+// that returns on undo must recover its import index or pasted image.
+function objects(doc) {
+  const result = new Map();
+  for (const page of doc.slides) {
+    result.set(page.uid, page);
+    for (const shape of page.shapes) result.set(page.uid + "/" + shape.uid, shape);
+  }
+  return result;
+}
+
+// Reconcile the committed inverse by stable id without replacing objects held
+// by a selection or a text field. Optional wire properties stay optional.
+function adopt(doc, merged, previous, detached) {
+  const live = objects(doc);
+  const keys = new Map(previous.changes.map(c => [c.target, c]));
+  function sync(target, source, prefix, names) {
+    for (const name of names) {
+      const change = keys.get(prefix + name);
+      if (!change) continue;
+      if (change.before === undefined) delete target[name];
+      else target[name] = source[name] ?? change.before;
+    }
+  }
+  sync(doc, merged, "", ["theme"]);
+  const pages = merged.slides.map(page => {
+    const p = live.get(page.uid);
+    if (!p) return detached.get(page.uid);
+    const key = "slide/" + page.uid + "/";
+    sync(p, page, key, metadata);
+    const shapes = page.shapes.map(shape => {
+      const id = p.uid + "/" + shape.uid;
+      const item = live.get(id);
+      if (!item) return detached.get(id);
+      sync(item, shape, key + "shape/" + shape.uid + "/", editable);
+      return item;
+    });
+    p.shapes.splice(0, p.shapes.length, ...shapes);
+    return p;
+  });
+  doc.slides.splice(0, doc.slides.length, ...pages);
+}
+
+// Local input callbacks run synchronously. A rejected batch must leave the
+// document untouched, including the arrays held by the canvas and outline.
+function rollback(doc, scope) {
+  if (scope) {
+    const {target, keys} = scope;
+    const prior = Object.fromEntries(keys.map(k => [k, target[k]]));
+    return () => Object.assign(target, prior);
+  }
+  const pages = doc.slides.slice(), theme = doc.theme;
+  const entries = pages.map(page => ({
+    page, values:{...page}, shapes:page.shapes.slice(), items:page.shapes.map(item => ({...item}))
+  }));
+  return () => {
+    doc.theme = theme;
+    doc.slides.splice(0, doc.slides.length, ...pages);
+    for (const {page, values, shapes, items} of entries) {
+      Object.assign(page, values);
+      page.shapes.splice(0, page.shapes.length, ...shapes);
+      shapes.forEach((item, i) => Object.assign(item, items[i]));
+    }
+  };
+}
+
 export class SlideSources {
   #pending = new Map();
   #closed = false;
@@ -402,6 +358,7 @@ export class SlideSources {
   #listeners = new Set();
   #settle(p, result, state) {
     this.#pending.delete(p.id);
+    this.#ids.delete(p.id);
     const row = {
       ...copy(result),
       proposal: p.id,
@@ -419,29 +376,64 @@ export class SlideSources {
     for (const listener of this.#listeners) queueMicrotask(() => listener(row));
     return row;
   }
-  close() {
-    this.#closed = true;
-    this.revoke();
-  }
-  revoke() {
-    this.#epoch++;
-    this.#used.clear();
-    for (const p of this.#pending.values())
-      this.#settle(p, { code: "Disconnected", revision: this.revision, applied: false }, "Cancelled");
-    this.#listeners.clear();
-  }
-  #expire() {
-    for (const p of this.#pending.values())
-      if (p.base < this.revision - this.#log.length)
-        this.#settle(
-          p,
-          { code: "HistoryExpired", revision: this.revision, applied: false, advice: "Refresh" },
-          "Refresh"
-        );
-  }
+  #session = crypto.randomUUID();
+  #ports = new Set();
+  #ids = new Map();
+  #detached = new Map();
   #log = [];
+  #boundary;
+  #tickets = new Map();
   #saved;
   #dirty = new Set();
+  #used = new Set();
+  #model;
+  #notify;
+  #blocked;
+  #serial = 0;
+  #canvas = 0;
+
+  constructor(model, notify = () => {}, blocked = () => false) {
+    this.#model = prepareDeck(model);
+    this.#notify = notify;
+    this.#blocked = blocked;
+    this.#command({action:"open", model:projection(model)});
+    controllers.set(model, data => this.#command(data));
+    dispose.register(this, this.#session, this);
+    this.markSaved();
+  }
+  #command(data) {
+    return run({...data, session:this.#session});
+  }
+  close() {
+    if (this.#closed) return;
+    this.revoke();
+    this.#closed = true;
+    this.#command({action:"dispose"});
+    controllers.delete(this.#model);
+    dispose.unregister(this);
+  }
+  revoke() {
+    for (const close of this.#ports) close();
+    this.#epoch++;
+    this.#used.clear();
+    this.#listeners.clear();
+  }
+  #review(result, proposal, receipt) {
+    for (const decision of result.decisions || []) {
+      if (proposal && this.#ids.get(proposal.id) === decision.id) {
+        this.#settle(proposal, receipt, decision.state);
+        continue;
+      }
+      for (const [key, id] of this.#ids) {
+        if (id !== decision.id) continue;
+        const code = decision.code;
+        this.#settle(this.#pending.get(key), {
+          code, revision:this.revision, applied:false, advice:advice(code),
+        }, decision.state);
+        break;
+      }
+    }
+  }
   markSaved() {
     this.#saved = fields(this.#model);
     this.#dirty.clear();
@@ -449,75 +441,63 @@ export class SlideSources {
   get dirty() {
     return this.#dirty.size > 0;
   }
-  #used = new Set();
-  #model;
-  #notify;
-  #blocked;
-  #serial = 0;
-  constructor(model, notify = () => {}, blocked = () => false) {
-    this.#model = prepareDeck(model);
-    this.#notify = notify;
-    this.#blocked = blocked;
-    this.markSaved();
-  }
   get revision() {
     return this.#serial;
   }
-  #record(source, changes, intent, sequence, base, compensates = 0) {
-    const event = { source, revision: ++this.#serial, base, sequence, changes, intent, compensates };
+  #record(source, changes, intent, sequence, result, originals) {
+    const {revision, base, compensates} = result;
+    this.#serial = revision;
+    const event = { source, revision, base, sequence, changes, intent, compensates };
     for (const { target, after } of changes) {
       if (same(this.#saved.get(target), after)) this.#dirty.delete(target);
       else this.#dirty.add(target);
     }
+    if (originals) {
+      for (const key of objects(this.#model).keys()) originals.delete(key);
+      if (originals.size) this.#detached.set(revision, originals);
+    }
     this.#log.push(event);
-    if (this.#log.length > 256) this.#log.shift();
+    if (this.#log.length > 256) {
+      // An inverse based exactly on oldestBase is still valid. Its event
+      // has just left read(), but replay still needs its host object identity.
+      this.#detached.delete(this.#boundary?.revision);
+      this.#tickets.delete(this.#boundary?.revision);
+      this.#boundary = this.#log.shift();
+    }
     return event;
   }
-  #conflict(base, keys) {
-    const through = new Map();
-    for (const e of this.#log)
-      if (e.revision > base) {
-        if (!e.compensates || !through.delete(e.compensates)) through.set(e.revision, e);
-      }
-    return [...through.values()].find((e) => e.changes.some((c) => keys.some((k) => overlaps(c.target, k))))
-      ?.revision;
-  }
-  #canReplay(previous) {
-    if (
-      previous.revision < this.revision - this.#log.length ||
-      this.#conflict(
-        previous.revision,
-        previous.changes.map((c) => c.target)
-      )
-    )
-      return false;
-    // Removing an object on undo must not orphan a collaborator's effect.
-    for (const change of previous.changes) {
-      const order = /^slide\/(\d+)\/order$/.exec(change.target);
-      if (!order || !Array.isArray(change.before)) continue;
-      const page = this.#model.slides.find((p) => p.uid === Number(order[1]));
-      if (!page) continue;
-      const timeline = previous.changes.find((c) => c.target === "slide/" + page.uid + "/animations");
-      if ((timeline ? timeline.before : page.animations)?.some((f) => !change.before.includes(f.target)))
-        return false;
-    }
-    return true;
+  #replay(result) {
+    const previous = this.#log.find(e => e.revision === result.compensates) ?? this.#boundary;
+    adopt(this.#model, result.model, previous, this.#detached.get(result.compensates));
   }
   local(action, intent = "change", previous, scope) {
-    if (previous && !this.#canReplay(previous)) return;
+    if (this.#closed || this.#blocked()) return;
+    // A shape-array replacement is structural, even if it came from patch().
+    if (scope?.keys?.includes("shapes")) scope = undefined;
     const before = fields(this.#model, scope);
-    action();
+    const originals = scope ? undefined : objects(this.#model);
+    const data = {port:"canvas", sequence:this.#canvas + 1, base:this.revision};
+    let result;
+    if (previous) {
+      result = this.#command({...data, action:intent, expected:previous.revision});
+      if (result.code !== "Applied") return;
+      this.#replay(result);
+    } else {
+      const restore = rollback(this.#model, scope);
+      try {
+        action();
+        result = this.#command({...data, action:"submit", single:!!scope,
+          model:projection(this.#model, scope?.page)});
+      } finally {
+        if (result?.code !== "Applied") restore();
+      }
+      if (result.code !== "Applied") return;
+    }
+    this.#canvas++;
     const changes = delta(before, fields(this.#model, scope));
-    if (!changes.length) return;
-    const event = this.#record(
-      { actor: "local", instance: "canvas", origin: "web" },
-      changes,
-      intent,
-      0,
-      this.revision,
-      previous?.revision
-    );
-    this.#expire();
+    const event = this.#record({ actor:"local", instance:"canvas", origin:"web" },
+      changes, intent, 0, result, originals);
+    this.#review(result);
     return event;
   }
   connect(source, { write = false, suggest = false, review = false, scope, onReview } = {}) {
@@ -544,9 +524,8 @@ export class SlideSources {
     const name = JSON.stringify([source.actor, source.instance]);
     if (this.#used.has(name)) throw Error("Instance in use");
     this.#used.add(name);
+    const port = crypto.randomUUID();
     const actor = copy(source),
-      history = [],
-      forward = [],
       accepted = new Map();
     const drafts = new Map();
     let serial = 0,
@@ -566,20 +545,25 @@ export class SlideSources {
     const receive = (e) => {
       if (observe(e)) onReview(copy(e));
     };
+    this.#command({action:"connect", port, source:{ actor:actor.actor, kind:actor.kind || "" },
+      write:!!write, suggest:!!suggest, review:!!review});
     if (onReview) this.#listeners.add(receive);
-    const submit = (
-      sequence,
-      base,
-      ops,
-      intent = "change",
-      previous,
-      proposal,
-      reads = [],
-      fromWorkspace = false
-    ) => {
+    let ownsTicket = false;
+    const close = () => {
+      if (!open) return;
+      open = false;
+      this.#listeners.delete(receive);
+      this.#ports.delete(close);
+      // An accepted proposal remains undoable from the workspace after its
+      // reviewer disconnects. The public producer loses all access immediately.
+      this.#review(this.#command({action: ownsTicket ? "cancel" : "close", port}));
+    };
+    this.#ports.add(close);
+    const submit = (sequence, base, ops, intent = "change", reads = [], proposal, workspaceTicket) => {
       const fail = (code, extra = {}) => failure(code, { sequence, base, ...extra });
-      if (this.#closed || (!live() && !fromWorkspace)) return fail("Disconnected");
+      if (this.#closed || (!live() && !workspaceTicket)) return fail("Disconnected");
       const proposing = intent === "suggest";
+      const replay = intent === "undo" || intent === "redo";
       if (this.#blocked() || (proposing ? !suggest : !write)) return fail("NoPermission");
       let signature;
       try {
@@ -591,201 +575,154 @@ export class SlideSources {
       if (!Number.isSafeInteger(sequence) || sequence < 1) return fail("SequenceGap");
       if (sequence <= priorSerial) {
         const prior = (proposing ? drafts : accepted).get(sequence);
-        return !prior
-          ? fail("ReceiptExpired")
-          : same(prior.signature, signature)
-            ? { ...copy(prior.result), replayed: true }
-            : fail("ReusedSequence");
+        return !prior ? fail("ReceiptExpired")
+          : same(prior.signature, signature) ? { ...copy(prior.result), replayed:true }
+          : fail("ReusedSequence");
       }
       if (sequence !== priorSerial + 1) return fail("SequenceGap");
-      if (!Number.isSafeInteger(base) || base < 0) return fail("InvalidRange");
-      if (base > this.revision) return fail("FutureRevision");
-      if (base < this.revision - this.#log.length) return fail("HistoryExpired");
-      if (!Array.isArray(ops) || !ops.length) return fail("NoChange");
-      if (!Array.isArray(reads) || reads.length > 4096 || ops.length > 4096) return fail("InvalidRange");
-      const dependencies = copy(reads);
-      if (proposing)
-        for (const op of ops)
-          if (op?.field === "notes") {
-            const page = this.#model.slides.find((p) => p.uid === op.slide);
-            for (const s of page?.shapes || [])
-              if (
-                typeof s.text === "string" &&
-                s.kind !== "line" &&
-                s.kind !== "picture" &&
-                s.kind !== "object"
-              )
-                dependencies.push({ slide: page.uid, shape: s.uid, field: "text", expected: s.text });
+      const request = {
+        action: intent === "change" ? "submit" : intent, port, sequence, base,
+        id: proposal && this.#ids.get(proposal.id), expected: workspaceTicket?.revision,
+      };
+      const model = this.#model;
+      const staged = [], dependencies = [];
+      let mismatch;
+      if (!replay && !proposal) {
+        if (!Number.isSafeInteger(base) || base < 0) return fail("InvalidRange");
+        if (base > this.revision) return fail("FutureRevision");
+        if (base < this.revision - this.#log.length) return fail("HistoryExpired");
+        if (!Array.isArray(ops) || !ops.length) return fail("NoChange");
+        if (!Array.isArray(reads) || reads.length > 4096 || ops.length > 4096) return fail("InvalidRange");
+        dependencies.push(...copy(reads));
+        if (proposing) for (const op of ops) {
+          if (op?.field !== "notes") continue;
+          const page = model.slides.find(p => p.uid === op.slide);
+          for (const s of page?.shapes || []) {
+            if (!["line","picture","object"].includes(s.kind) && typeof s.text === "string")
+              dependencies.push({slide:page.uid, shape:s.uid, field:"text", expected:s.text});
           }
-      for (const dep of dependencies) {
-        if (!dep?.field || !permits(keyOf(dep))) return fail("NoPermission");
-        const live = locate(this.#model, dep);
-        if (
-          !live ||
-          this.#conflict(base, [keyOf(dep)]) ||
-          (Object.hasOwn(dep, "expected") && !same(dep.expected, live.get()))
-        )
-          return fail("PreconditionFailed", { target: keyOf(dep), dependency: true });
-        dep.expected = copy(live.get());
-      }
-      const structure = ops.some(structural);
-      const staged = [],
-        keys = [];
-      for (const op of ops) {
-        if (!op || !permits(keyOf(op))) return fail("NoPermission");
-        const target = locate(this.#model, op);
-        if (!target) return fail("MissingTarget");
-        const key = keyOf(op),
-          before = copy(target.get());
-        const conflictRevision = this.#conflict(base, [key]);
-        if (conflictRevision) return fail("Overlap", { target: key, before, conflictRevision });
-        if (
-          keys.some((k) => overlaps(k, key)) ||
-          (!(previous && (op.value === undefined || structural(op))) &&
-            !(structure && op.field === "animations") &&
-            !target.check(op.value))
-        )
-          return fail("InvalidRange", { target: key, before });
-        if (Object.hasOwn(op, "expected") && !same(op.expected, before))
-          return fail("PreconditionFailed", { target: key, before });
-        keys.push(key);
-        if (!same(op.value, before)) staged.push({ target, key, op, before });
-      }
-      if (!staged.length) return fail("NoChange");
-      if (structure) {
-        const preview = copy(this.#model);
-        for (const { op } of staged) {
-          const t = locate(preview, op);
-          if (!t || (op.field === "order" && !t.check(op.value))) return fail("InvalidRange");
-          t.set(op.value);
         }
-        if (
-          !preview.slides.length ||
-          !preview.slides.some((s) => !s.hidden) ||
-          preview.slides.some((p) => !valid("animations", p.animations ?? [], p)) ||
-          !validSections(preview, [{ key: "order", op: { field: "order", value: ids(preview.slides) } }])
-        )
+        for (const dep of dependencies) {
+          if (!dep?.field || !permits(keyOf(dep))) return fail("NoPermission");
+          const target = locate(model, dep);
+          if (!target || (Object.hasOwn(dep,"expected") && !same(dep.expected,target.get())))
+            return fail("PreconditionFailed", {target:keyOf(dep), dependency:true});
+          dep.expected = copy(target.get());
+        }
+        request.reads = dependencies.map(keyOf);
+        request.checks = [];
+        const single = ops.every(op => op?.slide && op.slide === ops[0].slide && op.field !== "slide");
+        const page = single && model.slides.find(p => p.uid === ops[0].slide);
+        request.single = !!page;
+        const candidate = projection(model, page || undefined);
+        for (const op of ops) {
+          if (!op || !permits(keyOf(op))) return fail("NoPermission");
+          const target = locate(model, op);
+          if (!target) return fail("MissingTarget");
+          const key = keyOf(op), before = copy(target.get());
+          const edit = locate(candidate, op);
+          if (!edit || request.checks.some(k => overlaps(k,key)) || !edit.check(op.value))
+            return fail("InvalidRange", {target:key, before});
+          request.checks.push(key);
+          if (Object.hasOwn(op,"expected") && !same(op.expected,before))
+            mismatch = {target:key, before};
+          if (same(before, op.value)) continue;
+          edit.set(op.value);
+          staged.push({target:key, before, after:copy(op.value)});
+        }
+        if (ops.some(structural) && !candidate.slides.some(p => !p.hidden) &&
+            (!page || !model.slides.some(p => p !== page && !p.hidden)))
           return fail("InvalidRange");
+        request.mismatch = !!mismatch;
+        request.model = candidate;
       }
-      if (!validSections(this.#model, staged)) return fail("InvalidRange", { target: "sections" });
-      if (proposing) {
-        if (this.#pending.size >= 256) return fail("QueueFull");
+      let result;
+      try {
+        result = this.#command(request);
+      } catch {
+        return fail("InvalidRange");
+      }
+      if (result.code === "PendingReview") {
         const proposed = {
-          id: crypto.randomUUID(),
-          source: actor,
-          base,
-          operations: copy(ops),
-          dependencies,
-          changes: staged.map(({ key, before, op }) => ({ target: key, before, after: copy(op.value) })),
+          id:crypto.randomUUID(), source:actor, base,
+          operations:copy(ops), dependencies, changes:staged
         };
+        this.#ids.set(proposed.id, result.id);
         this.#pending.set(proposed.id, proposed);
-        const result = fail("PendingReview", { proposal: copy(proposed) });
-        drafts.set(++draftSerial, { signature, result: copy(result) });
+        const reply = fail("PendingReview", {proposal:copy(proposed)});
+        drafts.set(++draftSerial, {signature, result:copy(reply)});
         this.#drafts.set(proposed.id, drafts.get(draftSerial));
         drafts.delete(draftSerial - 256);
-        return result;
+        return reply;
       }
-      const original = structure ? fields(this.#model) : null;
-      for (const { target, op } of staged) target.set(op.value);
-      if (structure) prepareDeck(this.#model);
-      const changes = staged.map(({ target, key, before }) => ({
-        target: key,
-        before,
-        after: copy(target.get()),
-      }));
-      const event = this.#record(
-        actor,
-        structure ? delta(original, fields(this.#model)) : changes,
-        intent,
-        ++serial,
-        base,
-        previous?.revision
-      );
+      if (result.code !== "Applied") {
+        if (mismatch && result.code === "NoChange") return fail("PreconditionFailed", mismatch);
+        const conflict = result.conflictRevision && this.#log.find(e => e.revision === result.conflictRevision);
+        const key = conflict?.changes.find(c => ops?.some(op => overlaps(keyOf(op), c.target)))?.target;
+        const target = key && ops.find(op => overlaps(keyOf(op), key));
+        const reply = fail(result.code, {
+          ...(conflict && {conflictRevision:conflict.revision}),
+          ...(target && {target:keyOf(target), before:copy(locate(model,target)?.get())}),
+        });
+        this.#review(result, proposal, {...reply, source:actor});
+        return reply;
+      }
+      const original = fields(model), originals = objects(model);
+      if (replay) this.#replay(result);
+      else {
+        for (const op of ops) locate(model, op).set(op.value);
+        if (ops.some(structural)) {
+          // Newly inserted pages may omit optional metadata.
+          for (const p of model.slides) {
+            p.transition ??= defaultTransition();
+            p.animations ??= [];
+            p.section ??= "";
+            p.sectionName ??= "";
+            p.layout ??= "cust";
+            p.layoutName ??= "";
+          }
+        }
+      }
+      const event = this.#record(actor, delta(original,fields(model)), intent, ++serial, result, originals);
       if (proposal) {
         event.author = proposal.source;
         event.proposal = proposal.id;
-        this.#settle(proposal, { applied: true, code: "Applied", advice: "Done", ...event }, "Accepted");
       }
-      this.#expire();
-      const stack = intent === "undo" ? forward : history;
-      const ticket = proposal ? { undone: false } : previous?.ticket;
-      stack.push({
-        ticket,
-        revision: event.revision,
-        ops: staged
-          .map(({ op, before, target }) => ({
-            ...copy(op),
-            ...(structural(op) && target.position >= 0 ? { index: target.position } : {}),
-            value: before,
-            expected: copy(target.get()),
-          }))
-          .reverse(),
-      });
-      if (stack.length > 80) stack.shift();
-      if (previous) (intent === "undo" ? history : forward).pop();
-      else forward.length = 0;
-      const result = { applied: true, code: "Applied", advice: "Done", ...copy(event) };
-      accepted.set(serial, { signature, result: copy(result) });
+      const reply = { applied:true, code:"Applied", advice:"Done", ...copy(event) };
+      this.#review(result, proposal, reply);
+      accepted.set(serial, {signature, result:copy(reply)});
       accepted.delete(serial - 256);
+      const ticket = proposal ? {} : this.#tickets.get(event.compensates);
       if (ticket) {
+        ownsTicket = true;
         ticket.undone = intent === "undo";
-        ticket.run = (redo) => {
-          const branch = redo ? forward : history;
-          const top = branch.at(-1);
-          if (top?.ticket !== ticket || ticket.undone !== redo) return false;
-          return submit(serial + 1, top.revision, top.ops, redo ? "redo" : "undo", top, undefined, [], true)
-            .applied;
-        };
+        ticket.revision = event.revision;
+        ticket.run = redo => ticket.undone === redo &&
+          submit(serial + 1, undefined, undefined, redo ? "redo" : "undo", [], undefined, ticket).applied;
+        this.#tickets.set(event.revision, ticket);
       }
-      this.#notify(copy(result), ticket, fromWorkspace);
-      return result;
+      this.#notify(copy(reply), ticket, !!workspaceTicket);
+      return reply;
     };
-    // Re-validate the original request against current content before approval.
-    // The reviewer's undo stack owns the resulting commit.
     const decide = (id, n, approve) => {
       if (!live()) return failure("Disconnected");
       if (!review || this.#blocked() || (approve && !write)) return failure("NoPermission");
       if (approve && n <= serial) {
         const prior = accepted.get(n)?.result;
         if (!prior) return failure("ReceiptExpired");
-        return prior.proposal === id ? { ...copy(prior), replayed: true } : failure("ReusedSequence");
+        return prior.proposal === id ? {...copy(prior), replayed:true} : failure("ReusedSequence");
       }
       const proposal = this.#pending.get(id);
       if (!proposal)
         return this.#outcomes.get(id)?.state === "Refresh"
-          ? failure(this.#outcomes.get(id).code)
-          : failure("UnknownProposal");
-      if (
-        !proposal.operations.every((op) => permits(keyOf(op))) ||
-        !proposal.dependencies.every((op) => permits(keyOf(op)))
-      )
+          ? failure(this.#outcomes.get(id).code) : failure("UnknownProposal");
+      if (![...proposal.operations, ...proposal.dependencies].every(op => permits(keyOf(op))))
         return failure("NoPermission");
-      if (approve) {
-        const result = submit(
-          n,
-          proposal.base,
-          proposal.operations,
-          "accept",
-          undefined,
-          proposal,
-          proposal.dependencies
-        );
-        if (
-          result.dependency ||
-          ["HistoryExpired", "MissingTarget", "PreconditionFailed", "Overlap", "InvalidRange"].includes(
-            result.code
-          )
-        )
-          this.#settle(proposal, { ...result, source: actor }, "Refresh");
-        return result;
-      }
-      return copy(this.#settle(proposal, failure("Rejected", { source: actor }), "Rejected"));
-    };
-    const replay = (n, stack, intent) => {
-      if (n <= serial && accepted.get(n)?.result.intent === intent)
-        return { ...copy(accepted.get(n).result), replayed: true };
-      const top = stack.at(-1);
-      return top ? submit(n, top.revision, top.ops, intent, top) : failure("NoHistory");
+      if (approve) return submit(n, proposal.base, proposal.operations, "accept", proposal.dependencies, proposal);
+      const result = this.#command({action:"reject", port, id:this.#ids.get(id)});
+      const reply = failure(result.code,{source:actor});
+      this.#review(result,proposal,reply);
+      return copy(this.#outcomes.get(id) ?? reply);
     };
     return {
       get nextSequence() {
@@ -828,7 +765,7 @@ export class SlideSources {
           events: copy(restrict(this.#log.filter((e) => e.revision > base))),
         };
       },
-      suggest: (n, base, ops, reads) => submit(n, base, ops, "suggest", undefined, undefined, reads),
+      suggest: (n, base, ops, reads) => submit(n, base, ops, "suggest", reads),
       suggestion: (n) => (live() ? copy(drafts.get(n)?.result) : null),
       pending: () =>
         live() && review
@@ -840,173 +777,10 @@ export class SlideSources {
           : [],
       accept: (n, id) => decide(id, n, true),
       reject: (id) => decide(id, 0, false),
-      submit: (n, base, ops, reads) => submit(n, base, ops, "change", undefined, undefined, reads),
-      undo: (n) => (live() ? replay(n, history, "undo") : failure("Disconnected")),
-      redo: (n) => (live() ? replay(n, forward, "redo") : failure("Disconnected")),
-      close: () => {
-        if (!live()) return;
-        open = false;
-        this.#listeners.delete(receive);
-        for (const p of this.#pending.values())
-          if (owns(p)) this.#settle(p, failure("Disconnected"), "Cancelled");
-      },
+      submit: (n, base, ops, reads) => submit(n, base, ops, "change", reads),
+      undo: n => submit(n, undefined, undefined, "undo"),
+      redo: n => submit(n, undefined, undefined, "redo"),
+      close,
     };
   }
-}
-
-// Presentation state belongs to the view. Replaying and leaving do not dirty a deck.
-export function timeline(page) {
-  let group = 0,
-    start = 0,
-    end = 0;
-  return page.animations.map((f) => {
-    if (f.trigger === "click") {
-      group++;
-      start = 0;
-    } else if (f.trigger === "after") start = end;
-    start += Math.max(0, f.delay);
-    end = start + Math.max(1, f.duration);
-    return { ...f, group, start, end };
-  });
-}
-export function player(frame, canvas, current, advance) {
-  let timer,
-    animations = [],
-    previous,
-    group = 0,
-    last = 0,
-    deadline = 0,
-    remaining = 0,
-    paused = false;
-  function cancel() {
-    clearTimeout(timer);
-    deadline = remaining = 0;
-    paused = false;
-    for (const anim of animations) anim.cancel();
-    animations = [];
-    previous?.remove();
-    previous = undefined;
-  }
-  function animate(node, keyframes, duration, delay = 0) {
-    const anim = node.animate(keyframes, {
-      duration: Math.min(600000, Math.max(1, duration)),
-      delay,
-      fill: "both",
-      easing: "ease-out",
-    });
-    animations.push(anim);
-    return anim;
-  }
-  function draw(old, settled = false) {
-    cancel();
-    const page = current(),
-      t = page.transition;
-    const plan = timeline(page);
-    last = plan.at(-1)?.group ?? 0;
-    group = Math.min(group, last);
-    const duration = group === 0 && !settled && !["none", "cut"].includes(t.effect) ? t.duration : 0;
-    if (duration > 0) {
-      const dir = t.direction;
-      const x = dir === "l" ? 100 : dir === "r" ? -100 : 0,
-        y = dir === "u" ? 100 : dir === "d" ? -100 : 0;
-      if (old) {
-        previous = old;
-        frame.prepend(old);
-        Object.assign(old.style, { position: "absolute", inset: 0, pointerEvents: "none" });
-        if (t.effect === "push")
-          animate(old, [{ translate: "0 0" }, { translate: -x + "% " + -y + "%" }], duration);
-      }
-      const from =
-        t.effect === "wipe"
-          ? {
-              clipPath: {
-                l: "inset(0 0 0 100%)",
-                r: "inset(0 100% 0 0)",
-                u: "inset(100% 0 0 0)",
-                d: "inset(0 0 100% 0)",
-              }[dir],
-            }
-          : ["cover", "push"].includes(t.effect)
-            ? { translate: x + "% " + y + "%" }
-            : { opacity: 0 };
-      const a = animate(canvas, [from, { opacity: 1, clipPath: "inset(0)", translate: "0 0" }], duration);
-      a.onfinish = () => old?.remove();
-    }
-    let wait = duration;
-    for (const [i, item] of page.shapes.entries()) {
-      const node = canvas.children[i];
-      if (!node) continue;
-      const effects = plan.filter((f) => f.target === item.uid);
-      let visible = !effects.length || effects[0].exit;
-      for (const f of effects) {
-        if (f.group < group || (settled && f.group === group)) {
-          visible = !f.exit;
-          continue;
-        }
-        if (f.group !== group) continue;
-        const delay = duration + f.start;
-        wait = Math.max(wait, duration + f.end);
-        const hide = {
-          appear: { opacity: 0 },
-          fade: { opacity: 0 },
-          zoom: { scale: "0" },
-          fly: { translate: -item.x - item.width + "px 0" },
-          wipe: { clipPath: "inset(0 100% 0 0)" },
-        }[f.effect] ?? { opacity: 0 };
-        const normal = { opacity: 1, scale: "1", translate: "0px 0", clipPath: "inset(0)" };
-        const hidden = { ...normal, ...hide };
-        const first = f.exit ? normal : hidden,
-          second = f.exit ? hidden : normal;
-        const a = animate(
-          node,
-          [
-            { ...first, visibility: "visible" },
-            { ...second, visibility: f.exit ? "hidden" : "visible" },
-          ],
-          f.effect === "appear" ? 1 : f.duration,
-          delay
-        );
-        a.effect.updateTiming({ fill: "forwards" });
-      }
-      node.style.visibility = visible ? "visible" : "hidden";
-    }
-    if (group === last && t.advance >= 0) {
-      const ms = wait + Math.max(1, t.advance);
-      deadline = performance.now() + ms;
-      timer = setTimeout(advance, ms);
-    }
-  }
-  return {
-    pause(enabled) {
-      if (enabled === paused) return;
-      paused = enabled;
-      for (const item of animations) if (item.playState !== "finished") enabled ? item.pause() : item.play();
-      if (enabled) {
-        clearTimeout(timer);
-        if (deadline) remaining = Math.max(1, deadline - performance.now());
-      } else if (remaining) {
-        deadline = performance.now() + remaining;
-        timer = setTimeout(advance, remaining);
-      }
-    },
-    cancel,
-    enter(old) {
-      group = 0;
-      draw(old);
-    },
-    update() {
-      const resumePaused = paused;
-      draw(null, true);
-      if (resumePaused) this.pause(true);
-    },
-    get clickable() {
-      return group < last || current().transition.click;
-    },
-    step(dir) {
-      if (group + dir < 0 || group + dir > last) return false;
-      group += dir;
-      draw(null, dir < 0);
-      return true;
-    },
-  };
 }

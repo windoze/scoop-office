@@ -9,7 +9,7 @@ function messages(call) {
       stop_reason:null, usage:{input_tokens:5, output_tokens:1}}},
     {type:"content_block_start", index:0, content_block:start},
     {type:"content_block_delta", index:0, delta:call ?
-      {type:"input_json_delta", partial_json:JSON.stringify(call.args)} : {type:"text_delta", text:"读稿完成"}},
+      {type:"input_json_delta", partial_json:call.args ? JSON.stringify(call.args) : ""} : {type:"text_delta", text:"读稿完成"}},
     {type:"content_block_stop", index:0},
     {type:"message_delta", delta:{stop_reason:call ? "tool_use" : "end_turn"}, usage:{output_tokens:4}},
     {type:"message_stop"},
@@ -48,7 +48,11 @@ export default async function providers(page, root) {
     const body = JSON.parse(Buffer.concat(parts));
     const count = visits.filter(item => item.path === req.url).length;
     visits.push({path:req.url, headers:req.headers, body});
-    const call = count === 0 ? {name:"doc_read", args:{view:"selection"}} : null;
+    // Some Messages gateways send an empty delta after the initial input:{}.
+    const gateway = req.url.endsWith("/messages") && req.headers.authorization;
+    const call = !body.tools?.length ? null : gateway
+      ? (body.messages.length === 1 ? {name:"doc_read"} : null)
+      : (count === 0 ? {name:"doc_read", args:{view:"selection"}} : null);
     res.writeHead(200, {"Content-Type":"text/event-stream"});
     for (const event of (req.url.endsWith("/messages") ? messages : responses)(call))
       res.write("event: " + event.type + "\ndata: " + JSON.stringify(event) + "\n\n");
@@ -60,6 +64,7 @@ export default async function providers(page, root) {
   try {
     const field = id => page.locator("#" + id);
     const protocolButton = value => page.locator('#ai-protocol input[value="' + value + '"]');
+    const scheme = value => page.locator('#ai-auth input[value="' + value + '"]');
     const openSettings = async () => {
       await field("ai-open").click();
       await field("ai-settings").click();
@@ -68,7 +73,8 @@ export default async function providers(page, root) {
     };
     const blank = async () => {
       for (const id of ["ai-endpoint", "ai-model", "ai-key"]) assert.equal(await field(id).inputValue(), "");
-      assert.equal(await page.locator("#ai-protocol :checked").count(), 0);
+      assert.equal(await page.locator("#ai-protocol :checked, #ai-auth :checked").count(), 0);
+      assert(await field("ai-auth").isVisible());
       assert(await field("ai-key-status").isHidden());
     };
     await page.goto(origin + "/?app=text");
@@ -112,8 +118,31 @@ export default async function providers(page, root) {
     for (const protocol of ["openai-responses", "anthropic-messages"]) {
       await field("ai-settings").click();
       await protocolButton(protocol).check();
+      assert(await field("ai-auth").isVisible());
+      assert(await scheme("bearer").isChecked());
+      if (protocol === "anthropic-messages") await scheme("x-api-key").check();
       assert.equal(await field("ai-endpoint").inputValue(), origin + "/v1");
       assert.match(await field("ai-route").innerText(), /同源/);
+      const history = await field("ai-history").textContent();
+      if (protocol === "openai-responses") {
+        await scheme("x-api-key").check();
+        await field("ai-test").click();
+        await page.locator('#ai-test-status[data-state="success"]').waitFor({timeout:10000});
+        const alternate = visits.pop();
+        assert.equal(alternate.headers["x-api-key"], "local-test");
+        assert(!alternate.headers.authorization);
+        await scheme("bearer").check();
+      }
+      await field("ai-test").click();
+      await page.locator('#ai-test-status[data-state="success"]').waitFor({timeout:10000});
+      const probe = visits.pop();
+      assert.equal(probe.body.stream, true);
+      assert.equal(probe.headers[protocol === "anthropic-messages" ? "x-api-key" : "authorization"],
+        protocol === "anthropic-messages" ? "local-test" : "Bearer local-test");
+      assert(!probe.body.tools?.length);
+      assert(!JSON.stringify(probe.body).includes("晨雾"));
+      assert.match(JSON.stringify(probe.body), /请只回复 OK/);
+      assert.equal(await field("ai-history").textContent(), history);
       await field("ai-apply").click();
       await field("ai-input").fill("看看选区");
       await field("ai-send").click();
@@ -135,6 +164,41 @@ export default async function providers(page, root) {
       assert.equal(await page.locator(".peer-ink").count(), 0);
     }
     await field("ai-settings").click();
+    assert(await scheme("x-api-key").isChecked());
+    assert.match(await field("ai-bearer-info").innerText(), /ANTHROPIC_AUTH_TOKEN/);
+    await scheme("bearer").check();
+    assert.match(await field("ai-bearer-info").innerText(), /无需加 Bearer 前缀/);
+    await field("ai-model").fill("fixture[1m]");
+    await field("ai-test").click();
+    await page.locator('#ai-test-status[data-state="success"]').waitFor({timeout:10000});
+    const verifyBearer = visit => {
+      assert.equal(visit.path, "/test/v1/messages");
+      assert.equal(visit.headers.authorization, "Bearer local-test");
+      assert(!visit.headers["x-api-key"]);
+      assert.equal(visit.headers["anthropic-version"], "2023-06-01");
+      assert.equal(visit.body.model, "fixture");
+    };
+    verifyBearer(visits.at(-1));
+    await field("ai-apply").click();
+    const beforeRead = visits.length;
+    await field("ai-input").fill("读一下文档");
+    await field("ai-send").click();
+    await field("ai-stop").waitFor({state:"hidden"});
+    const reads = visits.slice(beforeRead);
+    assert.equal(reads.length, 2, await field("ai-history").innerText());
+    reads.forEach(verifyBearer);
+    const followUp = reads[1].body.messages;
+    assert.deepEqual(followUp.at(-2).content[0].input, {});
+    assert.equal(followUp.at(-1).content[0].tool_use_id, "use_1");
+    assert.match(JSON.stringify(followUp.at(-1)), /五丈原的晨雾/);
+    assert.match(await field("ai-history").innerText(), /读稿完成/);
+    await page.reload();
+    await openSettings();
+    assert(await scheme("bearer").isChecked());
+    assert.equal(await field("ai-model").inputValue(), "fixture[1m]");
+    await field("ai-model").fill("fixture");
+    await field("ai-apply").click();
+    await field("ai-settings").click();
     await field("ai-clear-key").click();
     assert(await field("ai-key-status").isHidden());
     await page.reload();
@@ -144,15 +208,45 @@ export default async function providers(page, root) {
     await field("ai-key").fill("second-key");
     await field("ai-apply").click();
     await field("ai-settings").click();
+    await field("ai-key").fill("unsaved-key");
     await field("ai-endpoint").fill("https://example.org/v1");
+    assert.equal(await field("ai-key").inputValue(), "");
+    assert(await field("ai-key-status").isHidden());
     await field("ai-apply").click();
     await field("ai-settings").click();
     assert(await field("ai-key-status").isHidden());
     const storedName = await page.evaluate(() => Object.keys(localStorage).find(k => k.startsWith("scoop-office.model.")));
     assert(storedName);
     assert.equal(await page.evaluate(key => JSON.parse(localStorage.getItem(key)).key, storedName), "");
-    await field("ai-clear").click();
+    const second = page.waitForEvent("popup");
+    await page.evaluate(() => { window.open("/?app=text", "_blank"); });
+    const other = await second;
+    try {
+      await other.locator("#ai-open").click();
+      assert.equal(await other.locator("#ai-subtitle").innerText(), "fixture");
+      await other.locator("#ai-settings").click();
+      await other.locator("#ai-model").fill("shared");
+      await other.locator('#ai-protocol input[value="openai-chat"]').check();
+      await other.locator('#ai-auth input[value="x-api-key"]').check();
+      await other.locator("#ai-apply").click();
+      await page.waitForFunction(() => document.getElementById("ai-model").value === "shared");
+      assert(await scheme("x-api-key").isChecked());
+      assert(await protocolButton("openai-chat").isChecked());
+      await field("ai-clear").click();
+      await other.getByText("未配置模型", { exact:true }).waitFor();
+    } finally {
+      await other.close();
+    }
     assert.equal(await page.evaluate(key => localStorage.getItem(key), storedName), null);
+    // Migrate this installation's pre-global storage key, including explicit auth.
+    const legacy = { address:origin + "/v1", model:"migrated", key:"", protocol:"openai-chat", auth:"x-api-key" };
+    await page.evaluate(value => localStorage.setItem("scoop-office.model.v1:/", JSON.stringify(value)), legacy);
+    await page.reload();
+    await openSettings();
+    assert(await scheme("x-api-key").isChecked());
+    assert.equal(await field("ai-model").inputValue(), "migrated");
+    assert.equal(await page.evaluate(() => localStorage.getItem("scoop-office.model.v1:/")), null);
+    await field("ai-clear").click();
     await page.evaluate(key => localStorage.setItem(key, "{broken"), storedName);
     await page.reload();
     await openSettings();

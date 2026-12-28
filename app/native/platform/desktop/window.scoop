@@ -1,7 +1,9 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
+import scoop.document.editor.*
 import scoop.ui.*
 import scoop.window.*
+import scoop.window.asyncio.runWithAsyncio
 import scoop.window.LogicalSize as WindowSize
 
 private class SystemFrame(private val mode: TitleMode) : OfficeFrameControls {
@@ -52,7 +54,6 @@ internal fun officeControls(window: Window): OfficeFrameControls? {
 
 internal fun runDesktop(
     caption: String,
-    opening: OpenProbe?,
     initialStory: Story,
     mount: (Desktop, ActiveApplication) -> Unit
 ) {
@@ -72,11 +73,11 @@ internal fun runDesktop(
                                             officeFrame()
                                     }
                                 )
-                            state.connect(host, active, window, OfficeShell(window), opening, mount)
+                            state.connect(host, active, window, OfficeShell(window), mount)
                         }
                     case _ -> state.dispatch(active, event)
                 }
             }
-                .use { host -> app.run(host) }
+                .use { host -> app.runWithAsyncio(host) }
         }
 }

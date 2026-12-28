@@ -1,0 +1,54 @@
+package scoop.office.app
+
+import scoop.json.*
+
+@Extern(name = "office_panel_read")
+private fun read(destination: Ptr<Byte>?, capacity: Int): Int
+
+@Extern(name = "office_panel_write")
+private fun write(error: Int, p: Ptr<UInt8>, length: Int)
+
+private fun request(): JsonValue {
+    @Unsafe {
+        val size = read(None, 0)
+        if (size <= 0 || size > 134217728) throw IllegalArgumentException()
+        val bytes = MutableArray<Byte>(size.toLong()) { _ -> 0.toByte() }
+        bytes
+            .withDataPointer { p, n ->
+                @Unsafe {
+                    if (read(Some(p), n.toInt()) != size) throw IllegalStateException()
+                }
+            }
+        return Json.parse(String.fromUtf8(bytes.toArray()))
+    }
+}
+
+private fun reply(error: Int, text: String) {
+    @Unsafe {
+        text
+            .withUtf8Bytes { p, n ->
+                @Unsafe {
+                    write(error, p, n.toInt())
+                }
+            }
+    }
+}
+
+private fun dispatch(kind: Int): Int {
+    try {
+        val data = request()
+        val result = when (kind) {
+            case 0 -> workbookEdit(data)
+            case 1 -> presentationEdit(data)
+            else -> throw IllegalArgumentException()
+        }
+        reply(0, Json.stringify(result))
+    } catch (e: Exception) {
+        reply(1, e.message ?: "无法执行此编辑操作")
+    }
+    return 1
+}
+
+fun main() {
+    mountOffice(true, { kind -> dispatch(kind) }, {})
+}

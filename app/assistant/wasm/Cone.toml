@@ -1,14 +1,15 @@
 schema = 1
 
 [cone]
-group = "scoop.examples"
+group = "scoop"
 name = "office-assistant"
-version = "0.4.0"
+version = "0.5.0"
 kind = "executable"
 supported-targets = ["wasm32-unknown-wasmgc"]
 
 [dependencies]
-"scoop:scoop.llm.client" = "0.1.3"
+"scoop:scoop.llm.compat" = { path = "../scoop.llm.compat", version = "0.1.0" }
+"scoop:scoop.llm.client" = "0.1.4"
 "scoop:scoop.core" = "0.1.0"
 "scoop:scoop.std" = "0.1.0"
 "scoop:scoop.asyncio" = "0.1.10"

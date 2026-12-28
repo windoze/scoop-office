@@ -1,0 +1,186 @@
+package scoop.office.app
+
+import scoop.document.editing.*
+import scoop.office.*
+import scoop.office.opc.*
+import scoop.office.xlsx.*
+import scoop.office.pptx.*
+import scoop.test.*
+import scoop.text.*
+
+private class WorkspaceVisit {
+    var seen = ""
+    var restored = ""
+}
+
+private fun versionModel(ext: String, content: String): OfficeFile {
+    if (ext == workbookSuffix)
+        return OfficeFile.Workbook(XlsxWorkbook([XlsxSheet("资料", [XlsxCell(0L, 0L, content)])]))
+    return OfficeFile.Presentation(PptxPresentation([PptxSlide([PptxShape(content)])]))
+}
+
+private fun versionTitle(model: OfficeFile): String = when (model) {
+    case Workbook(val book) -> book.sheets[0L].cells[0L].value
+    case Presentation(val deck) -> deck.slides[0L].shapes[0L].text
+    else -> ""
+}
+
+@Test
+private class WorkspaceHistoryTests {
+    @Test
+    fun bothNativeFormatsPreserveAttributionAndDraft() {
+        for (ext in [workbookSuffix, presentationSuffix]) {
+            val pos = OfficePosition()
+            val first = WorkspaceFrame(pos, Some(versionModel(ext, "初稿")))
+            val history = WorkspaceHistory(SnapshotHistory(first, "sample"), "我")
+            val log = WorkspaceRevisions(ext, history, { _, _ -> Unit }, { _, _ -> false })
+            assertTrue(log.command("rename", "江宁").aiBool("ok"))
+            log.record("local", "第一次", versionModel(ext, "中间稿"), pos)
+            log.record("local", "第二次", versionModel(ext, "定稿"), pos)
+            val url = log.command("show", "C0").aiString("ref")
+            assertFalse(log.command("commit", cue = "commit://other/C0").aiBool("ok"))
+            assertEquals("C1", log.command("commit", "local", "初审", url).aiString("head"))
+            assertTrue(log.command("rename", "方林").aiBool("ok"))
+            val draft = versionModel(ext, "待提交")
+            log.record("ai", "补充", draft, pos)
+            val bytes = writeWorkspace(draft, ext, pos, Some(log.checkpoint()))
+            val open = readWorkspace(bytes, ext)
+            assertEquals("待提交", versionTitle(open.model))
+            val visit = WorkspaceVisit()
+            val reloaded = WorkspaceRevisions(
+                ext, open.archive!!,
+                { model, _ -> visit.seen = versionTitle(model) },
+                { model, _ ->
+                    visit.restored = versionTitle(model);
+                    true
+                }
+            )
+            val state = reloaded.command("state")
+            assertEquals("方林", state.aiString("name"))
+            assertEquals("C1", state.aiString("head"))
+            assertEquals("ai", state["authors"]!![1L].aiString("id"))
+            assertEquals(1L, state["authors"]!![1L].aiLong("pending"))
+            val last = state["commits"]!![0L]
+            assertEquals("江宁", last.aiString("name"))
+            assertEquals("初审", last.aiString("note"))
+            assertEquals(url, last["cues"]!![0L].aiString("ref"))
+            assertTrue(reloaded.command("cue", url).aiBool("ok"))
+            assertEquals("初稿", visit.seen)
+            assertTrue(reloaded.command("show", "C1").aiBool("ok"))
+            assertEquals("定稿", visit.seen)
+            assertEquals("C2", reloaded.command("all").aiString("head"))
+            assertTrue(reloaded.command("restore", "C1").aiBool("ok"))
+            assertEquals("定稿", visit.restored)
+            val normal = if (ext == workbookSuffix) "xlsx" else "pptx"
+            val file = readWorkspace(writeOffice(open.model, normal), normal)
+            assertTrue(file.archive?.name == None)
+            assertEquals("待提交", versionTitle(file.model))
+        }
+    }
+
+    @Test
+    fun currentPayloadCannotChangeTheTargetOfAnExistingReference() {
+        for (ext in [workbookSuffix, presentationSuffix]) {
+            val pos = OfficePosition()
+            val first = versionModel(ext, "已签署")
+            val saved = readWorkspace(writeWorkspace(first, ext, pos), ext)
+            val line = saved.archive!!.line
+            val address = line.reference(0L)!!
+            val file = writeWorkspace(
+                versionModel(ext, "重新计算后的显示值"), ext, pos,
+                Some(WorkspaceCheckpoint(line.checkpoint(), saved.archive!!.name))
+            )
+            val open = readWorkspace(file, ext)
+            assertEquals("重新计算后的显示值", versionTitle(open.model))
+            val history = open.archive!!.line
+            val fixed = history.materialize(history.resolve(address)!!)!!
+            assertEquals("已签署", versionTitle(fixed.open(ext)))
+        }
+    }
+
+    @Test
+    fun repeatedContentKeepsSeparatePositionsAndImmutableReferences() {
+        for (ext in [workbookSuffix, presentationSuffix]) {
+            val pos = OfficePosition()
+            val first = versionModel(ext, "开篇")
+            val line = SnapshotHistory(WorkspaceFrame(pos, Some(first)), "reuse")
+            for (i in 1L..12L) {
+                val model = if (i % 2L == 0L) first else versionModel(ext, "间稿")
+                line
+                    .record(
+                        "local",
+                        "我",
+                        "修订",
+                        WorkspaceFrame(OfficePosition(0L, i, 0L), Some(model))
+                    )
+                val _ = line.commit("local", "C" + i.toString())
+            }
+            val file = writeWorkspace(
+                first,
+                ext,
+                pos,
+                Some(WorkspaceCheckpoint(line.checkpoint(), "我"))
+            )
+            val archive = readOpc(file)
+            assertTrue(
+                archive
+                    .bytes("history/0." + (if (ext == workbookSuffix) "xlsx" else "pptx"))
+                    ?.size ==
+                    None
+            )
+            val saved = readWorkspace(file, ext).archive!!.line
+            for (i in 0L..12L) {
+                val frame = saved.materialize(i)!!
+                assertEquals(if (i % 2L == 0L) "开篇" else "间稿", versionTitle(frame.open(ext)))
+                if (ext == workbookSuffix) assertEquals(i, frame.position.row)
+            }
+        }
+    }
+
+    @Test
+    fun sharedMediaIsRestoredByteForByteOrRejectedBeforeAllocation() {
+        val media = Array<Byte>(131072L) { i -> ((i * i + i / 101L) % 251L).toByte() }
+        val changed = Array<Byte>(media.size + 49L) { i ->
+            if (i < 49L || i > media.size) 0.toByte() else media[i - 49L]
+        }
+        val slice = sharedSlice(media, changed)!!
+        val rest = slice.residual(changed)
+        assertTrue(rest.size < 1024L)
+        assertTrue(samePayload(changed, slice.restore(media, rest)))
+        assertFailsWith<IllegalArgumentException> { SharedSlice(-1L, 0L, 10L).restore(media, rest) }
+        assertFailsWith<IllegalArgumentException> {
+            SharedSlice(0L, 0L, 9223372036854775807L).restore(media, rest)
+        }
+    }
+
+    @Test
+    fun olderWorkspacesOpenButIncompleteHistoryIsRejected() {
+        for (ext in [workbookSuffix, presentationSuffix]) {
+            val file = versionModel(ext, "旧稿")
+            val source = readOpc(writeWorkspace(file, ext, OfficePosition()))
+            val normal = if (ext == workbookSuffix) "xlsx" else "pptx"
+            val path = "document." + normal
+            for (version in ["1", "2"]) {
+                val builder = OpcBuilder()
+                builder.add(path, source.contentType(path), source.requireBytes(path))
+                val state = if (version == "1")
+                    (
+                        "{\"version\":1,\"format\":\"" +
+                            ext +
+                            "\",\"slide\":0,\"row\":0,\"column\":0}"
+                    )
+                        .toByteArray()
+                else
+                    source.requireBytes("workspace.json")
+                builder.add("workspace.json", source.contentType("workspace.json"), state)
+                val bytes = builder.build()
+                if (version == "1") {
+                    val legacy = readWorkspace(bytes, ext)
+                    assertTrue(legacy.archive?.name == None)
+                    assertEquals("旧稿", versionTitle(legacy.model))
+                } else
+                    assertFailsWith<IllegalArgumentException> { readWorkspace(bytes, ext) }
+            }
+        }
+    }
+}

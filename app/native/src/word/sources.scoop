@@ -1,5 +1,6 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
+import scoop.document.editor.*
 import scoop.document.editing.*
 import scoop.text.*
 import scoop.text.layout.*
@@ -58,7 +59,7 @@ internal class WordPort(
         val c = task.preview(plan)
         var span = task.scope()
         val before = WordLayout(engine).layout(editor.doc)
-        val after = WordLayout(engine).layout(c.revision.doc)
+        val after = WordLayout(engine).layout(c.doc)
         for (d in c.splices)
             span = ByteRange(d.map(span.start, Affinity.Upstream), d.map(span.end))
         return compareLayout(before, after, task.scope(), span, version)

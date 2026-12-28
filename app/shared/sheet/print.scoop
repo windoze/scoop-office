@@ -1,0 +1,503 @@
+package scoop.office.app
+
+import scoop.collections.*
+import scoop.document.view.PrintDocument
+import scoop.graphics.*
+import scoop.math.*
+import scoop.io.encoding.Base64
+import scoop.office.xlsx.*
+import scoop.text.*
+import scoop.text.layout.*
+import scoop.text.layout.skia.*
+
+/** Borrow rendering resources from the host for one paint or print operation. */
+internal class SheetGraphics(
+    val layout: LayoutEngine,
+    val renderer: SkiaRenderer,
+    val picture: (String) -> Image
+)
+
+private val sheetFace = FontRequest(["sans-serif"], 16.0)
+
+private val sheetBody = RunStyle(sheetFace, language = "zh-Hans")
+
+private val sheetMuted = Color(0.37, 0.43, 0.51)
+
+internal val sheetForest = Color(0.078, 0.455, 0.341)
+
+internal val sheetMint = Color(0.854, 0.937, 0.905)
+
+internal val sheetLines = Color(0.863, 0.897, 0.889)
+
+internal val sheetEmphasis = Color(0.13, 0.22, 0.25)
+
+internal fun tintFrom(hex: String, fallback: Color): Color {
+    if (hex.charLength != 6L) return fallback
+    val n = hex.toLongOrNone(16) ?: return fallback
+    return Color(
+        ((n / 65536L) and 255L).toDouble() / 255.0,
+        ((n / 256L) and 255L).toDouble() / 255.0, (n and 255L).toDouble() / 255.0
+    )
+}
+
+/** Screen and print share the text shaper, number formats, conditional
+ * formatting, borders and artwork. Pages never draw interactive overlays. */
+internal class SheetCells(private val printing: Boolean = false) {
+    private val fragments = LinkedHashMap<String, ParagraphFragment>()
+    private val plain = XlsxStyle(size = 10.0, font = "sans-serif")
+    private val heavy = plain.{bold: true}
+    private val italic = plain.{italic: true}
+    private val symbol = plain.{size: 13.5}
+    private val rulePaint = Paint(sheetLines)
+
+    fun clear() {
+        fragments.clear()
+    }
+
+    fun text(
+        studio: SheetGraphics,
+        raw: String,
+        style: XlsxStyle,
+        id: Long,
+        width: Double
+    ): ParagraphFragment {
+        val label = if (!printing && raw.charLength > 220L) raw.substring(0L, 220L) + "…" else raw
+        val key = id.toString() +
+            "|" +
+            style.size.toString() +
+            "|" +
+            (if (style.wrap) width.toString() else "") +
+            "|" +
+            label
+        when (fragments[key]) {
+            case Some(val hit) -> return hit
+            case None -> Unit
+        }
+        val font = sheetFace.{
+            size: sheetClamp(style.size * 4.0 / 3.0, 1.0, 534.0),
+            families: [style.font, "sans-serif"],
+            weight: if (style.bold) 700 else 400,
+            slant: if (style.italic) Slant.Italic else Slant.Upright,
+            synthesis: if (style.italic && style.bold)
+                FontSynthesis.BoldOblique
+            else if (style.italic)
+                FontSynthesis.Oblique
+            else if (style.bold) FontSynthesis.Bold else FontSynthesis.Off
+        }
+        val prepared = studio
+            .layout
+            .prepare(
+                plainParagraph(
+                    SourceStamp(0L, 0L),
+                    (if (style.wrap) label else label.replace("\n", " ")).replace("\r", ""),
+                    sheetBody.{font: font}
+                )
+            )
+        val result = if (style.wrap)
+            prepared.layout(max(1.0, width)).fragment
+        else
+            prepared.natural()
+        if (fragments.size >= 900L) fragments.remove(fragments.keys.iterator().next()!!)
+        fragments.put(key, result)
+        return result
+    }
+
+    fun label(
+        c: Canvas,
+        studio: SheetGraphics,
+        bounds: Rect,
+        value: String,
+        color: Color,
+        align: String = "center",
+        id: Long = -1L,
+        custom: XlsxStyle? = None
+    ) {
+        if (bounds.width <= 5.0 || bounds.height < 3.0 || value == "") return
+        val style = custom ?:
+            when (id) {
+                case - 2L -> heavy
+                case - 3L -> italic
+                case - 4L -> symbol
+                case _ -> plain
+            }
+        val inset = 8.0 + min(style.indent, 250L).toDouble() * 10.0
+        val available = max(1.0, bounds.width - inset - 6.0)
+        var frag = text(studio, value, style, id, available)
+        if (style.shrink && !style.wrap && frag.size.width > available)
+            frag = text(
+                studio,
+                value,
+                style.{size: max(2.0, style.size * available / frag.size.width)},
+                id,
+                available
+            )
+        val left = when (align) {
+            case "right" -> bounds.width - frag.size.width - inset
+            case "center" -> (bounds.width - frag.size.width) / 2.0
+            case _ -> inset
+        }
+        val x = bounds.x + (if (left > 3.0) left else 3.0)
+        val y = bounds.y +
+            when (style.vertical) {
+                case "top" -> 2.0
+                case "bottom" -> bounds.height - frag.size.height - 2.0
+                else -> (bounds.height - frag.size.height) * 0.5
+            }
+        val clip = x +
+            frag.size.width +
+            3.0 >
+            bounds.x +
+            bounds.width ||
+            frag.size.height >
+            bounds.height
+        if (clip) {
+            c.save()
+            c.clipRect(bounds)
+        }
+        try {
+            studio.renderer.draw(c, frag, Point(x, y), uniformPalette(PaintStyle(color)))
+            if (style.underline || id == -5L)
+                c.drawRect(Rect(x, y + frag.size.height - 1.0, frag.size.width, 1.0), Paint(color))
+            if (style.strike)
+                c.drawRect(Rect(x, y + frag.size.height / 2.0, frag.size.width, 1.0), Paint(color))
+        } finally {
+            if (clip) c.restore()
+        }
+    }
+
+    fun cell(
+        c: Canvas,
+        studio: SheetGraphics,
+        area: Rect,
+        cell: XlsxCell?,
+        base: XlsxStyle,
+        mark: XlsxHighlight?,
+        date1904: Boolean
+    ) {
+        if (area.width <= 0.0 || area.height <= 0.0) return
+        val style = if (mark?.background == None)
+            base
+        else
+            base.{
+                background: if (mark!!.background == "") base.background else mark!!.background,
+                color: if (mark!!.font == "") base.color else mark!!.font
+            }
+        if (style.background != "") c.drawRect(area, Paint(tintFrom(style.background, Color.White)))
+        if ((mark?.fraction ?: 0.0) > 0.0 && area.height > 6.0)
+            c
+                .drawRect(
+                    Rect(
+                        area.x + 1.0,
+                        area.y + 3.0,
+                        (area.width - 2.0) * mark!!.fraction,
+                        area.height - 6.0
+                    ),
+                    Paint(tintFrom(mark!!.bar, sheetEmphasis))
+                )
+        c.drawRect(Rect(area.x, area.y + area.height - 1.0, area.width, 1.0), rulePaint)
+        c.drawRect(Rect(area.x + area.width - 1.0, area.y, 1.0, area.height), rulePaint)
+        if (cell?.value == None) return
+        if (style.bottom != "" || style.top != "" || style.left != "" || style.right != "")
+            sheetBorders(c, area, style)
+        val v = cell!!
+        val align = if (style.alignment != "")
+            style.alignment
+        else if (v.kind == "number") "right" else "left"
+        val color = if (v.kind == "error")
+            Color(0.76, 0.20, 0.16)
+        else
+            tintFrom(style.color, sheetEmphasis)
+        label(
+            c,
+            studio,
+            area,
+            xlsxDisplay(v, style, date1904),
+            color,
+            align,
+            v.style,
+            Some(if (printing && v.kind == "number") style.{shrink: true} else style)
+        )
+    }
+
+    fun chart(c: Canvas, studio: SheetGraphics, bounds: Rect, chart: XlsxChart, selected: Boolean) {
+        sheetChart(c, bounds, chart, selected) { box, title, bold ->
+            label(
+                c,
+                studio,
+                box,
+                title,
+                if (bold) sheetEmphasis else sheetMuted,
+                id = if (bold) -2L else -1L
+            )
+        }
+    }
+
+    fun image(c: Canvas, studio: SheetGraphics, bounds: Rect, drawing: XlsxDrawing) {
+        val obj = drawing.item
+        val data = if (obj.preview.size > 0L)
+            obj.preview
+        else if (obj.mime.startsWith("image/")) obj.data else []
+        if (data.size > 0L) {
+            try {
+                c.drawImage(studio.picture(Base64.Default.encode(data)), bounds)
+                return
+            } catch (_: IllegalArgumentException) {
+                // Unrecognized previews keep their original payload and a passive label.
+            }
+        }
+        c.drawRoundRect(bounds, 4.0, 4.0, Paint(sheetMint))
+        label(c, studio, bounds, if (obj.name != "") obj.name else obj.kind, sheetForest)
+    }
+}
+
+private val sheetPortrait = Size(794.0, 1123.0)
+
+private val sheetLandscape = Size(1123.0, 794.0)
+
+private const val sheetMargin = 42.0
+
+private const val sheetVerticalMargin = 60.0
+
+/** Group the occupied starts on each axis. A merged cell or picture can
+ * push its whole starting row or column onto the next page. Empty intervals
+ * never allocate a page, even at the last legal worksheet coordinate. */
+private class SheetPrintSpan(var start: Double, var end: Double) {
+    var band = 0L
+    var origin = 0.0
+}
+
+private class SheetPrintAxis {
+    private val spans = HashMap<Long, SheetPrintSpan>()
+    private val used = ArrayList<SheetPrintSpan>()
+    fun include(index: Long, start: Double, length: Double): SheetPrintSpan {
+        when (spans[index]) {
+            case Some(val span) -> {
+                span.start = min(start, span.start)
+                span.end = max(start + length, span.end)
+                return span
+            }
+
+            case None -> {
+                val span = SheetPrintSpan(start, start + length)
+                spans[index] = span
+                used.add(span)
+                return span
+            }
+        }
+    }
+
+    fun paginate(capacity: Double) {
+        var band = -1L
+        var origin = 0.0
+        for (span in used.toArray().sortedBy { s -> s.start }) {
+            if (band < 0L || span.end - origin > capacity + 0.001) {
+                band += 1L
+                origin = span.start
+            }
+            span.band = band
+            span.origin = origin
+        }
+    }
+}
+
+private struct SheetPrintItem(
+    val key: Long,
+    val bounds: Rect,
+    val column: SheetPrintSpan,
+    val row: SheetPrintSpan
+)
+
+private class SheetPrintPage(
+    val sheet: SheetPage,
+    val paper: Size,
+    val scale: Double
+) {
+    val items = ArrayList<SheetPrintItem>()
+}
+
+private fun XlsxWorkbook.printStyle(id: Long): XlsxStyle = if (id >= 0L && id < styles.size)
+    styles[id]
+else
+    XlsxStyle()
+
+private fun sheetPrintable(cell: XlsxCell, style: XlsxStyle): Boolean = cell.value !=
+    "" ||
+    cell.formula !=
+    "" ||
+    style.background !=
+    "" ||
+    style.left !=
+    "" ||
+    style.right !=
+    "" ||
+    style.top !=
+    "" ||
+    style.bottom !=
+    ""
+
+private fun sheetPrintPages(
+    book: XlsxWorkbook,
+    page: SheetPage,
+    output: ArrayList<SheetPrintPage>
+) {
+    page.rebuildHighlights()
+    val items = ArrayList<SheetPrintItem>()
+    val x = SheetPrintAxis()
+    val y = SheetPrintAxis()
+    var left = page.x.offset(sheetCols)
+    var right = 0.0
+    for (key in page.keys()) {
+        val cell = page.get(key) ?: continue
+        val r = cell.row
+        val col = cell.column
+        if (r < 0L || r >= sheetRows || col < 0L || col >= sheetCols) continue
+        if (page.y.length(r) <= 0.0 || page.x.length(col) <= 0.0) continue
+        if (!sheetPrintable(cell, book.printStyle(cell.style)) && page.highlight(r, col) == None)
+            continue
+        val merge = page.merge(r, col) ?: XlsxMerge(r, col, r, col)
+        if (merge.row != r || merge.column != col) continue
+        val start = page.x.offset(col)
+        val top = page.y.offset(r)
+        val width = page.x.offset(merge.lastColumn + 1L) - start
+        val height = page.y.offset(merge.lastRow + 1L) - top
+        if (width <= 0.0 || height <= 0.0) continue
+        val bounds = Rect(start, top, width, height)
+        items
+            .add(
+                SheetPrintItem(key, bounds, x.include(col, start, width), y.include(r, top, height))
+            )
+        left = min(left, start)
+        right = max(right, start + width)
+    }
+
+    // Negative keys are drawings. Append them after cells in stacking order.
+    for (i in 0L..<page.info.drawings.size) {
+        val d = page.info.drawings[i]
+        if (d.row < 0L || d.row >= sheetRows || d.column < 0L || d.column >= sheetCols) continue
+        if (page.y.length(d.row) <= 0.0 || page.x.length(d.column) <= 0.0) continue
+        val start = page.x.offset(d.column) + d.offsetX * 4.0 / 3.0
+        val top = page.y.offset(d.row) + d.offsetY * 4.0 / 3.0
+        if (!start.isFinite() || !top.isFinite()) continue
+        val width = sheetClamp(d.width * 4.0 / 3.0, 12.0, 8000.0)
+        val height = sheetClamp(d.height * 4.0 / 3.0, 12.0, 8000.0)
+        val bounds = Rect(start, top, width, height)
+        val column = x.include(page.x.index(start), start, width)
+        val row = y.include(page.y.index(top), top, height)
+        items.add(SheetPrintItem(-1L - i, bounds, column, row))
+        left = min(left, start)
+        right = max(right, start + width)
+    }
+    if (items.size == 0L) return
+    val width = right - left
+    val paper = if (width > sheetPortrait.width - 2.0 * sheetMargin)
+        sheetLandscape
+    else
+        sheetPortrait
+    val printable = paper.width - 2.0 * sheetMargin
+    val fit = printable / width
+    val scale = if (fit >= 0.65) min(1.0, fit) else 1.0
+    x.paginate(printable / scale)
+    y.paginate((paper.height - 2.0 * sheetVerticalMargin) / scale)
+
+    val tiles = HashMap<Long, SheetPrintPage>()
+    val used = ArrayList<Long>()
+    for (item in items) {
+        val index = sheetKey(item.row.band, item.column.band)
+        if (!tiles.containsKey(index)) {
+            tiles[index] = SheetPrintPage(page, paper, scale)
+            used.add(index)
+        }
+        tiles[index]!!.items.add(item)
+    }
+    for (index in used.toArray().sortedBy { key -> key })
+        output.add(tiles[index]!!)
+}
+
+private fun drawSheetPrintPage(
+    canvas: Canvas,
+    studio: SheetGraphics,
+    book: XlsxWorkbook,
+    byName: HashMap<String, SheetPage>,
+    cells: SheetCells,
+    page: SheetPrintPage,
+    number: String
+) {
+    val sheet = page.sheet
+    val width = page.paper.width - 2.0 * sheetMargin
+    val height = page.paper.height - 2.0 * sheetVerticalMargin
+    cells
+        .label(
+            canvas,
+            studio,
+            Rect(sheetMargin - 8.0, 22.0, width, 28.0),
+            sheet.info.name,
+            sheetMuted,
+            "left",
+            -2L
+        )
+    cells
+        .label(
+            canvas,
+            studio,
+            Rect(sheetMargin + 8.0, page.paper.height - 50.0, width, 28.0),
+            number,
+            sheetMuted,
+            "right"
+        )
+    canvas.clipRect(Rect(sheetMargin, sheetVerticalMargin, width, height))
+    canvas.translate(sheetMargin, sheetVerticalMargin)
+    canvas.scale(page.scale, page.scale)
+    for (item in page.items) {
+        val b = item.bounds
+        val x = b.x - item.column.origin
+        val y = b.y - item.row.origin
+        val available = width / page.scale - x
+        val remaining = height / page.scale - y
+        if (available <= 0.0 || remaining <= 0.0) continue
+        if (item.key >= 0L) {
+            val cell = sheet.get(item.key) ?: continue
+            val area = Rect(x, y, min(available, b.width), min(remaining, b.height))
+            cells
+                .cell(
+                    canvas, studio, area, Some(cell), book.printStyle(cell.style),
+                    sheet.highlight(cell.row, cell.column), book.date1904
+                )
+            continue
+        }
+        val d = sheet.info.drawings[-1L - item.key]
+        val fit = min(1.0, min(available / b.width, remaining / b.height))
+        val area = Rect(x, y, b.width * fit, b.height * fit)
+        if (d.chart?.kind == None) {
+            cells.image(canvas, studio, area, d)
+        } else {
+            val chart = resolveXlsxChart(d.chart!!, sheet.info.name) { name, row, col ->
+                byName[name.lowercaseAscii()]?.cell(row, col) ?: None
+            }
+            cells.chart(canvas, studio, area, chart, false)
+        }
+    }
+}
+
+/** Snapshot geometry and use cached formula values. Only visible, occupied
+ * pages are printed. A new empty workbook still has one printable page. */
+internal fun sheetPrintDocument(studio: SheetGraphics, book: XlsxWorkbook): PrintDocument {
+    val pages = ArrayList<SheetPrintPage>()
+    val byName = HashMap<String, SheetPage>()
+    var first: SheetPage? = None
+    for (source in book.sheets) {
+        val page = SheetPage(source)
+        byName[source.name.lowercaseAscii()] = page
+        if (source.hidden) continue
+        if (first?.count == None) first = Some(page)
+        sheetPrintPages(book, page, pages)
+    }
+    if (pages.size == 0L) {
+        val blank = first ?: SheetPage(XlsxSheet(""))
+        pages.add(SheetPrintPage(blank, sheetPortrait, 1.0))
+    }
+    val cells = SheetCells(true)
+    return PrintDocument(pages.size, { i -> pages[i].paper }) { canvas, i ->
+        val number = (i + 1L).toString() + " / " + pages.size.toString()
+        drawSheetPrintPage(canvas, studio, book, byName, cells, pages[i], number)
+    }
+}

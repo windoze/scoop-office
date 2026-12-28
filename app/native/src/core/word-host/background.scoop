@@ -1,0 +1,540 @@
+package scoop.office.app
+
+import scoop.document.editor.*
+import scoop.document.layout.emptyDocumentLayout
+import scoop.platform.concurrent.ConditionVariable
+import scoop.platform.concurrent.Mutex
+import scoop.platform.concurrent.Thread
+import scoop.text.Position
+import scoop.text.layout.*
+import scoop.text.layout.skia.SkiaFonts
+
+internal fun usePager(doc: Story): Boolean = (doc.formats.size >= 64L || doc.length >= 24576L) &&
+    canStream(doc)
+
+private class PageJob(val doc: Story, val through: Long) {
+    val cancelled = AtomicBoolean(false)
+}
+
+private struct Deliveries(val flow: Book?, val fast: Book?)
+
+private struct ViewRequest(val page: Long, val through: Long, val delta: Long)
+
+private class ViewJob(
+    val owner: PageJob,
+    val prefix: Book,
+    val origin: Book,
+    val goal: ViewRequest,
+    val depth: Long
+) {
+    val cancelled = AtomicBoolean(false)
+    // Only read or changed under the scheduler mutex. The actual composition
+    // uses immutable goal. A newly visible neighbour can claim that work.
+    var demand: ViewRequest? = if (depth == 0L) Some(goal) else None
+}
+
+/** Each worker owns its engine. Only immutable input, font data and
+ * placed geometry cross the boundary. Only the worker waits for a condition.
+ * The UI posts the latest request and consumes at most one coalesced result. */
+internal class BackgroundPages(private val faces: SkiaFonts) : Closeable {
+    private val blank = emptyDocumentLayout()
+    private val lock = Mutex()
+    private val changed = ConditionVariable(lock)
+    private var worker: Thread? = None
+    private var navigator: Thread? = None
+    private var seekPending = false
+    private var view: ViewJob? = None
+    private var readyView: Book? = None
+    private val bands = ArrayList<Book>()
+    // The scroll position and the presentation state belong to the UI.
+    var canAdopt: (Book) -> Boolean? = { _ -> None }
+    private var prefix: Book? = None
+    private var destination = -1L
+    private var throughPage = -1L
+    private var stopping = false
+    private var requested: PageJob? = None
+    private var pending = false
+    private var latest: Book? = None
+    private var failure: Throwable? = None
+    private var wake: () -> Unit = {}
+    private var shown: Book? = None
+
+    fun notifyWith(post: () -> Unit) {
+        lock.withLock { wake = post }
+    }
+
+    private fun next(): PageJob? = lock
+        .withLock {
+            while (!stopping && !pending)
+                changed.await()
+            pending = false
+            if (stopping) None else requested
+        }
+
+    private fun deliver(job: PageJob, result: Book) {
+        val post: () -> Unit = lock
+            .withLock {
+                if (stopping || job.cancelled.load()) return@withLock { -> Unit }
+                val notify = latest?.count == None
+                latest = Some(result)
+                if (!notify) return@withLock { -> Unit }
+                wake
+            }
+        post()
+    }
+
+    private fun run() {
+        try {
+            engine(faces)
+                .use { owned ->
+                    val pages = WordLayout(owned)
+                    while (true) {
+                        val job = next() ?: break
+                        val control = WorkControl({ job.cancelled.load() })
+                        try {
+                            if (control.isCancelled()) continue
+                            val request = if (usePager(job.doc))
+                                Some(
+                                    Delivery(job.through, control) { part -> deliver(job, part) }
+                                )
+                            else
+                                None
+                            val result = pages.layout(job.doc, request, Some(control))
+                            deliver(job, result)
+                        } catch (error: LayoutException) {
+                            if (error.kind != LayoutError.Cancelled)
+                                deliver(job, pages.unavailable(job.doc))
+                        } catch (_: IllegalArgumentException) {
+                            deliver(job, pages.unavailable(job.doc))
+                        }
+                    }
+                }
+        } catch (error: Throwable) {
+            val post = lock
+                .withLock {
+                    failure = Some(error)
+                    changed.broadcast()
+                    wake
+                }
+            post()
+        }
+    }
+
+    // UI and navigator share a bounded cache. Only immutable books cross the
+    // mutex. Cache lookup, promotion and publishing a result are atomic.
+    private fun cached(page: Long, through: Long): Book? {
+        var i = bands.size
+        while (i > 0L) {
+            i -= 1L
+            val item = bands[i]
+            if (item.covers(page, through)) return Some(item)
+        }
+        return None
+    }
+
+    private fun retain(item: Book) {
+        for (i in 0L..<bands.size) {
+            if (bands[i] === item) {
+                bands.removeAt(i)
+                break
+            }
+        }
+        if (bands.size == 10L) bands.removeAt(0L)
+        bands.add(item)
+    }
+
+    private fun cancelSeek() {
+        view?.cancelled?.store(true)
+        view = None
+    }
+
+    private fun schedule(job: ViewJob) {
+        cancelSeek()
+        view = Some(job)
+        seekPending = true
+        changed.broadcast()
+    }
+
+    // Follow the recent wheel velocity when one frame skips a whole band.
+    // Walk measured boundaries for smaller movements. Limit speculative
+    // work to two new windows. At high velocity we can look past ready
+    // windows without spending a composition slot on them.
+    private fun ahead(
+        owner: PageJob,
+        known: Book,
+        from: Book,
+        goal: ViewRequest,
+        depth: Long,
+        hits: Long = 0L
+    ) {
+        if (depth > 2L || goal.page == 100000L || goal.delta > 192L || goal.delta < -192L) return
+        val first = from.layout.previewStart ?: 0L
+        val reverse = goal.delta < 0L
+        if (reverse && first == 0L || !reverse && from.section?.last == Some(true)) return
+        val neighbour = if (reverse)
+            maxSize(0L, first - (if (from.section?.end == None) 6L else 1L))
+        else
+            from.boundary
+        val expected = goal.page + goal.delta
+        val page = if (reverse)
+            maxSize(0L, minSize(neighbour, expected))
+        else
+            maxSize(neighbour, expected)
+        if (page >=
+            100000L ||
+            page <
+            known.count ||
+            page >
+            goal.page +
+            192L ||
+            from.covers(page, page)
+        )
+            return
+        val next = ViewRequest(page, page, goal.delta)
+        when (cached(page, page)) {
+            case Some(val hit) -> {
+                val speed = if (reverse) -goal.delta else goal.delta
+                if (speed >= from.boundary - first && hits < 3L)
+                    ahead(owner, known, hit, next, depth, hits + 1L)
+                else
+                    ahead(owner, known, hit, next, depth + 1L, hits)
+            }
+
+            case None -> {
+                val active = view
+                if (active?.goal?.page == Some(page)) return
+                schedule(ViewJob(owner, known, from, next, depth))
+            }
+        }
+    }
+
+    fun seek(page: Long, through: Long = page) {
+        val current = shown ?: return
+        if (current.complete || !usePager(current.story)) return
+        val known = prefix ?: current
+        val target = maxSize(0L, minSize(100000L, page))
+        if (target == destination && through == throughPage) return
+        val delta = if (destination < 0L || destination == 100000L) 0L else target - destination
+        throughPage = through
+        destination = target
+        val covered = through <
+            (prefix?.count ?: 0L) &&
+            (!current.preview || canAdopt(known) != Some(false))
+        val reuse = current.preview && current.covers(target, through)
+        if (!covered && !reuse && !hasNavigator()) navigator = Some(Thread.start { navigate() })
+        val demand = ViewRequest(target, through, delta)
+        lock
+            .withLock {
+                val owner = requested ?: return@withLock
+                readyView = None
+                val active = view
+                if (covered) {
+                    cancelSeek()
+                    if (current.preview) readyView = prefix
+                    return@withLock
+                }
+                val hit = if (reuse) Some(current) else cached(target, through)
+                when (hit) {
+                    case Some(val item) -> {
+                        if (!reuse) {
+                            readyView = hit
+                            retain(item)
+                        }
+                        // A reversal can be served entirely by the cache. Even
+                        // then, stop the old direction before it evicts a page
+                        // that the next wheel event will need.
+                        when (active) {
+                            case Some(val work) -> {
+                                if (delta <
+                                    0L &&
+                                    work.goal.page >
+                                    target ||
+                                    delta >
+                                    0L &&
+                                    work.goal.page <
+                                    target ||
+                                    work.demand !=
+                                    None
+                                )
+                                    cancelSeek()
+                            }
+
+                            case None -> Unit
+                        }
+                        ahead(owner, known, item, demand, 1L)
+                    }
+
+                    case None -> {
+                        // A wheel burst may pass the edge by a few pages. Finish
+                        // that band once. If it misses, immediately retry this
+                        // exact request. A distant jump still preempts the worker.
+                        if (active?.goal?.page !=
+                            None &&
+                            target >=
+                            active!!.goal.page -
+                            4L &&
+                            through <=
+                            active!!.goal.page +
+                            5L
+                        ) {
+                            active!!.demand = Some(demand)
+                            return@withLock
+                        }
+                        schedule(ViewJob(owner, known, current, demand, 0L))
+                    }
+                }
+            }
+    }
+
+    private fun completed(job: ViewJob, result: Book?) {
+        val post: () -> Unit = lock
+            .withLock {
+                if (stopping || job.cancelled.load() || job.owner.cancelled.load())
+                    return@withLock { -> Unit }
+                view = None
+                val demand = job.demand
+                val wanted = demand ?: job.goal
+                if (result?.count != None && result!!.covers(job.goal.page, job.goal.page))
+                    retain(result!!)
+                if (demand !=
+                    None &&
+                    (wanted.page != job.goal.page || wanted.through != job.goal.through) &&
+                    result?.covers(wanted.page, wanted.through) !=
+                    Some(true)
+                ) {
+                    schedule(ViewJob(job.owner, job.prefix, job.origin, wanted, 0L))
+                    return@withLock { -> Unit }
+                }
+                val book = result ?: return@withLock { -> Unit }
+                if (demand != None) readyView = Some(book)
+                if (book.covers(wanted.page, wanted.page)) {
+                    val depth = if (demand != None) 1L else job.depth + 1L
+                    ahead(job.owner, job.prefix, book, wanted, depth)
+                }
+                if (demand == None) return@withLock { -> Unit }
+                wake
+            }
+        post()
+    }
+
+    private fun nextView(): ViewJob? = lock
+        .withLock {
+            while (!stopping && !seekPending)
+                changed.await()
+            seekPending = false
+            if (stopping) None else view
+        }
+
+    private fun navigate() {
+        try {
+            engine(faces)
+                .use { owned ->
+                    var owner: PageJob? = None
+                    var pages: VisiblePages? = None
+                    while (true) {
+                        val incoming = nextView()
+                        val job = when (incoming) {
+                            case Some(val task) -> task
+
+                            case None -> {
+                                if (lock.withLock { stopping }) break
+                                owner = None
+                                pages = None
+                                continue
+                            }
+                        }
+                        val control = WorkControl(
+                            { job.cancelled.load() || job.owner.cancelled.load() }
+                        )
+                        try {
+                            if (control.isCancelled()) continue
+                            val revision = job.owner
+                            if (owner?.through == None || owner!! !== revision) {
+                                val lifetime = WorkControl({ revision.cancelled.load() })
+                                pages = Some(VisiblePages(owned, revision.doc, lifetime))
+                                owner = Some(revision)
+                            }
+                            val result = pages!!
+                                .locate(job.goal.page, job.prefix, control, Some(job.origin))
+                            completed(job, Some(result))
+                        } catch (_: LayoutException) {
+                            // A failed preview leaves the independent pager running.
+                            completed(job, None)
+                        } catch (_: IllegalArgumentException) {
+                            completed(job, None)
+                        }
+                    }
+                }
+        } catch (error: Throwable) {
+            val post = lock
+                .withLock {
+                    failure = Some(error)
+                    changed.broadcast()
+                    wake
+                }
+            post()
+        }
+    }
+
+    private fun hasNavigator(): Boolean = when (navigator) {
+        case Some(_) -> true
+        case None -> false
+    }
+
+    private fun invalidateView() {
+        bands.clear()
+        cancelSeek()
+        readyView = None
+        if (hasNavigator()) {
+            seekPending = true
+            changed.broadcast()
+        }
+    }
+
+    private fun checkWorker() {
+        when (failure) {
+            case Some(val error) -> throw error
+            case None -> Unit
+        }
+    }
+
+    /** Schedule only. A pending book owns empty geometry, so hit tests and child
+     * placement can never see stale ranges. An older sheet may still be painted
+     * as an inert background while typing. Keep at most one such sheet set. */
+    fun display(doc: Story, through: Long = 1L, focus: Position? = None): Book {
+        if (stopping) throw IllegalStateException(Some("closed background pager"))
+        if (through <= 0L) throw IllegalArgumentException(Some("invalid viewport limit"))
+        val current = shown
+        when (current) {
+            case Some(val b) -> if (sameStory(doc, b.story)) return advance() ?: b
+            case None -> Unit
+        }
+        val prior = when (current) {
+            case Some(val b) -> if (b.waiting) b.backdrop else Some(b)
+            case None -> None
+        }
+        var priority = through
+        when (prior) {
+            case Some(val b) -> {
+                when (focus) {
+                    case Some(val position) -> {
+                        val at = when (doc.edit) {
+                            case Some(val edit) ->
+                                if (edit.before === b.story.input)
+                                    Position(edit.cut.start)
+                                else
+                                    position
+                            case None -> position
+                        }
+                        priority = maxSize(through, (b.locate(at)?.page ?: 0L) + 2L)
+                    }
+
+                    case None -> Unit
+                }
+            }
+
+            case None -> Unit
+        }
+        when (worker) {
+            case None -> worker = Some(Thread.start { run() })
+            case Some(_) -> Unit
+        }
+        val job = PageJob(doc, priority)
+        lock
+            .withLock {
+                checkWorker()
+                requested?.cancelled?.store(true)
+                invalidateView()
+                prefix = None
+                destination = -1L
+                requested = Some(job)
+                latest = None
+                pending = true
+                changed.broadcast()
+            }
+        val keep = if (prior?.story?.paper?.width ==
+            Some(doc.paper.width) &&
+            prior?.story?.paper?.height ==
+            Some(doc.paper.height)
+        )
+            prior
+        else
+            None
+        val temporary = Book(doc, [], blank, [], waiting = true, backdrop = keep)
+        shown = Some(temporary)
+        if (priority > 4L) seek(priority - 2L)
+        return temporary
+    }
+
+    /** Called by the UI event loop. Background work never touches an Element. */
+    fun advance(): Book? {
+        val incoming = lock
+            .withLock {
+                checkWorker()
+                val pending = Deliveries(latest, readyView)
+                latest = None
+                readyView = None
+                pending
+            }
+        val flow = incoming.flow
+        val fast = incoming.fast
+        when (flow) {
+            case Some(val p) -> prefix = Some(p)
+            case None -> if (fast?.count == None) return None
+        }
+        val committed = prefix
+        val update: Book? = if (destination < 0L)
+            flow
+        else if (committed?.count !=
+            None &&
+            (committed!!.complete || (canAdopt(committed!!) ?: (throughPage < committed!!.count)))
+        ) {
+            // Lookup of a source line must not hold the worker mutex.
+            lock.withLock { invalidateView() }
+            destination = -1L
+            committed
+        } else if (fast?.preview == Some(true))
+            fast
+        else if (shown?.preview == Some(true)) None else flow
+        when (update) {
+            case Some(val next) -> shown = Some(next)
+            case None -> Unit
+        }
+        return update
+    }
+
+    fun cancel() {
+        if (shown?.count == None) return
+        lock
+            .withLock {
+                requested?.cancelled?.store(true)
+                invalidateView()
+                destination = -1L
+                prefix = None
+                requested = None
+                pending = false
+                latest = None
+            }
+        shown = None
+    }
+
+    public override fun close() {
+        if (stopping) return
+        canAdopt = { _ -> None }
+        lock
+            .withLock {
+                stopping = true
+                requested?.cancelled?.store(true)
+                invalidateView()
+                wake = {}
+                changed.broadcast()
+            }
+        try {
+            worker?.join()
+            navigator?.join()
+        } finally {
+            changed.dispose()
+            lock.dispose()
+        }
+    }
+}

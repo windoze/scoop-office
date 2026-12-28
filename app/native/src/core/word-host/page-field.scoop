@@ -1,0 +1,85 @@
+package scoop.office.app
+
+import scoop.document.editor.*
+import scoop.graphics.*
+import scoop.ui.*
+import scoop.surface.*
+import scoop.window.*
+
+/** The page field has its own non-text focus area. Digit keys never edit
+ * the selected paragraph or start an input-method composition. */
+internal class PageField(
+    private val scope: ComponentScope,
+    private val document: InputArea,
+    private val jump: (Long) -> Unit
+) {
+    private var number = 0L
+    private val field = scope
+        .createArea(focusable = true) { ctx, event ->
+            if (ctx.phase == RoutedPhase.Notification) {
+                when (event) {
+                    case FocusChanged(_) -> if (scope.isMounted) scope.requestFrame()
+                    case _ -> Unit
+                }
+            }
+        }
+    init {
+        field.scope.defaultAction = { ctx, event ->
+            when (event) {
+                case Pointer(
+                    InputPointerEvent.Button(_, MouseButton.Left, ElementState.Pressed, _)
+                ) -> {
+                    focus()
+                    ctx.consume()
+                }
+
+                case Keyboard(val key) -> {
+                    if (key.state == ElementState.Pressed && !key.synthetic) {
+                        when (key.logicalKey) {
+                            case Named(NamedKey.Enter) -> {
+                                if (number > 0L) jump(number - 1L)
+                                document.requestFocus()
+                            }
+
+                            case Named(NamedKey.Escape) -> {
+                                document.requestFocus();
+                                Unit
+                            }
+
+                            case Named(NamedKey.Backspace) -> number /= 10L
+
+                            case Character(val ch) -> {
+                                for (n in 0L..<10L)
+                                    if (ch == n.toString() && number * 10L + n <= 100000L)
+                                        number = number * 10L + n
+                            }
+
+                            case _ -> Unit
+                        }
+                        scope.requestLayout()
+                        ctx.consume()
+                    }
+                }
+
+                case _ -> Unit
+            }
+        }
+    }
+    fun focus() {
+        number = 0L
+        field.requestFocus()
+        scope.requestFrame()
+    }
+    fun place(context: SceneContext, studio: Studio) {
+        val y = context.size.height - 27.0
+        context.place(field, Rect(10.0, y, 190.0, 25.0))
+        if (!field.isFocusActive) return
+        val label = if (number == 0L) "输入页码" else number.toString()
+        context
+            .draw { paint ->
+                paint.canvas.drawRoundRect(Rect(8.0, y, 205.0, 25.0), 5.0, 5.0, Paint(tint))
+                studio
+                    .label(paint.canvas, "转到  " + label + "    ↵", 16.0, y + 4.0, 13.0, teal, true)
+            }
+    }
+}

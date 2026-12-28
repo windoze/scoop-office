@@ -1,5 +1,6 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
+import scoop.document.editor.*
 import scoop.document.layout.emptyDocumentLayout
 import scoop.json.Json
 import scoop.office.docx.*
@@ -7,9 +8,6 @@ import scoop.text.*
 import scoop.text.layout.*
 import scoop.text.layout.skia.*
 import scoop.window.TextMovement
-
-// Browser proofing uses the shared rules and in-memory vocabulary.
-internal fun loadDictionary(vocabulary: Vocabulary) {}
 
 private fun movement(key: String): TextMovement = when (key) {
     case "Left" -> TextMovement.Left
@@ -48,7 +46,7 @@ internal class WebEditor {
     private val pages: WebPages = WebPages(studio)
     private val panels = Panels()
     private val jobs = WordRequests()
-    private var actions: Actions = Actions(Editor(sample()), Some(studio.layout))
+    private var actions: Actions = Actions(officeEditor(sample()), Some(studio.layout))
     private val editor: Editor get() = actions.editor
     private var generation = 1
 
@@ -60,7 +58,7 @@ internal class WebEditor {
         // Validate before replacing the current editor and its undo history.
         if (doc.paper.width > 3000.0 || doc.paper.height > 3000.0)
             throw IllegalArgumentException(Some("此页面超出浏览器栅格尺寸限制"))
-        val next = Editor(doc)
+        val next = officeEditor(doc)
         if (source != None) next.loadCollaboration(source!!, Some(studio.layout))
         jobs.reset()
         actions = Actions(next, Some(studio.layout))
@@ -166,12 +164,54 @@ internal class WebEditor {
             }
 
             case 4 -> {
+                if (text == "drop" && argument(3).toInt() != generation) return
                 // The browser can retain a bitmap longer than the preview cache.
                 val book = pages.lookup(page) ?:
                     pages.visible(e.doc, page, generation) ?:
                     throw IllegalStateException(Some("本页正在排版"))
                 val p = book.hit(page, LayoutPoint(argument(1), argument(2)))
+                if (text == "drop") {
+                    // Preview and release only query geometry. The source selection
+                    // remains unchanged in every replica until the drop commits.
+                    val at = p ?: return
+                    val piece = book.locate(at) ?: return
+                    val caret = piece.caret(at) ?: return
+                    sendBox(1, piece.page, caret)
+                    reply(3, at.offset.toString())
+                    return
+                }
                 if (p != None) e.move(p!!, argument(3) != 0.0)
+            }
+
+            case 35 -> {
+                // Only the resolved byte offset crosses the worker boundary.
+                // Replicas can have different viewport caches and scroll positions.
+                if (argument(1).toInt() != generation)
+                    throw IllegalStateException(Some("文档已改变，请重新拖放"))
+                val to = Position(page)
+                when (text) {
+                    case "text" -> {
+                        if (!e.dropText(to, String.fromUtf8(incoming(0))))
+                            throw IllegalArgumentException(Some("无法在此处插入文字"))
+                    }
+
+                    case "image" -> {
+                        insertPicture(e, incoming(0), to.offset)
+                        e.move(to)
+                    }
+
+                    else -> {
+                        if (text != "copy" && text != "move")
+                            throw IllegalArgumentException(Some("不支持的拖放内容"))
+                        if (e.selection.anchor.offset !=
+                            argument(2).toLong() ||
+                            e.selection.cursor.offset !=
+                            argument(3).toLong()
+                        )
+                            throw IllegalStateException(Some("选区已改变，请重新拖放"))
+                        val _ = e.dropSelection(to, text == "copy")
+                    }
+                }
             }
 
             case 5 -> {
@@ -349,6 +389,11 @@ internal class WebEditor {
                 } else {
                     output(panels.pdf(studio, pack, String.fromUtf8(incoming(0))))
                 }
+                return
+            }
+
+            case 34 -> {
+                reply(3, panels.history(text, String.fromUtf8(incoming(0))))
                 return
             }
 

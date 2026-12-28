@@ -1,15 +1,18 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
 import scoop.asyncio.*
+import scoop.http.client.HttpTimeoutException
 import scoop.json.*
 import scoop.llm.client.*
 import scoop.platform.concurrent.Mutex
 
-internal fun AssistantChat.request(wake: () -> Unit): AssistantStream = AssistantStream(
-    binding,
-    request(),
-    wake
-)
+internal fun AssistantChat.request(wake: () -> Unit, tasks: OfficeTasks): AssistantStream =
+    AssistantStream(
+        binding,
+        request(),
+        wake,
+        tasks
+    )
 
 internal fun AssistantChat.advance(
     result: LlmResult,
@@ -23,54 +26,97 @@ internal fun AssistantChat.advance(
     return batch.size > 0L
 }
 
-internal class AssistantStream(model: LlmModel, request: LlmRequest, wake: () -> Unit) {
+// Only fixed descriptions and numeric status codes may reach the UI. The
+// service's error body can echo the token, messages or document content.
+private fun assistantServiceError(status: UInt): String {
+    val reason = when (status) {
+        case 401U -> "请检查密钥和认证方式"
+        case 402U -> "请检查账户余额"
+        case 403U -> "请检查模型访问权限"
+        case 404U -> "请检查服务地址和模型名称"
+        case 429U -> "请求受限，请稍后重试"
+        case 400U -> "请检查模型名称和协议"
+        case 422U -> "请检查模型名称和协议"
+        else -> "模型服务请求失败"
+    }
+    return "HTTP " + status.toString() + " · " + reason
+}
+
+internal class AssistantStream(
+    model: LlmModel,
+    request: LlmRequest,
+    wake: () -> Unit,
+    private val tasks: OfficeTasks,
+    private val test: Boolean = false
+) {
     private val mutex = Mutex()
     private var scope: CoroutineScope? = None
     private var stopped = false
     private var done = false
     private var preview = ""
     private var output: LlmResult? = None
+    private var error = "连接失败，请检查服务地址和网络"
+    val failure: String get() = mutex.withLock { error }
     private val worker = begin(model, request, wake)
 
     private fun begin(model: LlmModel, request: LlmRequest, wake: () -> Unit): () -> Unit {
         val self = this
-        return startOfficeTask(
-            suspend {
-                val owner = this
-                val cancelled = self
-                    .mutex
-                    .withLock {
-                        self.scope = Some(owner)
-                        self.stopped
-                    }
-                if (cancelled) {
-                    owner.job.cancel()
-                } else {
-                    val result = withLlmClient suspend { client ->
-                        assistantStream(client, model, request) { text ->
-                            val post = self
-                                .mutex
-                                .withLock {
-                                    val first = self.preview == ""
-                                    self.preview += text
-                                    first && !self.stopped
+        return tasks
+            .start(
+                suspend {
+                    val owner = this
+                    val cancelled = self
+                        .mutex
+                        .withLock {
+                            self.scope = Some(owner)
+                            self.stopped
+                        }
+                    if (cancelled) {
+                        owner.job.cancel()
+                    } else {
+                        try {
+                            val result = withLlmClient suspend { client ->
+                                assistantStream(client, model, request, self.test) { text ->
+                                    if (!self.test && self.append(text)) wake()
                                 }
-                            if (post) wake()
+                            }
+                            self.mutex.withLock { self.output = Some(result) }
+                        } catch (e: LlmServiceException) {
+                            self.fail(assistantServiceError(e.status))
+                        } catch (_: LlmTimeoutException) {
+                            self.fail(if (self.test) "连接超时（20 秒），请检查地址和网络" else "模型回复超时，请重试")
+                        } catch (_: HttpTimeoutException) {
+                            self.fail("网络连接超时，请重试")
+                        } catch (_: LlmRequestException) {
+                            self.fail("模型请求无效，请检查模型名称和协议")
+                        } catch (_: LlmProtocolException) {
+                            self.fail("无法解析回复，请检查模型协议")
+                        } catch (_: LlmStreamProtocolException) {
+                            self.fail("流式回复异常，请检查模型协议")
                         }
                     }
-                    self.mutex.withLock { self.output = Some(result) }
                 }
+            ) {
+                val notify = mutex
+                    .withLock {
+                        scope = None
+                        done = true
+                        !stopped
+                    }
+                if (notify) wake()
             }
-        ) {
-            val notify = mutex
-                .withLock {
-                    scope = None
-                    done = true
-                    !stopped
-                }
-            if (notify) wake()
-        }
     }
+
+    private fun fail(reason: String) {
+        mutex.withLock { error = reason }
+    }
+
+    private fun append(text: String): Boolean = mutex
+        .withLock {
+            val first = preview == ""
+            preview += text
+            first && !stopped
+        }
 
     fun stop() {
         val active = mutex

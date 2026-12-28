@@ -1,5 +1,6 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
+import scoop.document.editor.*
 import scoop.collections.*
 import scoop.document.editing.*
 import scoop.graphics.*
@@ -110,7 +111,8 @@ internal class SheetPainter {
         generation = None
     }
 
-    fun fit(studio: Studio, book: SheetBook, column: Boolean, index: Long): Double {
+    fun fit(resources: Studio, book: SheetBook, column: Boolean, index: Long): Double {
+        val studio = resources.sheetGraphics()
         refreshFor(book)
         val p = book.page
         var best = if (column) 46.0 else 30.0
@@ -138,7 +140,7 @@ internal class SheetPainter {
         return best
     }
 
-    private fun paintCell(c: Canvas, studio: Studio, frame: SheetFrame, range: XlsxMerge) {
+    private fun paintCell(c: Canvas, studio: SheetGraphics, frame: SheetFrame, range: XlsxMerge) {
         val cell = frame.p.cell(range.row, range.column)
         cells
             .cell(
@@ -147,7 +149,7 @@ internal class SheetPainter {
             )
     }
 
-    private fun artwork(c: Canvas, studio: Studio, frame: SheetFrame) {
+    private fun artwork(c: Canvas, studio: SheetGraphics, frame: SheetFrame) {
         for (index in 0L..<frame.p.info.drawings.size) {
             val drawing = frame.p.info.drawings[index]
             if (drawing.column <
@@ -188,11 +190,13 @@ internal class SheetPainter {
                 cells.chart(c, studio, bounds, chart, index == frame.p.chartIndex)
             } else {
                 cells.image(c, studio, bounds, drawing)
+                if (index == frame.p.chartIndex)
+                    c.drawRect(bounds, Paint(sheetForest, PaintingStyle.Stroke, 2.0))
             }
         }
     }
 
-    private fun surface(c: Canvas, studio: Studio, f: SheetFrame, field: SheetField?) {
+    private fun surface(c: Canvas, studio: SheetGraphics, f: SheetFrame, field: SheetField?) {
         val p = f.p
         val first = f.row(f.grid.y)
         val from = f.column(f.grid.x)
@@ -254,6 +258,16 @@ internal class SheetPainter {
             .withState { layer ->
                 layer.clipRect(f.grid);
                 artwork(layer, studio, f)
+                when (f.drop) {
+                    case Some(val mark) -> {
+                        val rect = f.box(mark.bounds)
+                        val color = if (mark.copy) Color(0.15, 0.43, 0.87) else sheetForest
+                        layer.drawRect(rect, Paint(color.{alpha: 0.13}))
+                        layer.drawRect(rect, Paint(color, PaintingStyle.Stroke, 2.5))
+                    }
+
+                    case None -> Unit
+                }
             }
         c.drawRect(Rect(0.0, f.grid.y - 29.0, f.size.width, 29.0), Paint(header))
         c.drawRect(Rect(0.0, f.grid.y - 29.0, f.grid.x, f.grid.height + 29.0), Paint(header))
@@ -304,7 +318,7 @@ internal class SheetPainter {
         c.drawRect(Rect(f.grid.x - 1.0, f.grid.y - 29.0, 1.0, f.grid.height + 29.0), rulePaint)
     }
 
-    private fun toolbar(c: Canvas, studio: Studio, f: SheetFrame, hovered: String) {
+    private fun toolbar(c: Canvas, studio: SheetGraphics, f: SheetFrame, hovered: String) {
         c.drawRect(Rect(0.0, f.barHeight, f.size.width, 1.0), rulePaint)
         c.drawRect(Rect(0.0, f.barHeight + 40.0, f.size.width, 1.0), rulePaint)
         c.drawRect(Rect(0.0, f.bottom, f.size.width, 37.0), Paint(header))
@@ -359,7 +373,10 @@ internal class SheetPainter {
                 stats = f.p.summary();
                 lastSelection = Some(f.p.selection)
             }
-            val info = stats
+            val info = when (f.drop) {
+                case Some(val mark) -> (if (mark.copy) "复制到 " else "移动到 ") + mark.bounds.address()
+                case None -> stats
+            }
             val width = if (f.size.width >= 900.0) 360.0 else 160.0
             cells
                 .label(
@@ -388,13 +405,13 @@ internal class SheetPainter {
 
     fun paintGrid(
         canvas: Canvas,
-        studio: Studio,
+        resources: Studio,
         f: SheetFrame,
         field: SheetField?,
         resize: SheetResize?
     ) {
         refreshFor(f.book)
-        surface(canvas, studio, f, field)
+        surface(canvas, resources.sheetGraphics(), f, field)
         when (resize) {
             case Some(val drag) -> {
                 val at = drag.origin + drag.delta
@@ -411,19 +428,20 @@ internal class SheetPainter {
 
     fun paint(
         c: Canvas,
-        studio: Studio,
+        resources: Studio,
         f: SheetFrame,
         field: SheetField?,
         resize: SheetResize?,
         hovered: String,
         includeGrid: Boolean = true
     ) {
+        val studio = resources.sheetGraphics()
         refreshFor(f.book)
         c
             .withState { canvas ->
                 canvas.clipRect(Rect(0.0, 0.0, f.size.width, f.size.height))
                 canvas.drawRect(Rect(0.0, 0.0, f.size.width, f.size.height), Paint(Color.White))
-                if (includeGrid) paintGrid(canvas, studio, f, field, resize)
+                if (includeGrid) paintGrid(canvas, resources, f, field, resize)
                 toolbar(canvas, studio, f, hovered)
                 if (field?.target !=
                     None &&

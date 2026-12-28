@@ -1,5 +1,6 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
+import scoop.document.editor.*
 import scoop.collections.*
 import scoop.document.editing.*
 import scoop.json.*
@@ -420,7 +421,7 @@ internal fun diagnoseStory(e: Editor, studio: Studio, raw: String): String {
     if (operations.size == 0L)
         return Json.stringify(boxReport(storyGeometry(before, span, e.journal.revision)))
     val candidate = e.preview(operations, "preview")
-    val after = engineBook.layout(candidate.revision.doc)
+    val after = engineBook.layout(candidate.doc)
     var next = span
     for (d in candidate.splices)
         next = ByteRange(d.map(next.start, Affinity.Upstream), d.map(next.end))

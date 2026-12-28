@@ -12,6 +12,10 @@ import presence from "../app/web/tests/presence.mjs";
 import assistant from "../app/web/tests/assistant.mjs";
 import { checkCollaborationPanel } from "../app/web/tests/collaboration.mjs";
 import printing from "../app/web/tests/print.mjs";
+import { wordDrag } from "../app/web/tests/word-drag.mjs";
+import sheetDrag from "../app/web/tests/sheet-drag.mjs";
+import { slidesDrag } from "../app/web/tests/slides-drag.mjs";
+import panelHistory from "../app/web/tests/panel-history.mjs";
 import workspace from "../app/web/tests/workspace.mjs";
 import paging from "../app/web/tests/browser.mjs";
 
@@ -40,6 +44,11 @@ try {
   browser = await chromium.launch({ channel:"chrome" });
   const page = await browser.newPage({ viewport:{width:1366,height:900} });
   const url = "http://127.0.0.1:" + server.address().port + "/index.html";
+  for (const test of [wordDrag, sheetDrag, slidesDrag, panelHistory]) {
+    const check = await browser.newPage({ viewport:{width:1366,height:900} });
+    await test(check, url);
+    await check.close();
+  }
   const deck=await browser.newPage({viewport:{width:1366,height:900}});
   await presentation(deck,url);
   await deck.close();

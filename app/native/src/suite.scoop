@@ -1,7 +1,9 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
+import scoop.document.editor.*
 import scoop.office.*
 import scoop.document.editing.EditAccess
+import scoop.document.editing.SnapshotHistory
 import scoop.document.editing.EditSource
 import scoop.graphics.Rect
 import scoop.graphics.text.FontCollection
@@ -28,17 +30,26 @@ internal class OfficeTab(
     val manuscript: WordPane? = None
 ) {
     val id: Long get() = bridge.documentId
-    // A history-only commit must prompt to save even if the text is unchanged.
-    val version: Long get() = manuscript?.collaborationVersion ?: 0L
+    var revisions: WorkspaceRevisions? = None
+    var panel: CollaborationUi? = None
+    var preview: OfficePane? = None
+    val previewing: Boolean get() = preview?.position != None
+    val versionsOpen: Boolean get() = panel?.open == Some(true)
+    val version: Long get() = manuscript?.collaborationVersion ?: revisions?.version ?: 0L
     var savedVersion = version
-    val historyDirty: Boolean get() = version != savedVersion
-    val needsArchive: Boolean get() = historyDirty || manuscript?.needsArchive == Some(true)
-    val dirty: Boolean get() = pane.history.isDirty || historyDirty
-    val archive: Boolean
-        get() = when (path) {
-            case Some(val file) -> officeSuffix(file) == collaborationSuffix
-            case None -> false
-        }
+    val archive: Boolean get() = nameSuffix(name) == officeNativeExtensions[kind]
+    fun endPreview() {
+        preview?.close()
+        preview = None
+    }
+    fun close() {
+        endPreview()
+        bridge.recordRevision = { _, _, _, _ -> Unit }
+        bridge.restoreRevision = { _, _ -> false }
+        bridge.saveWorkingCopy = {}
+        pane.close()
+    }
+    val dirty: Boolean get() = pane.history.isDirty || (archive && version != savedVersion)
 }
 
 private class Request(val label: String, val action: () -> Unit)
@@ -59,7 +70,7 @@ internal class Suite(
     private fun slidePane(
         link: OfficeBridge,
         deck: scoop.office.pptx.PptxPresentation
-    ): OfficePane {
+    ): SlidesPane {
         val pane = SlidesPane(link, deck)
         slideEvents = Some(pane)
         return pane
@@ -133,7 +144,13 @@ internal class Suite(
         else
             task()
     }
-    private fun install(k: Long, name: String, path: Path?, make: (OfficeBridge) -> OfficePane) {
+    private fun install(
+        k: Long,
+        name: String,
+        path: Path?,
+        history: WorkspaceHistory? = None,
+        make: (OfficeBridge) -> OfficePane
+    ) {
         nextId += 1L
         val link = OfficeBridge(
             desktop, nextId, {
@@ -146,20 +163,111 @@ internal class Suite(
         )
         link.exportFile = { name, ext, done -> askDialog(Some(name), [ext], done) }
         link.reading = initiallyReading
-        if (k == 0L) link.saveWorkingCopy = { save(false, true) }
+        link.saveWorkingCopy = { save(false, true) }
+        link.canDrop = { tab?.id == Some(link.documentId) && canDrop }
+        link.openDrop = { path -> link.canDrop() && openDrop(path) }
+        link.loadDropImage = { path, done ->
+            when (tab) {
+                case Some(val current) ->
+                    if (link.canDrop() && !link.reading) loadPicture(current, path, done)
+                case None -> Unit
+            }
+        }
         val pane = make(link)
         val previous = at(k)
         val active = OfficeTab(k, link, pane, name, path, if (k == 0L) textEvents else None)
+        if (k != 0L) attachHistory(active, history)
         when (k) {
             case 0L -> word = Some(active)
             case 1L -> sheet = Some(active)
             case _ -> slides = Some(active)
         }
-        previous?.pane?.close()
+        previous?.close()
         if (show == 0L && k != 0L) textEvents?.leaveWorkspace()
         show = k
         message = ""
         title()
+    }
+    private fun toggleVersions() {
+        val current = tab ?: return
+        if (busy || playing) return
+        if (current.kind == 0L) {
+            textEvents?.toggleCollaboration()
+            return
+        }
+        val ui = current.panel ?: return
+        if (ui.composing || !ui.available) {
+            announce("请先结束当前输入或返回编辑模式")
+            return
+        }
+        ui.toggle()
+        redraw()
+    }
+
+    private fun attachHistory(doc: OfficeTab, loaded: WorkspaceHistory?) {
+        val bridge = doc.bridge
+        val history = loaded ?:
+            WorkspaceHistory(
+                SnapshotHistory(
+                    WorkspaceFrame(doc.pane.position, Some(doc.pane.snapshot())), workIdentity()
+                ), "我"
+            )
+        val format = officeNativeExtensions[doc.kind]
+        val versions = WorkspaceRevisions(
+            format, history,
+            { model, at -> previewVersion(doc, model, at) },
+            { model, at -> bridge.restoreRevision(model, at) }
+        )
+        val ui = CollaborationUi(
+            desktop.studio,
+            { action, value, note, cue ->
+                if (action != "state" && action != "restore") bridge.commitDraft()
+                versions.command(action, value, note, cue)
+            },
+            { !bridge.reading && !playing && !busy && prompt == "" && tab?.id == Some(doc.id) },
+            {}, { bridge.changed() }, { toggleVersions() }, { bridge.saveWorkingCopy() },
+            format,
+            {
+                doc.endPreview();
+                redraw()
+            }
+        )
+        doc.revisions = Some(versions)
+        doc.panel = Some(ui)
+        bridge.recordRevision = { actor, summary, model, position ->
+            versions.record(actor, summary, model, position)
+            ui.invalidate()
+        }
+    }
+
+    // A preview is a separate, read-only editor. It never registers live edit
+    // ports, replaces the draft or shares its undo/redo and save point.
+    private fun previewVersion(doc: OfficeTab, file: OfficeFile, at: OfficePosition) {
+        nextId += 1L
+        val link = OfficeBridge(
+            desktop, nextId, {}, { redraw() }, { text -> announce(text) },
+            {}, { _ -> Unit }, {}, { _ -> Unit }
+        )
+        link.reading = true
+        val editor: OfficePane = when (file) {
+            case Workbook(val book) -> {
+                val pane = SheetPane(link, book)
+                pane.p.select(at.row, at.column)
+                pane
+            }
+
+            case Presentation(val deck) -> {
+                val pane = SlidesPane(link, deck)
+                pane.doc.go(at.page)
+                pane
+            }
+
+            case _ -> throw IllegalArgumentException(Some("不支持的版本类型"))
+        }
+        doc.endPreview()
+        doc.preview = Some(editor)
+        message = ""
+        redraw()
     }
     private fun textPane(link: OfficeBridge, edits: WordEdits): OfficePane {
         textEvents?.close()
@@ -173,7 +281,7 @@ internal class Suite(
             val examples = ["河岸街区观察笔记", "河岸街区建设清单", "沿河而行"]
             val name = (if (blank) "未命名" + officeNames[k] else examples[k]) +
                 "." +
-                officeExtensions[k * 4L]
+                officeNativeExtensions[k]
             install(k, name, None) { link ->
                 when (k) {
                     case 0L -> textPane(link, WordEdits(wordExample(blank)))
@@ -185,6 +293,11 @@ internal class Suite(
     }
     fun changeMode() {
         val current = tab ?: return
+        current.panel?.leavePreview()
+        when (current.panel) {
+            case Some(val ui) -> ui.open = false
+            case None -> Unit
+        }
         current.bridge.reading = !current.bridge.reading
         current.pane.modeChanged()
         announce("")
@@ -201,6 +314,14 @@ internal class Suite(
             }
         )
         desktop.wake()
+    }
+    val canDrop: Boolean
+        get() = !busy && prompt == "" && !playing && !exiting && tab?.previewing != Some(true)
+    fun openDrop(path: Path): Boolean {
+        if (!canDrop || officeKind(officeSuffix(path)) < 0L) return false
+        finishDraft()
+        open(path)
+        return true
     }
     fun chooseOpen() {
         askDialog(None, officeOpenExtensions) { path -> open(path) }
@@ -226,11 +347,11 @@ internal class Suite(
         if (busy) return
         val current = tab ?: return
         request = Some(
-            { _ ->
+            { active ->
                 printing = true
                 try {
                     val pages = current.pane.printDocument(printFonts!!)
-                    desktop.shell.print(pages) { text -> announce(text) }
+                    desktop.shell.print(active, pages) { text -> announce(text) }
                 } catch (_: Throwable) {
                     announce("无法准备打印页面")
                 } finally {
@@ -274,22 +395,40 @@ internal class Suite(
     private fun chooseImage(done: (Array<Byte>) -> Unit) {
         val current = tab ?: return
         if (current.bridge.reading) return
-        askDialog(None, ["jpg", "jpeg", "png", "webp"]) { path ->
-            job = Some(
-                OfficeIO(
-                    { result ->
-                        when (result) {
-                            case Picture(val bytes) ->
-                                if (tab?.id == Some(current.id) && !current.bridge.reading)
-                                    done(bytes)
-                            case _ -> announce("图片读取失败，支持 16 MiB 以内的图片")
+        askDialog(None, ["jpg", "jpeg", "png", "webp"]) { path -> loadPicture(current, path, done) }
+    }
+    private fun loadPicture(current: OfficeTab, path: Path, done: (Array<Byte>) -> Unit) {
+        val point = current.pane.history.currentPoint
+        val at = current.pane.position
+        job = Some(
+            OfficeIO(
+                { result ->
+                    when (result) {
+                        case Picture(val bytes) -> {
+                            if (tab?.id ==
+                                Some(current.id) &&
+                                !current.bridge.reading &&
+                                current.pane.history.currentPoint ===
+                                point &&
+                                current.pane.position ==
+                                at &&
+                                !playing &&
+                                !current.previewing &&
+                                prompt ==
+                                ""
+                            )
+                                done(bytes)
+                            else
+                                announce("编辑位置已变化，请重新插入图片")
                         }
-                    },
-                    { OfficeResult.Picture(officeRead(path, 16777216L)) },
-                    desktop.wake
-                )
+
+                        case _ -> announce("图片读取失败，支持 16 MiB 以内的 PNG、JPEG 或 WebP")
+                    }
+                },
+                { OfficeResult.Picture(officeDropImage(officeRead(path, 16777216L))) },
+                desktop.wake
             )
-        }
+        )
     }
     fun open(path: Path) {
         if (busy) return
@@ -326,12 +465,18 @@ internal class Suite(
                             }
                         }
 
-                        case Opened(val model) ->
+                        case Opened(val source) ->
                             protect(k) {
+                                val model = source.model
                                 val name = path.fileName?.decodeUtf8Lossy() ?: officeNames[k]
                                 val template = officeDocumentFormat(suffix) != suffix
                                 val title = if (template) officeCopyName(name, suffix) else name
-                                install(k, title, if (template) None else Some(path)) { link ->
+                                install(
+                                    k,
+                                    title,
+                                    if (template) None else Some(path),
+                                    source.archive
+                                ) { link ->
                                     when (model) {
                                         case Document(val doc) ->
                                             textPane(
@@ -340,8 +485,24 @@ internal class Suite(
                                                     importDocument(doc, Some(desktop.studio.layout))
                                                 )
                                             )
-                                        case Workbook(val book) -> SheetPane(link, book)
-                                        case Presentation(val deck) -> slidePane(link, deck)
+
+                                        case Workbook(val book) -> {
+                                            val pane = SheetPane(link, book)
+                                            when (source.position) {
+                                                case Some(val p) -> pane.p.select(p.row, p.column)
+                                                case None -> Unit
+                                            }
+                                            pane
+                                        }
+
+                                        case Presentation(val deck) -> {
+                                            val pane = slidePane(link, deck)
+                                            when (source.position) {
+                                                case Some(val p) -> pane.doc.go(p.page)
+                                                case None -> Unit
+                                            }
+                                            pane
+                                        }
                                     }
                                 }
                             }
@@ -353,7 +514,7 @@ internal class Suite(
                     if (suffix == collaborationSuffix)
                         OfficeResult.Collaboration(String.fromUtf8(data))
                     else
-                        OfficeResult.Opened(readOffice(data, suffix))
+                        OfficeResult.Opened(readWorkspace(data, suffix))
                 },
                 desktop.wake
             )
@@ -363,8 +524,7 @@ internal class Suite(
         finishDraft()
         val current = tab ?: return
         if (busy) return
-        val keepHistory = current.kind == 0L && (workingCopy || current.needsArchive)
-        if (!asCopy && !current.bridge.reading && (!keepHistory || current.archive)) {
+        if (!asCopy && !current.bridge.reading && (!workingCopy || current.archive)) {
             when (current.path) {
                 case Some(val path) -> {
                     write(current, path);
@@ -375,16 +535,14 @@ internal class Suite(
             }
         }
         val k = current.kind
-        val name = if (keepHistory) collaborationName(current.name) else current.name
-        val types = if (workingCopy)
-            [collaborationSuffix]
-        else
-            officeSaveExtensions(k, keepHistory || current.archive)
+        val native = officeNativeExtensions[k]
+        val name = if (workingCopy) collaborationName(current.name, native) else current.name
+        val types = if (workingCopy) [native] else officeSaveExtensions(k, nameSuffix(name))
         askDialog(Some(name), types) { path ->
             if (current.bridge.reading && current.path == Some(path))
                 announce("只读模式请另选文件")
-            else if (workingCopy && officeSuffix(path) != collaborationSuffix)
-                announce("请以 .wordlite 保存协作稿")
+            else if (workingCopy && officeSuffix(path) != native)
+                announce("请以 ." + native + " 保存协作稿")
             else
                 write(current, path)
         }
@@ -399,11 +557,15 @@ internal class Suite(
         try {
             // Materialize on the UI thread. The worker never observes a live edit session.
             val version = doc.version
-            val exportOnly = !archive && (doc.archive || doc.needsArchive)
             val snapshot = if (archive) None else Some(doc.pane.snapshot())
+            val position = doc.pane.position
+            val checkpoint = if (!archive && ext == officeNativeExtensions[doc.kind])
+                doc.revisions?.checkpoint()
+            else
+                None
             val data = if (archive) doc.manuscript!!.saveCollaboration() else ""
             val history = doc.pane.history
-            val ticket = if (exportOnly) None else Some(history.beginSave())
+            val ticket = history.beginSave()
             announce("正在保存…")
             job = Some(
                 OfficeIO(
@@ -412,10 +574,8 @@ internal class Suite(
                             case Written -> true;
                             case _ -> false
                         }
-                        if (exportOnly) {
-                            announce(if (ok) "已导出正文，协作记录请保存为 .wordlite" else "导出正文失败")
-                        } else if (history.finishSave(ticket!!, ok)) {
-                            if (archive) doc.savedVersion = version
+                        if (history.finishSave(ticket, ok)) {
+                            doc.savedVersion = version
                             doc.path = Some(path)
                             doc.name = path.fileName?.decodeUtf8Lossy() ?: doc.name
                             message = if (doc.dirty) "已保存较早版本" else "已保存"
@@ -426,7 +586,7 @@ internal class Suite(
                         if (archive)
                             saveCollaborationFile(data, path, true)
                         else
-                            saveOfficeFile(snapshot!!, path, true)
+                            saveOfficeFile(snapshot!!, path, true, position, checkpoint)
                         OfficeResult.Written
                     },
                     desktop.wake
@@ -463,6 +623,12 @@ internal class Suite(
     }
     fun command(id: String) {
         if (pending?.label == None) finishDraft()
+        if (tab?.previewing == Some(true) &&
+            (id == "save" || id == "copy" || id == "pdf" || id == "print")
+        ) {
+            announce("正在预览，返回当前稿后再保存或打印")
+            return
+        }
         when (id) {
             case "yes" -> answer(true)
             case "no" -> answer(false)
@@ -476,6 +642,8 @@ internal class Suite(
                     case "copy" -> save(true)
                     case "print" -> printCurrent()
                     case "pdf" -> exportPdf()
+                    case "versions" -> toggleVersions()
+                    case "live" -> (tab?.panel ?: None)?.leavePreview()
                     case "read" -> changeMode()
                     case "new" -> fresh(if (show < 0L) 0L else show, true)
                     case "text" -> navigate(0L)
@@ -524,6 +692,8 @@ internal class Suite(
                             textEvents?.toggleAssistant()
                         when (key.logicalKey) {
                             case Character("w") -> quit()
+                            case Character("k") -> if (key.modifiers.shift) command("versions")
+                            case Character("K") -> if (key.modifiers.shift) command("versions")
                             case Character("q") -> if (key.modifiers.superKey) quit()
                             case Character("o") -> command("open")
                             case Character("p") ->
@@ -531,6 +701,8 @@ internal class Suite(
                             case Character("P") ->
                                 command(if (key.modifiers.shift) "pdf" else "print")
                             case Character("s") ->
+                                command(if (key.modifiers.shift) "copy" else "save")
+                            case Character("S") ->
                                 command(if (key.modifiers.shift) "copy" else "save")
                             case Character("n") -> command("new")
                             case Character("1") -> command("text")
@@ -574,6 +746,6 @@ internal class Suite(
         desktop.shell.close()
         job?.join()
         for (i in 0L..2L)
-            at(i)?.pane?.close()
+            at(i)?.close()
     }
 }

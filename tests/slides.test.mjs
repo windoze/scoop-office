@@ -1,7 +1,10 @@
 import test from "node:test";
+import { readFile } from "node:fs/promises";
 import assert from "node:assert/strict";
-import { SlideSources, prepareDeck, timeline, styles } from "../app/web/web/presentation.mjs";
+import { webModule } from "./web-module.mjs";
+const { SlideSources, prepareDeck, timeline, styles, planSlides, placeShape, allocate } = await webModule("presentation.mjs");
 
+const vector = JSON.parse(await readFile(new URL("../app/native/tests/slides/transactions.json", import.meta.url), "utf8"));
 const agent = { actor: "reviewer", instance: "agent-1", origin: "service" };
 function example() {
   const model = prepareDeck({
@@ -221,8 +224,8 @@ test("Pending at the history boundary and explicitly refreshable after eviction"
   const proposer = session.connect({ actor: "service", instance: "new" }, { suggest: true });
   const desk = session.connect({ actor: "editor", instance: "review" }, { review: true, write: true });
   const id = proposer.suggest(1, 0, [{ slide: first.uid, field: "notes", value: "old" }]).proposal.id;
-  for (let i = 1; i <= 257; i++) {
-    if (i === 257) assert.equal(desk.pending().length, 1);
+  for (let i = 1; i <= vector.history.expired; i++) {
+    if (i === vector.history.retained + 1) assert.equal(desk.pending().length, 1);
     assert(bot.submit(i, i - 1, [{ slide: first.uid, field: "name", value: String(i) }]).applied);
   }
   assert.equal(desk.pending().length, 0);
@@ -252,4 +255,132 @@ test("Object creation, stable movement, dependent animation and atomic deletion"
   assert.equal(first.animations[0].target, 23);
   assert(bot.redo(5).applied);
   assert.equal(first.shapes.length, 1);
+});
+
+test("Shared drag vectors keep sections, ids and animated shapes together through replay", () => {
+  const {pages, sections, title, notes, shape, effect} = vector;
+  for (const {from, target, after, order, section} of vector.moves) {
+    const doc = { slides: pages.map((uid,i) => ({
+      uid, notes, section:sections[i >> 1], sectionName:String(i >> 1),
+      shapes:[{uid:shape, kind:"text", text:title}],
+      animations:[{target:shape, effect, duration:500, delay:0, trigger:"click", exit:false}],
+    }))};
+    const session = new SlideSources(doc);
+    const moved = doc.slides[from];
+    const plan = planSlides(doc, from, "move", {target, after});
+    const revision = session.local(() => {
+      const objects = new Map(doc.slides.map(page => [page.uid, page]));
+      doc.slides.splice(0, doc.slides.length, ...plan.map(p => Object.assign(objects.get(p.uid), p)));
+    });
+    assert.deepEqual(doc.slides.map(p => p.uid), order);
+    assert.equal(moved.section, sections[section]);
+    assert.equal(moved.notes, notes);
+    assert.equal(moved.animations[0].target, shape);
+    const undo = session.local(undefined, "undo", revision);
+    assert(!session.dirty);
+    assert.equal(doc.slides[from], moved);
+    assert(session.local(undefined, "redo", undo));
+    const next = planSlides(doc, doc.slides.indexOf(moved), "remove", {ids:[shape]});
+    const removed = session.local(() => Object.assign(moved, next));
+    assert.equal(moved.animations.length, 0);
+    assert(session.local(undefined, "undo", removed));
+    assert.equal(moved.shapes[0].text, title);
+    assert.equal(moved.animations[0].target, shape);
+    session.close();
+  }
+});
+
+test("Shared approved edit has one inverse for the Web reviewer and workspace even after disconnect", () => {
+  const {author, reviewer, notes, title, shape} = vector;
+  const model = {slides:[{shapes:[{uid:shape, text:title}]}]};
+  let ticket;
+  const session = new SlideSources(model, (_event, item) => { ticket = item; });
+  const writer = session.connect({actor:author, instance:"writer"}, {suggest:true});
+  const desk = session.connect({actor:reviewer, instance:"reviewer"}, {write:true,review:true});
+  const slide = model.slides[0].uid;
+  const pending = writer.suggest(1, 0, [{slide,field:"notes",value:notes}]).proposal;
+  const result = desk.accept(1, pending.id);
+  assert.equal(result.author.actor, author);
+  assert.equal(result.source.actor, reviewer);
+  assert.equal(writer.suggestion(1).state, "Accepted");
+  assert(ticket.run(false));
+  assert.equal(desk.undo(3).code, "NoHistory");
+  assert(desk.redo(3).applied);
+  assert.equal(model.slides[0].notes, notes);
+  desk.close();
+  assert.equal(desk.undo(4).code, "Disconnected");
+  assert(ticket.run(false));
+  assert(!session.dirty);
+  assert(ticket.run(true));
+  assert.equal(model.slides[0].notes, notes);
+  session.close();
+});
+
+test("An inverse at oldestBase restores the detached host object, one event later it expires", () => {
+  for (const length of [vector.history.retained,vector.history.expired]) {
+    const {model, first, session, bot} = example();
+    const item = first.shapes[0];
+    const removed = session.local(() => first.shapes.pop());
+    for (let i = 1; i <= length; i++) {
+      assert(bot.submit(i, session.revision, [{slide:model.slides[1].uid, field:"name", value:String(i)}]).applied);
+    }
+    const result = session.local(undefined, "undo", removed);
+    if (length === vector.history.retained) {
+      assert(result);
+      assert.equal(first.shapes[0], item);
+    } else {
+      assert.equal(result, undefined);
+      assert.equal(first.shapes.length, 0);
+    }
+    session.close();
+  }
+});
+
+test("Identity repair, import restrictions, shape placement and scoped dependencies", () => {
+  const doc = {slides:[
+    {shapes:[{}, {uid:2}, {uid:2}], animations:[{target:3}, {target:2}]},
+    {uid:256, shapes:[]}
+  ]};
+  const session = new SlideSources(doc);
+  const page = doc.slides[0];
+  assert.deepEqual(doc.slides.map(p => p.uid), [257,256]);
+  assert.deepEqual(page.shapes.map(s => s.uid), [3,2,4]);
+  assert.deepEqual(page.animations.map(f => f.target), [2]);
+  assert.equal(allocate(doc,"shape"),5);
+  assert.deepEqual(placeShape(doc,{width:1000,height:50},{x:4,y:538}),{x:-20,y:490});
+  const src = session.connect(agent, {write:true});
+  const ref = {slide:page.uid,shape:21,field:"shape"};
+  const obj = {uid:21,kind:"text",x:1,y:2,width:30,height:45};
+  for (const illegal of [{kind:"picture"}, {media:0}, {insertedImage:"data:image/png;base64,Zg=="}, {embedded:{}}]) {
+    assert.equal(src.submit(1,0,[{...ref,value:{...obj,...illegal}}]).code,"InvalidRange");
+  }
+  const writer = session.connect({actor:"writer",instance:"draft"},{suggest:true});
+  const review = session.connect({actor:"desk",instance:"reviewer"},{review:true,write:true});
+  const read = {slide:page.uid,shape:2,field:"x",expected:0};
+  const draft = writer.suggest(1,0,[{slide:256,field:"name",value:"Review"}],[read]).proposal;
+  assert(src.submit(1,0,[{...read,value:20}]).applied);
+  assert.equal(review.accept(1,draft.id).code,"PreconditionFailed");
+  assert.equal(writer.outcome(draft.id).state,"Refresh");
+  assert.equal(doc.slides[1].name,"");
+  session.close();
+});
+
+test("Independent axes, interleaved compensations and animation approval are rechecked", () => {
+  const {session,first,bot} = example();
+  const ref = {slide:first.uid,shape:first.shapes[0].uid};
+  const peer = session.connect({actor:"designer",instance:"designer"}, {write:true,review:true});
+  const writer = session.connect({actor:"writer",instance:"task"}, {suggest:true});
+  assert(bot.submit(1,0,[{...ref,field:"x",value:2}]).applied);
+  assert(peer.submit(1,0,[{...ref,field:"y",value:3}]).applied);
+  assert(bot.undo(2).applied);
+  assert.equal(first.shapes[0].y,3);
+  assert(bot.submit(3,0,[{...ref,field:"x",value:4}]).applied);
+  const draft = writer.suggest(1,session.revision,[{...ref,field:"shape",value:null}]).proposal;
+  const timeline = [{target:ref.shape,trigger:"click",effect:"fade",duration:500,delay:0,exit:false}];
+  assert(peer.submit(2,session.revision,[{slide:first.uid,field:"animations",value:timeline}]).applied);
+  assert.equal(peer.accept(3,draft.id).code,"InvalidRange");
+  assert.equal(writer.suggestion(1).state,"Refresh");
+  assert.equal(peer.pending().length,0);
+  assert.equal(first.shapes.length,1);
+  session.close();
 });

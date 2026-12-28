@@ -1,0 +1,42 @@
+package scoop.llm.compat
+
+import scoop.collections.HashSet
+import scoop.llm.client.*
+import scoop.text.trim
+
+private fun invalid(): Nothing = throw IllegalArgumentException(Some("Incomplete"))
+
+/** Check the complete candidate before dispatch. clientToolCalls alone filters
+ * invalid arguments, which could let an earlier call escape a broken batch.
+ * The returned calls retain their original protocol references. Replay with
+ * LlmResponse.toInput() only when the array is nonempty. */
+public fun replayableJsonCalls(response: LlmResponse, dialect: DialectId): Array<ClientToolCall> {
+    if (response.dialect != dialect || response.candidates.size != 1L) invalid()
+    val candidate = response.candidates[0L]
+    if (candidate.completion != LlmCompletion.Complete) invalid()
+    val ids = HashSet<String>()
+    val calls = ArrayList<ClientToolCall>()
+    var native = false
+    for (item in candidate.items) {
+        when (item) {
+            case ClientToolCall(val call) -> {
+                val id = call.reference.id ?: invalid()
+                if (call.reference.dialect != dialect || id.trim() == "" || !ids.add(id)) invalid()
+                when (call.input) {
+                    case JsonArguments(_) -> calls.add(call)
+                    else -> invalid()
+                }
+            }
+
+            case Native(_, _) -> native = true
+            else -> Unit
+        }
+    }
+    if (calls.size == 0L) {
+        if (candidate.finishReason == LlmFinishReason.ToolCalls) invalid()
+    } else {
+        val history = candidate.history ?: invalid()
+        if (native || history.dialect != dialect || history.items.size == 0L) invalid()
+    }
+    return calls.toArray()
+}

@@ -1,0 +1,13 @@
+package scoop.office.app
+
+import scoop.surface.InputArea
+import scoop.ui.*
+
+/** The home view and the document title bar share the chrome input area. */
+internal fun officeHomeDrops(scope: ComponentScope, area: InputArea, app: Suite): DropArea? =
+    officeDropArea(
+        scope, area,
+        { app.canDrop },
+        { path -> app.openDrop(path) },
+        { text -> app.announce(text) }
+    )

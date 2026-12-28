@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/windoze/scoop-office/actions/workflows/ci.yml/badge.svg)](https://github.com/windoze/scoop-office/actions/workflows/ci.yml)
 
-在一个窗口里编辑文档、工作簿和演示文稿。桌面应用使用 Scoop UI、原生窗口和 Skia，直接编译为机器码，可离线工作。浏览器使用独立的 WasmGC 构建。两者共享文字编辑模型、排版引擎和 Office 格式库。
+在一个窗口里编辑文档、工作簿和演示文稿。桌面应用使用 Scoop UI、原生窗口和 Skia，直接编译为机器码，可离线工作。浏览器使用独立的 WasmGC 构建。两端共享文字、表格、演示的编辑规则、排版引擎和 Office 格式库。
 
 [在线使用 Scoop Office](https://registry.scoop-lang.org/artifacts/office-lite/index.html) · [下载桌面版](https://github.com/windoze/scoop-office/releases/latest)
 
@@ -10,13 +10,17 @@
 
 ## 打开和保存
 
-可以新建空白文件、打开工作区里的示例，网页端还支持把本地文件拖到起始页。文字、表格、演示各保留一个会话。从左上角返回起始页可以查看各自的未保存状态。桌面端用系统对话框另存为，网页端下载副本。打开文件的大小上限为 128 MiB。WPS 模板 WPT、ETT、DPT 会分别作为 WPS、ET、DPS 副本打开，保存时保留原模板。
+可以新建空白文件、打开工作区里的示例，也可以把本地文件拖到起始页或已打开的编辑器。文字、表格、演示各保留一个会话。从左上角返回起始页可以查看各自的未保存状态。打开文件的大小上限为 128 MiB。
 
-| 工作区 | 可打开和生成 | 常用功能 |
-| --- | --- | --- |
-| [文字](docs/text.png) | DOCX、DOC、ODT、WPS、Word Lite | 分页、查找替换、表格、浮图和嵌入组件、样式与列表、公式、批注、修订与校对、协作与版本历史 |
-| [表格](docs/sheet.png) | XLSX、XLS、ODS、ET | 工作表和行列编辑、数字与条件格式、跨表公式、动态数组、透视表、可编辑的 XLSX 图表 |
-| [演示](docs/slide.png) | PPTX、PPT、ODP、DPS | 分节、主题和版式、多对象排列、表格、动画、切换、演讲备注与放映 |
+桌面端新建文件后首次点「保存」，在系统对话框里选择文件格式，文件名的扩展名会随之更新。打开已有文件后，「保存」会按原格式更新原文件。「另存为」默认选中当前格式，成功后会切换到新文件。只读文件须另存，WPS 模板 WPT、ETT、DPT 会分别以 WPS、ET、DPS 副本打开。网页端通过下载保存副本。
+
+| 工作区 | 桌面新文件默认格式 | 其他可读写格式 | 常用功能 |
+| --- | --- | --- | --- |
+| [文字](docs/text.png) | `.wordlite` | DOCX、DOC、ODT、WPS | 分页、查找替换、表格、浮图和嵌入组件、样式与列表、公式、批注、修订与校对、协作与版本历史 |
+| [表格](docs/sheet.png) | `.sheetlite` | XLSX、XLS、ODS、ET | 工作表和行列编辑、数字与条件格式、跨表公式、动态数组、透视表、可编辑的 XLSX 图表、协作与版本历史 |
+| [演示](docs/slide.png) | `.slidelite` | PPTX、PPT、ODP、DPS | 分节、主题和版式、多对象排列、表格、动画、切换、演讲备注与放映、协作与版本历史 |
+
+桌面和网页可以互开 `.wordlite`、`.sheetlite` 和 `.slidelite`。这些格式保留署名、已提交的版本、引用和待提交修改。表格和演示还会记住选中的单元格或当前幻灯片。保存为 DOCX、XLSX、PPTX 等通用格式时，只写入当前稿。需要保留历史，请在关闭前通过「协作」保存或下载协作稿。
 
 桌面和网页都支持只读。文字工作区优先排版可见页，其余部分由后台任务继续处理。桌面使用系统字体，网页文字工作区内置 Noto Sans CJK SC、DejaVu Sans、DejaVu Serif 和 DejaVu Sans Mono。字体不同会影响换行和分页。网页还可以导入和下载 Word Lite 源文件、导出单页 PNG。可用 `?app=text`、`?app=sheet`、`?app=slide` 直达网页工作区，附加 `&readonly=1` 进入只读。
 
@@ -26,7 +30,15 @@
 
 在文字工作区打开[《风起五丈原》协作稿](docs/examples/风起五丈原.wordlite)，点「协作」即可查看自己和 AI 助手各自的修改、预览引用、恢复旧版。新文档默认以「我」署名，助手开始读写时会在页边显示自己的光标。你可以标记自己负责的段落，让助手继续写其他部分。
 
-在协作面板保存或下载 `.wordlite` 可保留署名、版本和待提交修改。只需分享正文可导出 DOCX 或 PDF。目前支持本地用户与 AI 协作。详见[协作指南和样稿](docs/collaboration.md)。
+表格和演示也可通过「协作」修改署名、填写提交说明、引用已提交版本、按来源提交或提交整稿。点版本记录可在独立的只读视图里浏览工作表或幻灯片。「恢复到工作稿」会产生一次新的编辑，可以撤销。重新打开协作稿可继续提交上次留下的修改。撤销和重做只对当前编辑会话有效。文字工作区提供内置 AI 会话。详见[协作指南和样稿](docs/collaboration.md)。
+
+## 拖放编辑
+
+桌面和网页支持拖入文本、PNG、JPEG 和 WebP。WebP 会转为 PNG 后嵌入文档。拖入一个文档文件会打开对应工作区。只读和放映时不会把内容写进当前稿。
+
+- 文字可拖动已选中的内容，保留样式。拖动时按住 macOS 的 Option 或其他平台的 Ctrl 可复制。
+- 表格可拖动选区边缘、图片或图表，同样可以按键复制。用制表符和换行分隔的文字会填入多格。涉及合并单元格或动态数组的选区移动和复制会被拒绝。
+- 演示可拖动缩略图调整顺序。跨节拖动时，移入的页面加入目标节。拖入文字或图片会在落点插入对象。
 
 ## 和 AI 一起写稿
 
@@ -34,7 +46,7 @@
 
 编辑器会用不同颜色显示协作者的光标和近期修改。上文发生变化时，编辑器尽量保持你正在阅读的行的位置。
 
-桌面和网页都可以选 Chat Completions、Responses 或 Anthropic Messages。点「设置」在侧栏配置模型。网页首次打开留空，应用后会在当前浏览器中明文保存设置和密钥，再次打开同一网页即可复用。可随时清除密钥或全部设置。模型不允许跨域访问时，使用[本机同源代理](docs/assistant.md#在本机运行网页版)。
+桌面和网页均支持 Chat Completions、Responses 和 Anthropic Messages，每种协议都可选 Bearer 或 x-api-key。点「设置」可配置模型和测试连接。没有已保存的配置时各项留空。保存后，桌面版的所有文档共用本机配置，网页版的所有同源页面共用浏览器本地存储。密钥以明文保存在本地，可随时清除密钥或全部设置。模型不允许跨域访问时，使用[本机同源代理](docs/assistant.md#在本机运行网页版)。
 
 「我来写」标明你负责当前段落，选中相应段落后可以交回。人与 AI 使用同一套分工标记。标记没有锁定作用，助手依靠提示词和协作动态判断如何避让。需要讨论时可以直接说「先聊思路，别改稿」。详见[共同写作和模型配置](docs/assistant.md)。
 
@@ -76,7 +88,9 @@ scoop install scoop:scoop-bundle:0.1.1
 python3 scripts/native.py --bundle
 ```
 
-`--sample` 和 `--new` 接受 text、sheet、slides。`--convert` 支持同类格式互转和三种工作区导出 PDF，输出文件必须不存在。也可以从 `build/native-<target>` 直接启动程序。`--smoke` 自动切换并渲染三个工作区和只读视图。用 Ctrl 或 Command 加 0 至 3 切换工作区，加 O 打开、S 保存、Shift+S 另存为。
+桌面版使用 `scoop.window` 0.1.12 或以上版本，另存为时可切换格式并自动更新扩展名。开发窗口库时可用 `python3 scripts/native.py --local-window --bundle` 直接编译相邻的 `../scoop-ui`。库在其他位置时加 `--ui 路径`。
+
+`--sample` 和 `--new` 接受 text、sheet、slides。`--convert` 支持同类 Office 格式互转和三种工作区导出 PDF，输出文件必须不存在。也可以从 `build/native-<target>` 直接启动程序。`--smoke` 自动切换并渲染三个工作区和只读视图。用 Ctrl 或 Command 加 0 至 3 切换工作区，加 O 打开、S 保存、Shift+S 另存为。
 
 [Bundle 配置](packaging/Bundle.toml) 供 [本机打包脚本](scripts/package.py) 使用。脚本在当前平台检查转换和实际启动，向 artifacts 输出 Apple Silicon 应用压缩包、Windows x64 NSIS 安装程序或 Linux x64 deb 与 AppImage。macOS 本地包只做临时签名。公开分发使用 [Release 签名与公证流程](docs/release.md)。
 
@@ -124,10 +138,15 @@ python3 -m http.server --directory build/web
 
 ## 代码分层
 
-- [共享模型与格式](vendor/scoop-text) 提供文档历史、协作接口、排版和导入导出。
+分层依据、工作稿兼容范围和回归入口见[编辑器职责与验收](docs/editor-boundaries.md)。
+
+- [文字编辑器](vendor/scoop-text/src/scoop.document.editor) 提供文档、编辑事务、阅读锚点和编辑通知。Office 和 Word Lite 示例分别依赖这个库。
+- [工作簿与演示编辑](vendor/scoop-text/src/scoop.office.editing) 处理共用事务、建议和冲突。浏览器通过 [Wasm 适配器](app/web/panels) 调用这些规则。
+- [Office 共用代码](app/shared) 放置默认模板、表格绘制、图表、主题和分页打印。
 - [协作编辑](app/collaboration/src) 提供本地用户与 AI 的署名、分工、提交、引用和版本恢复。桌面与网页共用[模型工具和提示词](app/collaboration/src/partner-tools.scoop)，对话不进入文档历史。
 - [模型客户端](app/assistant/client.scoop) 在桌面和网页复用协议、工具历史和流式请求。浏览器端在独立 Worker 运行 Wasm 客户端。
 - [原生工作区](app/native/src) 分为文字、表格、演示三个模块，窗口负责调度、系统文件对话框和异步读写。关闭前逐文档核对保存点。
+- [工作稿与版本](app/workspace) 统一表格和演示的工作稿封装、版本说明、引用与恢复。桌面和网页共用同一套读写逻辑。
 - [网页工作区](app/web) 独立管理浏览器输入、下载、后台任务和多工作区交互。网页按发起下载的快照设置保存点。
 - [素材声明](NOTICE.md) 和 [发布工作流](.github/workflows/release.yml)。
 

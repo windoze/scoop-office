@@ -24,21 +24,52 @@ export function viaLauncher(config, origin) {
 
 export class ChatError extends Error {}
 
-export function connection(endpoint, model, key, protocol = "openai-chat") {
-  let url;
-  try { url = new URL(endpoint.trim()); }
-  catch { throw new ChatError("请输入完整的模型服务地址。"); }
-  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.hash || url.search)
+export function connection(endpoint, model, key, protocol = "openai-chat", auth = "") {
+  // URL repairs malformed addresses and hides empty userinfo, '?' and '#'.
+  // Check the submitted text before using the browser's parsed components.
+  const raw = endpoint.trim();
+  const authority = raw.match(/^https?:\/\/([^/?#]+)/i)?.[1];
+  if (!authority || authority.includes("@") || /[\x00-\x20\x7f\\?#]|%(?![\da-f]{2})/i.test(raw))
     throw new ChatError("请使用不含凭据、查询参数或片段的 HTTP 或 HTTPS 地址。");
+  let url;
+  try { url = new URL(raw); }
+  catch { throw new ChatError("请输入完整的模型服务地址。"); }
+  const host = authority.replace(/:\d*$/, "");
+  if (url.port === "0" || (/^\d+(\.\d+){3}$/.test(url.hostname) && host !== url.hostname))
+    throw new ChatError("请输入完整的模型服务地址。");
   if (!model.trim()) throw new ChatError("请填写模型名称。");
   if (!routes.has(protocol)) throw new ChatError("请选择支持的模型协议。");
-  url.pathname = url.pathname.replace(/\/+$/, "").replace(/\/(chat\/completions|responses|messages)$/, "");
-  if (url.pathname === "/") url.pathname = "/v1";
-  url.pathname += routes.get(protocol);
-  return { endpoint: url.href, model: model.trim(), key: key.trim(), protocol };
+  if (!auth) auth = protocol === "anthropic-messages" ? "x-api-key" : "bearer";
+  if (!["x-api-key", "bearer"].includes(auth)) throw new ChatError("请选择支持的认证方式。");
+  const gateway = protocol === "anthropic-messages" && auth === "bearer";
+  const path = url.pathname.replace(/\/+$/, "");
+  // Preserve explicit unversioned routes such as https://host/messages.
+  let base = path.replace(/\/(chat\/completions|responses|messages)$/, "").replace(/\/+$/, "");
+  if (!path || (gateway && !path.endsWith("/messages") && !base.endsWith("/v1"))) base += "/v1";
+  url.pathname = base + routes.get(protocol);
+  return { endpoint: url.href, model: model.trim(), key: key.trim(), protocol, auth };
 }
 
-export async function converse(config, start, { signal, beforeStep, append, invoke }) {
+export function converse(config, start, hooks) {
+  return request({ config, start }, hooks);
+}
+
+// The probe worker has no document context and no callback for executing tools.
+export function testConnection(config, signal) {
+  return request({ config, testConnection:true }, { signal });
+}
+
+function serviceError(status) {
+  const reason = {
+    400:"请检查模型名称和协议", 401:"请检查密钥和认证方式", 402:"请检查账户余额",
+    403:"请检查模型访问权限", 404:"请检查服务地址和模型名称",
+    422:"请检查模型名称和协议", 429:"请求受限，请稍后重试",
+  }[status];
+  return new ChatError("HTTP " + status + " · " + (reason || "模型服务请求失败"));
+}
+
+async function request(input, { signal, beforeStep, append, invoke }) {
+  const { config } = input;
   signal.throwIfAborted();
   const worker = new Worker(new URL("./assistant-worker.mjs", import.meta.url),
     { type:"module", name:"office-assistant" });
@@ -54,6 +85,7 @@ export async function converse(config, start, { signal, beforeStep, append, invo
       worker.onmessage = async ({ data:{ kind, value } }) => {
         try {
           signal.throwIfAborted();
+          if (input.testConnection && kind !== 3 && kind !== 4) throw failure();
           switch (kind) {
             case 0:
               first = true;
@@ -73,11 +105,14 @@ export async function converse(config, start, { signal, beforeStep, append, invo
               break;
             }
             case 3: resolve(answer); break;
-            default: reject(/^\d{3}$/.test(value) ? new ChatError("模型请求失败（HTTP " + value + "），请检查服务、模型和密钥。") : failure());
+            default:
+              if (value === "incomplete") reject(new ChatError("未收到完整的文本回复，请检查模型。"));
+              else if (value === "timeout") reject(new ChatError("模型回复超时，请重试。"));
+              else reject(/^\d{3}$/.test(value) ? serviceError(value) : failure());
           }
         } catch (error) { reject(error); }
       };
-      worker.postMessage({ config, start });
+      worker.postMessage(input);
     });
   } finally {
     signal.removeEventListener("abort", abort);

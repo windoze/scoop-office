@@ -1,0 +1,71 @@
+package scoop.office.app
+
+import scoop.document.editor.*
+import scoop.platform.fs.*
+import scoop.text.*
+import scoop.text.layout.*
+import scoop.text.layout.skia.*
+import scoop.collections.HashMap
+
+// Explicitly registered local faces are optional. No font data is stored in the document.
+private fun officeFile(family: String, bold: Boolean, italic: Boolean): String {
+    val suffix = if (bold && italic) "z" else if (bold) "b" else if (italic) "i" else ""
+    return when (family.lowercaseAscii()) {
+        case "times new roman" ->
+            "times" +
+                (if (bold && italic) "bi" else if (bold) "bd" else if (italic) "i" else "") +
+                ".ttf"
+        case "calibri" -> "Calibri" + suffix + ".ttf"
+        case "cambria" -> if (suffix == "") "Cambria.ttc" else "Cambria" + suffix + ".ttf"
+        case "aptos" ->
+            "Aptos" + (if (bold) "-Bold" else "") + (if (italic) "-Italic" else "") + ".ttf"
+        case "dengxian" -> if (bold) "Dengb.ttf" else "Deng.ttf"
+        else -> ""
+    }
+}
+
+internal fun documentFonts(doc: Story): SkiaFonts {
+    if (doc.paper.decor?.title == None) return openFonts()
+    val requests = ArrayList<PlatformFontRequest>()
+    for (base in fontRequests())
+        requests.add(base)
+    val seen = HashMap<String, Boolean>()
+    val additional = ArrayList<FontEntry>()
+    val local = "/Applications/Microsoft Word.app/Contents/Resources/DFonts/"
+    for (run in doc.input.runs) {
+        val style = run.style
+        for (family in style.font.families) {
+            if (family == "" || family == "sans-serif") continue
+            val bold = style.font.weight >= 600
+            val italic = style.font.slant == Slant.Italic
+            val key = family + (if (bold) "-B" else "-R") + (if (italic) "-I" else "")
+            if (seen[key] != None || seen.size >= 64L) continue
+            seen[key] = true
+            val filename = officeFile(family, bold, italic)
+            if (filename != "") {
+                val path = Path.fromString(local + filename)
+                if (path.exists()) {
+                    try {
+                        additional.add(FontEntry(family, path.readAllBytes()))
+                        continue
+                    } catch (_: Exception) {
+                        // A sandboxed host can still request the installed system family.
+                    }
+                }
+            }
+            requests
+                .add(
+                    PlatformFontRequest(
+                        style.font.{families: [family, "sans-serif"]},
+                        "",
+                        style.language
+                    )
+                )
+        }
+    }
+    return openPlatformFonts(
+        requests.toArray(),
+        MissingGlyphPolicy.Placeholder,
+        additional.toArray()
+    )
+}

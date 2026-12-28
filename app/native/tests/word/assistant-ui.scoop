@@ -1,5 +1,6 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
+import scoop.document.editor.*
 import scoop.graphics.*
 import scoop.test.*
 import scoop.text.*
@@ -54,7 +55,7 @@ private class NativeAssistantUi {
     fun preeditCannotSend() {
         Studio()
             .use { studio ->
-                val editor = Editor(wordExample(true))
+                val editor = officeEditor(wordExample(true))
                 val host = WordAssistantHost(editor, {}, {}, {})
                 try {
                     val ui = AssistantUi(studio, editor, host, { true }, {})
@@ -85,7 +86,7 @@ private class NativeAssistantUi {
     @Test fun sameComposerWithOrWithoutSelection() {
         Studio()
             .use { studio ->
-                val editor = Editor(wordExample(true))
+                val editor = officeEditor(wordExample(true))
                 editor.type("标题\n问题")
                 val host = WordAssistantHost(editor, {}, {}, {})
                 try {

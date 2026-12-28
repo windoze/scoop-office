@@ -1,0 +1,6 @@
+package scoop.office.app
+
+import scoop.window.ActiveApplication
+
+internal fun officeRecentDocuments(active: ActiveApplication): OfficeRecentDocuments =
+    OfficeRecentDocuments()

@@ -10,6 +10,7 @@ import scoop.graphics.Rect
 import scoop.graphics.text.FontCollection
 import scoop.platform.fs.Path
 import scoop.platform.fs.exists
+import scoop.platform.system.PlatformErrorKind
 import scoop.text.*
 import scoop.ui.*
 import scoop.ui.component.ToastId
@@ -21,6 +22,14 @@ internal fun mountSuite(desktop: Desktop, smoke: Boolean, reading: Boolean): Sui
     desktop.release = { suite.close() }
     desktop.event = { app, event -> suite.event(app, event) }
     desktop.closeRequested = { suite.command("close") }
+    desktop.openAtHome = { path ->
+        if (suite.show >= 0L || suite.busy || suite.prompt != "") {
+            false
+        } else {
+            suite.open(path)
+            true
+        }
+    }
     desktop.refresh = { suite.redraw() }
     desktop.mountRoot { mount -> SuiteRoot(suite, mount) }
     return suite
@@ -577,6 +586,7 @@ internal class Suite(
                             protect(k) {
                                 val name = path.fileName?.decodeUtf8Lossy() ?: officeNames[k]
                                 install(k, name, Some(path)) { link -> textPane(link, edits) }
+                                desktop.documentUsed(path)
                                 if (!initiallyReading) textEvents?.toggleCollaboration()
                             }
 
@@ -614,7 +624,24 @@ internal class Suite(
                                         }
                                     }
                                 }
+                                desktop.documentUsed(path)
                             }
+
+                        case ReadError(val kind) -> {
+                            desktop.documentUnavailable()
+                            val name = path.fileName?.decodeUtf8Lossy() ?: path.display()
+                            if (kind ==
+                                PlatformErrorKind.NotFound ||
+                                kind ==
+                                PlatformErrorKind.NotDirectory
+                            )
+                                announce("找不到“" + name + "”，文件可能已移动或删除。请从“文件”重新打开。")
+                            else if (kind == PlatformErrorKind.PermissionDenied)
+                                announce("没有权限读取“" + name + "”，请检查文件权限。")
+                            else
+                                announce("无法读取“" + name + "”，请检查文件是否可用。")
+                        }
+
                         case _ ->
                             if (suffix == collaborationSuffix)
                                 announce("协作稿无法读取，请检查文件格式和版本记录")
@@ -622,7 +649,7 @@ internal class Suite(
                                 announce("文件打开失败，请检查格式和大小（最大 128 MiB）")
                     }
                 },
-                { prepareOfficeFile(officeRead(path, officeImportLimit), suffix, faces) },
+                { openOfficeDocument(path, suffix, faces) },
                 desktop.wake
             )
         )
@@ -689,6 +716,7 @@ internal class Suite(
                             case Written -> true;
                             case _ -> false
                         }
+                        if (ok && doc.path != Some(path)) desktop.documentUsed(path)
                         if (history.finishSave(ticket, ok)) {
                             doc.savedVersion = version
                             doc.path = Some(path)

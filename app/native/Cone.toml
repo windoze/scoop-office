@@ -39,7 +39,7 @@ kind = "executable"
 "scoop:scoop.ui.style" = "0.1.4"
 "scoop:scoop.ui.style.macos" = { version = "0.1.4", when = { os = "darwin" } }
 "scoop:scoop.ui.style.fluent" = { version = "0.1.4", when = { os = ["windows", "linux", "hmos"] } }
-"scoop:scoop.window" = "0.1.12"
+"scoop:scoop.window" = "0.1.13"
 "scoop:scoop.text" = { path = "../../vendor/scoop-text/src/scoop.text", version = "0.1.2" }
 "scoop:scoop.text.layout" = { path = "../../vendor/scoop-text/src/scoop.text.layout", version = "0.1.2" }
 "scoop:scoop.text.layout.skia" = { path = "../../vendor/scoop-text/src/scoop.text.layout.skia", version = "0.1.3" }

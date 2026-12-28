@@ -1,0 +1,75 @@
+package scoop.office.app
+
+import scoop.document.editor.Studio
+import scoop.platform.fs.Path
+import scoop.platform.system.PlatformErrorKind
+import scoop.test.*
+import scoop.text.*
+
+private class SystemRecents(var paths: Array<Path>)
+
+@Test
+private class RecentDocumentTests {
+    @Test
+    fun menuKeepsSystemOrderAndDisambiguatesDuplicateNamesByPath() {
+        val a = Path.fromString("one/shared/报告.docx")
+        val b = Path.fromString("two/shared/报告.docx")
+        val sheet = Path.fromString("two/本期 预算.xlsx")
+        val deck = Path.fromString("section/deck.slidelite")
+        val entries = officeRecentItems(
+            [
+                b,
+                sheet,
+                a,
+                Path.fromString("one/shared/./报告.docx"),
+                Path.fromString("section/image.png"),
+                deck
+            ]
+        )
+        assertEquals(4L, entries.size)
+        assertEquals(b.normalizeLexically(), entries[0L].path)
+        assertEquals("本期 预算.xlsx", entries[1L].title)
+        assertEquals(a.normalizeLexically(), entries[2L].path)
+        assertTrue(entries[0L].title.contains("two"))
+        assertTrue(entries[2L].title.contains("one"))
+        assertEquals("deck.slidelite", entries[3L].title)
+    }
+
+    @Test
+    fun missingRecentDocumentReportsTheFileError() {
+        Studio()
+            .use { studio ->
+                val path = Path.fromString("scoop-office-missing-recent-item-test.docx")
+                when (openOfficeDocument(path, "docx", studio.faces)) {
+                    case ReadError(val kind) ->
+                        assertTrue(
+                            kind ==
+                                PlatformErrorKind.NotFound ||
+                                kind ==
+                                PlatformErrorKind.NotDirectory
+                        )
+                    else -> fail(Some("expected file access error"))
+                }
+            }
+    }
+
+    @Test
+    fun recentMenuUsesTheSystemListAfterOpeningAndClearing() {
+        val doc = officeAbsolutePath(Path.fromString("draft.wordlite"))
+        val deck = officeAbsolutePath(Path.fromString("演示.pptx"))
+        val system = SystemRecents([doc])
+        val recent = OfficeRecentDocuments(
+            { path -> system.paths = [path, doc] },
+            { system.paths },
+            { system.paths = [] }
+        )
+        recent.reload()
+        assertEquals(1L, recent.items.size)
+        recent.record(deck)
+        assertEquals(deck.normalizeLexically(), recent.items[0L].path)
+        assertEquals(doc.normalizeLexically(), recent.items[1L].path)
+        recent.clearList()
+        assertEquals(0L, system.paths.size)
+        assertEquals(0L, recent.items.size)
+    }
+}

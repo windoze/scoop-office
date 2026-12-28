@@ -223,7 +223,7 @@ fun main(args: Array<String>) {
     runDesktop("Scoop Office", wordExample(true)) { desktop, _ ->
         val suite = mountSuite(desktop, smoke, reading)
         if (cmd == "--open" && value != "")
-            suite.open(Path.fromString(value))
+            suite.open(officeAbsolutePath(Path.fromString(value)))
         else if (cmd == "--new" || cmd == "--sample") {
             val kind = when (value) {
                 case "sheet" -> 1L
@@ -231,7 +231,8 @@ fun main(args: Array<String>) {
                 else -> 0L
             }
             suite.populate(kind, cmd == "--new")
-        } else if (cmd != "" && !cmd.startsWith("-")) suite.open(Path.fromString(cmd))
+        } else if (cmd != "" && !cmd.startsWith("-"))
+            suite.open(officeAbsolutePath(Path.fromString(cmd)))
         if (smoke) {
             val probe = SuiteProbe(suite)
             suite.onIdle = { active -> probe.probe(active) }

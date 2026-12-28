@@ -4,6 +4,7 @@ import scoop.document.editor.*
 import scoop.office.*
 import scoop.platform.concurrent.Thread
 import scoop.platform.fs.*
+import scoop.platform.system.PlatformErrorKind
 import scoop.text.*
 
 internal val officeExtensions = [
@@ -134,7 +135,7 @@ private fun saveOfficeBytes(bytes: Array<Byte>, path: Path, replace: Boolean) {
 internal enum OfficeResult {
     Opened(WorkspaceFile, WordEdits?), Collaboration(WordEdits), Written, Picture(
         Array<Byte>
-    ), Failed
+    ), ReadError(PlatformErrorKind), Failed
 }
 
 /** The worker owns its entire result until join. UI resources never cross this boundary. */

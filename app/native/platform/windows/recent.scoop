@@ -1,0 +1,16 @@
+package scoop.office.app
+
+import scoop.text.*
+import scoop.window.*
+import scoop.window.platform.windows.*
+
+internal fun officeRecentDocuments(active: ActiveApplication): OfficeRecentDocuments =
+    OfficeRecentDocuments(
+        note = { path ->
+            val title = path.fileName?.decodeUtf8() ?: ""
+            val location = path.decodeUtf8()
+            if (title != "" && !location.contains("\"")) {
+                val _ = active.addRecentJumpListLink("--open \"" + location + "\"", title, location)
+            }
+        }
+    )

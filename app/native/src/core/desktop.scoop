@@ -141,6 +141,9 @@ internal class Desktop(
     var currentFile: Path? = None
     var pendingFile: Path? = None
     var fileInUse: (Path, Boolean) -> Boolean = { _, _ -> false }
+    var documentUnavailable: () -> Unit = {}
+    var documentUsed: (Path) -> Unit = { _ -> Unit }
+    var openAtHome: (Path) -> Boolean = { _ -> false }
     var titleChanged: (String) -> Unit = { _ -> Unit }
     var suggestName: (String, String) -> String = { base, ext -> base + ext }
     var refresh: () -> Unit = {}

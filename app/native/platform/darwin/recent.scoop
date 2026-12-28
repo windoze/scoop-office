@@ -1,0 +1,11 @@
+package scoop.office.app
+
+import scoop.window.*
+import scoop.window.platform.macos.*
+
+internal fun officeRecentDocuments(active: ActiveApplication): OfficeRecentDocuments =
+    OfficeRecentDocuments(
+        { path -> val _ = active.noteRecentDocument(path) },
+        { active.recentDocumentPaths() },
+        { active.clearRecentDocuments() }
+    )

@@ -85,6 +85,8 @@ private class DocumentWindows(
 ) : Closeable {
     private val windows = ArrayList<DocumentWindow>()
     private val pending = ArrayList<(Desktop) -> Unit>()
+    private val requestedFiles = ArrayList<Path>()
+    private var recent = OfficeRecentDocuments()
     private var launched = false
     private var quitting = false
     private var focused: WindowId? = None
@@ -112,16 +114,51 @@ private class DocumentWindows(
 
     // A save-as keeps the old path until the write succeeds. Reserve both
     // paths so that another window cannot open or replace the pending file.
-    private fun fileInUse(requester: DocumentWindow, path: Path, opening: Boolean): Boolean {
+    private fun fileInUse(requester: DocumentWindow?, path: Path, opening: Boolean): Boolean {
+        val target = officeAbsolutePath(path).normalizeLexically()
         for (doc in windows) {
-            if (doc.closing || (!opening && doc === requester)) continue
+            if (doc.closing || (!opening && Some(doc.window.id) == requester?.window?.id)) continue
             val owner = doc.owner ?: continue
-            if (owner.currentFile == Some(path) || owner.pendingFile == Some(path)) {
-                if (opening) doc.focus()
+            if (owner.currentFile?.normalizeLexically() ==
+                Some(target) ||
+                owner.pendingFile?.normalizeLexically() ==
+                Some(target)
+            ) {
+                if (opening) {
+                    doc.focus()
+                    if (owner.currentFile?.normalizeLexically() == Some(target))
+                        recent.record(target)
+                }
                 return true
             }
         }
         return false
+    }
+
+    private fun requestFile(path: Path) {
+        if (!quitting && !requestedFiles.contains(path)) requestedFiles.add(path)
+    }
+
+    // Finder may deliver several paths while the first window is still loading fonts.
+    // Let that window mount first so it can open the first file in place.
+    private fun openRequestedFiles(host: UiHost, active: ActiveApplication) {
+        while (!quitting && requestedFiles.size > 0L) {
+            for (doc in windows)
+                if (!doc.closing && doc.owner?.window?.id == None) return
+            val path = requestedFiles.removeAt(0L)
+            if (fileInUse(None, path, true)) continue
+            var reused = false
+            for (doc in windows) {
+                val owner = doc.owner ?: continue
+                if (!doc.closing && owner.openAtHome(path)) {
+                    doc.focus()
+                    reused = true
+                    break
+                }
+            }
+            if (!reused)
+                create(host, active) { desktop, _ -> mountSuite(desktop, false, false).open(path) }
+        }
     }
 
     private fun create(
@@ -157,7 +194,9 @@ private class DocumentWindows(
                     }
                     true
                 }
-                owner.fileInUse = { path, opening -> fileInUse(doc, path, opening) }
+                owner.fileInUse = { path, opening -> fileInUse(Some(doc), path, opening) }
+                owner.documentUnavailable = { recent.reload() }
+                owner.documentUsed = { path -> recent.record(path) }
                 owner.titleChanged = { name ->
                     if (doc.name != name) {
                         doc.name = name
@@ -170,7 +209,7 @@ private class DocumentWindows(
                 owner.quit = { quit() }
                 if (operatingSystem == OperatingSystem.Darwin)
                     owner.menu = { content, state ->
-                        officeMacMenu(content, state, doc, windows.toArray())
+                        officeMacMenu(content, state, doc, windows.toArray(), recent)
                     }
                 start(owner, app)
                 refresh()
@@ -218,17 +257,31 @@ private class DocumentWindows(
             case Resumed ->
                 if (!launched) {
                     launched = true
+                    recent = officeRecentDocuments(active)
                     if (operatingSystem == OperatingSystem.Darwin) {
+                        recent.open = { path -> requestFile(path) }
+                        recent.reload()
                         val _ = host
                             .attachApplication(active) { scope ->
                                 OfficeApplicationMenu(
                                     { id -> applicationCommand(host, active, id) },
+                                    recent,
                                     scope
                                 )
                             }
                     }
                     create(host, active, mount)
                 }
+
+            case ReopenRequested(_) -> {
+                recent.reload()
+                // A minimized window still owns its document. Let AppKit restore it.
+                if (windows.size == 0L && pending.size == 0L && requestedFiles.size == 0L)
+                    applicationCommand(host, active, "new")
+            }
+
+            case OpenFileRequested(val path) -> requestFile(path)
+
             case ExitRequested(_) -> if (windows.size == 0L) active.requestExit() else quit()
 
             case Window(val id, val value) -> {
@@ -248,7 +301,10 @@ private class DocumentWindows(
                             return
                         }
 
-                        case Focused(true) -> focused = Some(id)
+                        case Focused(true) -> {
+                            focused = Some(id)
+                            if (operatingSystem == OperatingSystem.Darwin) recent.reload()
+                        }
 
                         case CloseRequested -> {
                             if (quitting || doc.closing) return
@@ -273,6 +329,7 @@ private class DocumentWindows(
                     pending.removeAt(0L)
                     if (!quitting) create(host, active) { desktop, _ -> init(desktop) }
                 }
+                openRequestedFiles(host, active)
             }
 
             else ->
@@ -294,6 +351,8 @@ internal fun runDesktop(
 ) {
     val app = Application(
         applicationOptions {
+            if (operatingSystem == OperatingSystem.Windows)
+                applicationId = Some("org.scooplang.office")
             lastWindowPolicy = if (operatingSystem == OperatingSystem.Darwin)
                 LastWindowPolicy.KeepRunning
             else

@@ -1,0 +1,70 @@
+package scoop.office.app
+
+import scoop.collections.*
+import scoop.platform.env.currentDirectory
+import scoop.platform.fs.Path
+import scoop.ui.*
+
+internal struct OfficeRecentEntry(val path: Path, val title: String)
+
+internal fun officeAbsolutePath(path: Path): Path = if (path.isAbsolute)
+    path
+else
+    currentDirectory().resolve(path)
+
+/** Keep the system order. The full parent distinguishes even identically named folders. */
+internal fun officeRecentItems(files: Array<Path>): Array<OfficeRecentEntry> {
+    val paths = ArrayList<Path>()
+    for (file in files) {
+        if (officeKind(officeSuffix(file)) < 0L) continue
+        val path = file.normalizeLexically()
+        if (!paths.contains(path)) paths.add(path)
+    }
+    return Array<OfficeRecentEntry>(paths.size) { i ->
+        val path = paths[i]
+        val name = path.fileName?.decodeUtf8Lossy() ?: path.display()
+        var title = name
+        for (other in paths) {
+            if (other != path && other.fileName == path.fileName) {
+                title = name + " — " + (path.parent?.display() ?: path.display())
+                break
+            }
+        }
+        OfficeRecentEntry(path, title)
+    }
+}
+
+/** macOS owns the list. Reading it once per change avoids file queries during rendering. */
+internal class OfficeRecentDocuments(
+    private val note: (Path) -> Unit = { _ -> Unit },
+    private val read: () -> Array<Path> = { [] },
+    private val clear: () -> Unit = {}
+) {
+    private var entries: Array<OfficeRecentEntry> by state(officeRecentItems([]))
+    val items: Array<OfficeRecentEntry> get() = entries
+    var open: (Path) -> Unit = { _ -> Unit }
+
+    fun reload() {
+        val updated = officeRecentItems(read())
+        if (entries.size == updated.size) {
+            var same = true
+            for (i in 0L..<entries.size)
+                if (entries[i].path != updated[i].path) same = false
+            if (same) return
+        }
+        entries = updated
+    }
+
+    fun record(path: Path) {
+        // A shell history error must not invalidate a completed file operation.
+        try {
+            note(officeAbsolutePath(path))
+            reload()
+        } catch (_: Throwable) {}
+    }
+
+    fun clearList() {
+        clear()
+        reload()
+    }
+}

@@ -4,7 +4,11 @@ import scoop.ui.*
 import scoop.ui.component.*
 import scoop.window.*
 
-private fun NativeMenuBuilder.officeNewCommands(command: (String) -> Unit, canUse: Boolean) {
+private fun NativeMenuBuilder.officeNewCommands(
+    command: (String) -> Unit,
+    canUse: Boolean,
+    recent: OfficeRecentDocuments
+) {
     item(ViewKey.Text("new"), "新建窗口", { _ -> command("new") }) {
         shortcut = Some(officeShortcut("n"))
         enabled = canUse
@@ -20,15 +24,38 @@ private fun NativeMenuBuilder.officeNewCommands(command: (String) -> Unit, canUs
         shortcut = Some(officeShortcut("o"))
         enabled = canUse
     }
+    val entries = recent.items
+    submenu(
+        ViewKey.Text("recent"),
+        "打开最近使用",
+        nativeMenu {
+            for (entry in entries) {
+                item(
+                    ViewKey.Text(entry.path.display()),
+                    entry.title,
+                    { _ -> recent.open(entry.path) }
+                ) { enabled = canUse }
+            }
+            if (entries.size == 0L) {
+                item(ViewKey.Text("none"), "暂无最近文档", { _ -> Unit }) { enabled = false }
+            }
+            separator(ViewKey.Text("before-clear"))
+            item(ViewKey.Text("clear"), "清除菜单", { _ -> recent.clearList() }) {
+                enabled = entries.size > 0L
+            }
+        }
+    )
 }
 
 /** Keep file commands available on macOS after the last document is closed. */
 internal class OfficeApplicationMenu(
     private val invoke: (String) -> Unit,
+    private val recent: OfficeRecentDocuments,
     scope: ApplicationScope
 ) : ApplicationComponent(scope) {
     public override fun render(): ApplicationContent {
         val command = invoke
+        val documents = recent
         val menu = nativeMenu {
             submenu(
                 ViewKey.Text("app"),
@@ -41,7 +68,11 @@ internal class OfficeApplicationMenu(
                     }
                 }
             )
-            submenu(ViewKey.Text("file"), "文件", nativeMenu { officeNewCommands(command, true) })
+            submenu(
+                ViewKey.Text("file"),
+                "文件",
+                nativeMenu { officeNewCommands(command, true, documents) }
+            )
         }
         return ApplicationContent([nativeApplicationMenuBar(menu, ViewKey.Text("office-menu"))])
     }
@@ -51,7 +82,8 @@ internal fun officeMacMenu(
     content: View,
     state: OfficeMenuState,
     owner: DocumentWindow,
-    windows: Array<DocumentWindow>
+    windows: Array<DocumentWindow>,
+    recent: OfficeRecentDocuments
 ): View {
     val canUse = state.available
     val canWrite = canUse && state.document && !state.preview
@@ -76,7 +108,7 @@ internal fun officeMacMenu(
                     shortcut = Some(officeShortcut("h", true))
                     enabled = canUse && state.document
                 }
-                officeNewCommands(command, canUse)
+                officeNewCommands(command, canUse, recent)
                 separator(ViewKey.Text("save-separator"))
                 item(ViewKey.Text("close"), "关闭窗口", { _ -> command("close") }) {
                     shortcut = Some(officeShortcut("w"))

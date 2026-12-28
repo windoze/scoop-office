@@ -2,6 +2,8 @@ package scoop.office.app
 
 import scoop.document.editor.*
 import scoop.office.*
+import scoop.platform.fs.Path
+import scoop.platform.system.PlatformException
 import scoop.text.layout.LayoutEngine
 import scoop.text.layout.skia.SkiaFonts
 
@@ -11,6 +13,15 @@ internal fun readCollaboration(data: String, layout: LayoutEngine): WordEdits {
     val _ = loaded.consumeChange()
     loaded.editor.saveHistory.markSaved()
     return loaded
+}
+
+internal fun openOfficeDocument(path: Path, suffix: String, faces: SkiaFonts): OfficeResult {
+    val data = try {
+        officeRead(path, officeImportLimit)
+    } catch (error: PlatformException) {
+        return OfficeResult.ReadError(error.kind)
+    }
+    return prepareOfficeFile(data, suffix, faces)
 }
 
 // OfficeIO creates the layout engine on its own thread and closes it before

@@ -1,0 +1,46 @@
+package scoop.llm.compat
+
+import scoop.json.*
+import scoop.llm.client.*
+
+/** An OpenAI Chat gateway can stream reasoning_content alongside a function.
+ * The client parses this field as reasoning. It never enters the next request.
+ * Unknown fields still disable replay under the client's normal rules. */
+public class CompatibleChatDialect public constructor() : ChatDialect {
+    private val chat = OpenAiChatDialect()
+    public override val id: DialectId get() = chat.id
+    public override val streamedReasoningField: String? = Some("reasoning_content")
+    public override fun fileApi(): LlmFileApi? = chat.fileApi()
+    public override fun modelCatalog(): LlmModelCatalog? = chat.modelCatalog()
+    public override fun encodeOptions(request: LlmRequest): JsonValue = chat.encodeOptions(request)
+    public override fun encodeContent(
+        content: Array<ContentPart>,
+        role: String,
+        path: String
+    ): JsonValue = chat.encodeContent(content, role, path)
+    public override fun decodeError(
+        status: UInt,
+        body: Array<Byte>,
+        truncated: Boolean
+    ): LlmServiceException = chat.decodeError(status, body, truncated)
+    public override fun readReasoning(message: JsonValue, path: String): Array<OutputPart> = chat
+        .readReasoning(message, path)
+    public override fun readUsage(usage: JsonValue): TokenUsage = chat.readUsage(usage)
+    public override fun historyMessage(message: JsonValue, path: String): JsonValue {
+        val original = chat.historyMessage(message, path)
+        if (!original.containsKey("reasoning_content")) return original
+        return jsonObject {
+            for ((name, value) in original.members())
+                if (name != "reasoning_content") add(name, value)
+        }
+    }
+}
+
+public fun compatibleOpenAiChat(): LlmProvider {
+    val provider = Providers.openAiChat()
+    return LlmProvider(
+        provider.name,
+        ChatProtocol(CompatibleChatDialect()),
+        provider.defaultBaseUrl
+    )
+}

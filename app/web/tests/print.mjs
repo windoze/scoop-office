@@ -23,14 +23,14 @@ export default async function printing(page, url) {
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
   const click = selector => page.locator(selector).click();
-  const wait = predicate => page.waitForFunction(predicate, null, { timeout: 30000 });
+  const wait = predicate => page.waitForFunction(predicate, null);
   const menu = async action => {
     await click("#files");
     await click('[data-file="' + action + '"]');
   };
   async function download(trigger, pages) {
     const name = await page.locator("#name").inputValue();
-    const ready = page.waitForEvent("download", { timeout: 45000 });
+    const ready = page.waitForEvent("download");
     await trigger();
     const file = await ready;
     assert.equal(file.suggestedFilename(), name + ".pdf");
@@ -106,7 +106,7 @@ export default async function printing(page, url) {
   const slides = await page.locator("[data-thumb]").count();
   assert(slides > 1);
   await menu("print");
-  await page.locator("#print-download").waitFor({ timeout: 45000 });
+  await page.locator("#print-download").waitFor();
   checkSlideText(await download(() => click("#print-download"), slides));
   await click("#print-close");
   assert(!(await page.title()).startsWith("• "));

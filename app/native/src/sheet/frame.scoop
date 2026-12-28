@@ -1,5 +1,6 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
+import scoop.document.editor.*
 import scoop.graphics.*
 import scoop.office.xlsx.*
 import scoop.text.*
@@ -45,6 +46,7 @@ internal class SheetFrame(
         28.0
     )
     val p: SheetPage get() = book.page
+    var drop: SheetDropMark? = None
     val tools = ArrayList<SheetTool>()
     val bottom: Double get() = size.height - 37.0
     var visibleEnd = firstTab
@@ -330,7 +332,7 @@ internal class SheetFrame(
         sheetClamp(d.height * 4.0 / 3.0, 12.0, 8000.0)
     )
     fun reveal() {
-        val b = if (p.selectedChart?.kind != None)
+        val b = if (p.selectedDrawing?.row != None)
             art(p.info.drawings[p.chartIndex])
         else
             box(p.currentBox())

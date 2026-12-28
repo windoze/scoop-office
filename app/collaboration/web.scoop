@@ -1,4 +1,4 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
 // Browser commands supply the same identifier and instant to each layout worker.
 internal fun workClock(): String = ""

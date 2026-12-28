@@ -1,0 +1,65 @@
+package scoop.office.app
+
+import scoop.document.editor.*
+import scoop.text.*
+import scoop.text.layout.*
+
+internal fun sample(): Story {
+    val p = paragraphInput(SourceStamp(1L, 1L), body) {
+        span(accent) { text("实地笔记    /    城市与人    01\n") }
+        span(title) { text("把街道还给步行的人\n") }
+        span(body.{font: face.{size: 14.0}, paintId: 3L}) {
+            text("城市观察小组     ·     河岸街区     ·     工作稿     ")
+        }
+        objectItem(ObjectKey.Text("review"), "审阅", LogicalSize(80.0, 26.0), ObjectAlignment.Center)
+        text("\n")
+        text("七点半，第一辆送货车驶过石桥。早点铺支起雨棚，骑车上学的孩子从桥头拐进小巷。我们从这里出发，沿河岸步行，记录人们在哪些地方停留。\n")
+        span(subhead) { text("一条路的三种速度\n") }
+        text("穿过市场的人走得快，树下的人走得慢。到了码头，视线从街角移向水面，脚步也跟着停下来。\n")
+        text("观察点\t步行时间\t停留原因\n")
+        text("石桥北侧\t6 分钟\t买早餐、等人\n")
+        text("河岸树廊\t12 分钟\t乘凉、看书\n")
+        text("老码头\t8 分钟\t看船、拍照\n")
+        span(subhead) { text("下一次走访\n") }
+        text("比较工作日和周末的过街等待时间。\n")
+        text("邀请沿街店主，在地图上标出最需要座椅的地方。\n")
+        span(title) { text("河岸观察记录\n") }
+        val passages = [
+            "桥下阴影随着太阳移动。路边长椅离树荫只有几步，午后却少有人坐。把椅子往里挪一点，便能让等车的人也坐下来。",
+            "在菜场后门，买菜的居民把自行车靠在栏杆上。若留出一段连续的停车带，推童车的家长就不必绕上车道。",
+            "木栈道接近水面的地方有两级台阶。傍晚，邻居们自带坐垫，面对河面坐成一排。台阶也成了看日落的看台。",
+            "邮局前的一条小路只有两米宽。外卖骑手大多下车推行。墙边几棵桂花树给排队取件的人留出一片树荫。",
+            "学校门前最忙的十分钟，接孩子的家长站在过街线两侧。把等候区移到围墙旁，路口就能多出一条通道。",
+            "桥南的咖啡店把两张小桌放在窗边。有人在这里打开电脑，也有人停下来问路。我们准备下周回来再看。"
+        ]
+        for (i in 1L..passages.size) {
+            span(subhead) { text("观察点 " + i.toString() + "\n") }
+            text(passages[i - 1L])
+            if (i < passages.size) text("\n")
+        }
+    }
+    val rules = Array<Format>(paragraphs(p).size) { i ->
+        if (i == 13L)
+            Format(keepNext = true, heading = 1L, sectionColumns = Some(2L), after = 16.0)
+        else if (i == 1L)
+            Format(keepNext = true, heading = 1L)
+        else if (i == 4L || i == 10L || (i >= 14L && i % 2L == 0L))
+            Format(before = 9.0, keepNext = true, heading = 2L)
+        else if (i >= 6L && i <= 9L)
+            Format(table = true, shaded = i == 6L, after = 0.0)
+        else if (i == 11L || i == 12L)
+            Format(list = ListKind.Decimal)
+        else if (i == 0L)
+            Format(after = 4.0, keepNext = true)
+        else if (i == 2L)
+            Format(after = 17.0)
+        else
+            Format(
+                paragraph = paragraphFormat {
+                    alignment = Alignment.Justify;
+                    lineHeight = LineHeight.Multiple(1.38)
+                }
+            )
+    }
+    return Story(p, rules, Paper(header = "城市观察    /    FIELD NOTES", footer = "河岸街区    ·    工作稿"))
+}

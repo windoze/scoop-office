@@ -1,5 +1,6 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
+import scoop.document.editor.*
 import scoop.graphics.*
 import scoop.surface.*
 import scoop.ui.*
@@ -19,7 +20,22 @@ internal class SuiteRoot(private val suite: Suite, scope: ComponentScope) : Comp
     public override fun render(): View {
         suite.printFonts = Some(scope.defaultFonts)
         val children: Array<View> = when (suite.tab) {
-            case Some(val tab) -> [tab.pane.view()]
+            case Some(val tab) -> {
+                val desk = (tab.preview ?: tab.pane).view()
+                val panel = tab.panel
+                if (!suite.playing && panel?.open == Some(true)) {
+                    val ui = panel!!
+                    [
+                        desk,
+                        element(
+                            { mount -> CollaborationPanel(ui, mount) },
+                            key = ViewKey.Number(-tab.id)
+                        )
+                    ]
+                } else
+                    [desk]
+            }
+
             case None -> []
         }
         return element(
@@ -70,6 +86,7 @@ private class SuiteChrome(private val props: Props<OfficeFrame>, scope: Componen
     private var trailing = 0.0
     private var hot = ""
     private val area = scope.createArea(focusable = true)
+    private var fileDrops: DropArea? = None
     private fun hit(p: Point): String {
         for (a in actions) {
             val r = a.box
@@ -78,6 +95,7 @@ private class SuiteChrome(private val props: Props<OfficeFrame>, scope: Componen
         return ""
     }
     public override fun onMount() {
+        fileDrops = officeHomeDrops(scope, area, app)
         controls
             ?.observe(scope) { left, right ->
                 leading = left
@@ -144,8 +162,14 @@ private class SuiteChrome(private val props: Props<OfficeFrame>, scope: Componen
         if (props.value.page >= 0L) {
             val top = if (props.value.full) 0.0 else headerHeight
             val remaining = if (size.height > top) size.height - top else 0.0
-            val _ = context.measureChild(0L, Constraints.tight(Size(size.width, remaining)))
+            val panel = !props.value.full && app.tab?.versionsOpen == Some(true)
+            val split = assistantSplit(size.width, panel)
+            val _ = context.measureChild(0L, Constraints.tight(Size(split.document, remaining)))
             context.placeChild(0L, Point(0.0, top))
+            if (panel) {
+                val _ = context.measureChild(1L, Constraints.tight(Size(split.panel, remaining)))
+                context.placeChild(1L, Point(split.left, top))
+            }
         }
         return LayoutResult(LayoutMetrics(size), Unit)
     }
@@ -156,6 +180,15 @@ private class SuiteChrome(private val props: Props<OfficeFrame>, scope: Componen
         context.place(area, Rect(0.0, 0.0, context.size.width, input))
         context.draw { frame -> paint(frame.canvas, frame.size) }
         context.children()
+        if ((fileDrops?.hover ?: None)?.position != None && !props.value.full) {
+            context
+                .draw { frame ->
+                    val box = Rect((frame.size.width - 188.0) / 2.0, 6.0, 188.0, 36.0)
+                    frame.canvas.drawRoundRect(box, 8.0, 8.0, Paint(suiteBlue))
+                    studio
+                        .label(frame.canvas, "松开打开文档", box.x + 52.0, 15.0, 14.0, Color.White, true)
+                }
+        }
         if (app.smoke)
             context
                 .onFrameComplete { frame ->
@@ -297,7 +330,23 @@ private class SuiteChrome(private val props: Props<OfficeFrame>, scope: Componen
         val mode = if (reader) "返回编辑" else "只读"
         val mw = if (!wide) 35.0 else if (reader) 96.0 else 66.0
         right -= mw
+        if (current.previewing) {
+            button(c, "live", "返回当前稿", Rect(w - trailing - 125.0, 7.0, 110.0, 34.0), true, tone)
+            caption(c, "版本预览  ·  只读", x + 14.0, 14.0, w - trailing - x - 150.0, 14.0, tone, true)
+            return
+        }
         compactButton(c, "read", mode, right, mw, tone, reader)
+        if (k != 0L && !reader && right - x > 78.0) {
+            right -= 66.0
+            button(
+                c,
+                "versions",
+                "协作",
+                Rect(right, 8.0, 58.0, 32.0),
+                current.panel?.open == Some(true),
+                tone
+            )
+        }
         for (id in ["output", "copy", "save", "open", "new"]) {
             if (reader && id == "save") continue
             val label = when (id) {
@@ -380,6 +429,11 @@ private class SuiteChrome(private val props: Props<OfficeFrame>, scope: Componen
         }
         val right = w - 18.0
         val reader = tab.bridge.reading
+        if (tab.previewing) {
+            button(c, "live", "返回当前稿", Rect(right - 110.0, 10.0, 110.0, 34.0), true, colors[k])
+            caption(c, "版本预览  ·  只读", 310.0, 16.0, w - 460.0, 14.0, colors[k], true)
+            return
+        }
         button(
             c,
             "read",
@@ -388,14 +442,26 @@ private class SuiteChrome(private val props: Props<OfficeFrame>, scope: Componen
             reader,
             colors[k]
         )
-        if (w >= 460.0) button(c, "output", "打印", Rect(right - 156.0, 10.0, 64.0, 34.0))
-        if (w >= 540.0) button(c, "copy", "另存为", Rect(right - 238.0, 10.0, 74.0, 34.0))
-        if (!reader && w >= 616.0)
-            button(c, "save", "保存", Rect(right - 310.0, 10.0, 64.0, 34.0), true, colors[k])
-        if (w >= 688.0) button(c, "open", "打开", Rect(right - 382.0, 10.0, 64.0, 34.0))
-        if (w >= 760.0) button(c, "new", "新建", Rect(right - 454.0, 10.0, 64.0, 34.0))
+        val versions = k != 0L && !reader && w >= 460.0
+        val space = if (versions) 72.0 else 0.0
+        if (versions)
+            button(
+                c,
+                "versions",
+                "协作",
+                Rect(right - 156.0, 10.0, 64.0, 34.0),
+                tab.panel?.open == Some(true),
+                colors[k]
+            )
+        val tools = right - space
+        if (w >= 460.0 + space) button(c, "output", "打印", Rect(tools - 156.0, 10.0, 64.0, 34.0))
+        if (w >= 540.0 + space) button(c, "copy", "另存为", Rect(tools - 238.0, 10.0, 74.0, 34.0))
+        if (!reader && w >= 616.0 + space)
+            button(c, "save", "保存", Rect(tools - 310.0, 10.0, 64.0, 34.0), true, colors[k])
+        if (w >= 688.0 + space) button(c, "open", "打开", Rect(tools - 382.0, 10.0, 64.0, 34.0))
+        if (w >= 760.0 + space) button(c, "new", "新建", Rect(tools - 454.0, 10.0, 64.0, 34.0))
         val px = 310.0
-        val available = w - px - 492.0
+        val available = w - px - (if (versions) 564.0 else 492.0)
         if (available > 0.0) {
             val note = if (app.message != "")
                 app.message

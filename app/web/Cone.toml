@@ -1,21 +1,23 @@
 schema = 1
 
 [cone]
-group = "scoop.examples"
+group = "scoop"
 name = "scoop-office"
-version = "0.4.0"
+version = "0.5.0"
 kind = "executable"
 supported-targets = ["wasm32-unknown-wasmgc"]
 
 [dependencies]
+"scoop:scoop.document.editor" = { path = "../../vendor/scoop-text/src/scoop.document.editor", version = "0.1.0" }
+"scoop:scoop.office.opc" = { path = "../../vendor/scoop-text/src/scoop.office.opc", version = "0.1.0" }
 "scoop:scoop.math" = "0.1.5"
 "scoop:scoop.office" = { path = "../../vendor/scoop-text/src/scoop.office", version = "0.1.1" }
 "scoop:scoop.office.docx" = { path = "../../vendor/scoop-text/src/scoop.office.docx", version = "0.1.2" }
 "scoop:scoop.office.objects" = { path = "../../vendor/scoop-text/src/scoop.office.objects", version = "0.1.0" }
-"scoop:scoop.office.editing" = { path = "../../vendor/scoop-text/src/scoop.office.editing", version = "0.1.1" }
-"scoop:scoop.office.xlsx" = { path = "../../vendor/scoop-text/src/scoop.office.xlsx", version = "0.1.1" }
-"scoop:scoop.office.pptx" = { path = "../../vendor/scoop-text/src/scoop.office.pptx", version = "0.1.1" }
-"scoop:scoop.document.editing" = { path = "../../vendor/scoop-text/src/scoop.document.editing", version = "0.1.4" }
+"scoop:scoop.office.editing" = { path = "../../vendor/scoop-text/src/scoop.office.editing", version = "0.1.2" }
+"scoop:scoop.office.xlsx" = { path = "../../vendor/scoop-text/src/scoop.office.xlsx", version = "0.1.2" }
+"scoop:scoop.office.pptx" = { path = "../../vendor/scoop-text/src/scoop.office.pptx", version = "0.1.2" }
+"scoop:scoop.document.editing" = { path = "../../vendor/scoop-text/src/scoop.document.editing", version = "0.1.5" }
 "scoop:scoop.document.view" = { path = "../../vendor/scoop-text/src/scoop.document.view", version = "0.1.4" }
 "scoop:scoop.document.layout" = "0.1.0"
 "scoop:scoop.json" = "0.1.4"
@@ -26,7 +28,7 @@ supported-targets = ["wasm32-unknown-wasmgc"]
 "scoop:scoop.graphics.text" = "0.1.7"
 "scoop:scoop.surface" = "0.1.7"
 "scoop:scoop.ui" = "0.1.5"
-"scoop:scoop.window" = "0.1.5"
+"scoop:scoop.window" = "0.1.12"
 "scoop:scoop.text" = "0.1.2"
 "scoop:scoop.text.layout" = "0.1.2"
 "scoop:scoop.text.layout.skia" = "0.1.1"
@@ -39,3 +41,6 @@ path = "native/transport.c"
 
 [registry]
 default = "https://registry.scoop-lang.org/"
+
+[[native.sources]]
+path = "mount.c"

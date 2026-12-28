@@ -1,8 +1,44 @@
 import assert from "node:assert/strict";
 
+function checkWordDrop(run) {
+  run("new");
+  const file = () => JSON.parse(run("save").source);
+  const { generation } = run("type", "甲乙丙丁");
+  run("paginate", "", [0, generation]);
+  const { caret } = run("geometry", "", [0, generation]);
+  const png = run("render", "", [0, generation]).bytes;
+  const original = run("place", "", [6, 0, 3, 0]);
+  const hit = version => run("hit", "drop", [0, caret.x + 1, caret.y + caret.h / 2, version]);
+  assert.equal(hit(generation - 1).source, undefined);
+  const end = hit(generation);
+  assert.equal(end.source, "12");
+  assert(end.caret);
+  assert.deepEqual(run("state").position, original.position);
+  assert.throws(() => run("drop", "move", [12, generation, 3, 6]));
+  assert.equal(run("drop", "move", [3, generation, 6, 3]).historyId, original.historyId);
+  const moved = run("drop", "move", [12, generation, 6, 3]);
+  assert.equal(moved.selected, "乙");
+  assert.deepEqual(moved.position, [9, 0, 12, 0]);
+  assert.equal(file().text, "甲丙丁乙");
+  assert.throws(() => run("drop", "text", [3, generation], "过期"));
+  assert.deepEqual(run("command", "撤销").position, original.position);
+  assert.equal(file().text, "甲乙丙丁");
+  const redo = run("command", "重做");
+  const copy = run("drop", "copy", [0, redo.generation, 9, 12]);
+  assert.equal(file().text, "乙甲丙丁乙");
+  const inserted = run("drop", "text", [3, copy.generation], "🙂");
+  assert.equal(file().text, "乙🙂甲丙丁乙");
+  run("drop", "image", [7, inserted.generation], png);
+  assert.equal(file().floats[0][6], 7);
+  run("command", "撤销");
+  assert.deepEqual(file().floats, []);
+  assert.deepEqual(run("command", "撤销").position, copy.position);
+}
+
 // Exercise the published JS port against the linked editor. In particular,
 // the revision checked by the UI is not a lock on the next worker command.
 export async function checkText(run, base) {
+  checkWordDrop(run);
   const { textConnections } = await import(new URL("text-sources.mjs", base));
   const ports = textConnections({
     call: (kind, text, args, data) => run(kind, text, args, data),
@@ -96,20 +132,17 @@ export async function checkText(run, base) {
   assert.equal((await summary.read()).text, "预算10万元，改为12万元\n摘要待补");
 
   start("A!");
-  const seen = Promise.withResolvers();
-  const expiring = await connect({ from: 0, to: 1, suggest: true, review: true, onReview: seen.resolve });
+  const seen = [];
+  const expiring = await connect({ from: 0, to: 1, suggest: true, review: true, onReview: event => seen.push(event) });
   const initial = await expiring.read();
   assert.equal((await expiring.suggest(1, [{ ref: await expiring.find("A"), text: "B" }])).code, "PendingReview");
   for (let i = 0; i < 256; ++i) run("type", "x");
   assert.equal((await expiring.status(1)).code, "PendingReview");
   run("type", "y");
-  ports.committed();
-  const timeout = setTimeout(() => seen.reject(new Error("Missing expiry notice")), 2500);
-  try {
-    const event = await seen.promise;
-    assert.equal(event.code, "Refresh");
-    assert.equal(event.reason, "HistoryExpired");
-  } finally { clearTimeout(timeout); }
+  await ports.committed();
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].code, "Refresh");
+  assert.equal(seen[0].reason, "HistoryExpired");
   assert.equal((await expiring.events(initial.revision)).code, "HistoryExpired");
   assert.equal((await expiring.syncReviews(0)).events.length, 1);
   assert.equal(expiring.reviews().events.length, 1);

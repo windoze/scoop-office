@@ -1,5 +1,6 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
+import scoop.document.editor.*
 import scoop.graphics.*
 import scoop.platform.fs.Path as FilePath
 import scoop.platform.fs.writeText
@@ -99,7 +100,7 @@ internal fun wordExample(blank: Boolean): Story {
 
 /** A preedit is visible on screen but must not dirty the file or enter exports. */
 internal class WordEdits(initial: Story) {
-    val editor = Editor(initial)
+    val editor = officeEditor(initial)
     private var revision = editor.documentVersion
     private var published = initial
     val committed: Story get() = published
@@ -174,11 +175,13 @@ internal class WordPane(private val bridge: OfficeBridge, initial: WordEdits) : 
     }
     public override val history: SaveHistory get() = session.editor.saveHistory
     val collaborationVersion: Long get() = session.editor.collaborationVersion
-    val needsArchive: Boolean get() = session.collaboration.needsArchive
+    val collaborationVisible: Boolean get() = session.collaboration.open
+    val assistantVisible: Boolean get() = session.assistant.open
+    public override val position: OfficePosition get() = OfficePosition()
     fun saveCollaboration(): String = session.editor.saveCollaboration()
 
     public override fun view(): View = when (reader) {
-        case Some(val active) -> readOnlyWordView(active, session.navigation, key)
+        case Some(val active) -> readOnlyWordView(active, session.navigation, key, bridge)
         case None -> component({ mount -> WordRoot(session, mount) }, key)
     }
 
@@ -290,7 +293,7 @@ private class WordSession(val bridge: OfficeBridge, val edits: WordEdits) {
         val format = story.formats[blockAt(controlRanges, obj.range.start)].paragraph
         return story.controlText(studio.layout, key, format)
     }
-    val actions = Actions(editor, Some(studio.layout))
+    val actions = Actions(editor, Some(studio.layout), Vocabulary(::loadDictionary))
     val find = WordFind(actions)
     var operation: FilePages? = None
     fun finishOperation() {
@@ -355,7 +358,7 @@ private class WordSession(val bridge: OfficeBridge, val edits: WordEdits) {
     private fun detachAssistant() {
         assistant.host.reset()
     }
-    val collaboration = CollaborationUi(
+    val collaboration = wordCollaborationUi(
         studio, editor,
         { !closed && !bridge.reading && actions.pad?.input?.range == None },
         { detachAssistant() },
@@ -387,7 +390,7 @@ private class WordSession(val bridge: OfficeBridge, val edits: WordEdits) {
             }, { refreshAssistant() }, Some(studio.layout), {
                 collaboration.invalidate();
                 refreshAssistant()
-            }
+            }, settings = officeAssistantSettings
         ),
         {
             !closed &&
@@ -538,6 +541,7 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
         scope.requestLayout()
     }
     private var drag = false
+    private var drops: WordDrops? = None
     private var connection: TextInputConnection? = None
 
     public override fun onMount() {
@@ -551,6 +555,7 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
                         case TextInput(val value) -> native(value)
 
                         case FocusChanged(val focus) -> {
+                            if (!focus) drops?.cancel()
                             if (!focus && input.marked != None) {
                                 input.cancelPreedit()
                                 session.update()
@@ -558,12 +563,27 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
                             if (scope.isMounted) scope.requestFrame()
                         }
 
-                        case Pointer(InputPointerEvent.Cancelled(_, _)) -> drag = false
+                        case Pointer(InputPointerEvent.Cancelled(_, _)) -> {
+                            drag = false
+                            drops?.cancel()
+                        }
+
                         case _ -> Unit
                     }
                 }
             }
         area = Some(target)
+        drops = Some(
+            WordDrops(
+                scope, target, session.bridge, editor, { frame },
+                { !prompting && assistant.canAct && input === editor },
+                { message ->
+                    session.actions.message = message
+                    session.update()
+                    publish()
+                }
+            )
+        )
         assistant.focusEditor = { if (scope.isMounted) target.requestFocus() }
         assistant.repaintEditor = { if (scope.isMounted) scope.requestFrame() }
         takeButton.scope.defaultAction = { ctx, event ->
@@ -605,6 +625,8 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
     }
 
     public override fun onUnmount() {
+        drops?.detach()
+        drops = None
         session.refresh = {}
         session.syncInput = {}
         assistant.focusEditor = {}
@@ -901,9 +923,22 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
             ) -> {
                 drag = false
                 if (state == ElementState.Released) {
+                    val point = drops?.click() ?: None
+                    when (point) {
+                        case Some(val at) -> {
+                            if (pointer(view, at, 1, false)) {
+                                drag = false
+                                session.update()
+                                publish()
+                            }
+                        }
+
+                        case None -> Unit
+                    }
                     scope.requestFrame()
                     return true
                 }
+                drops?.cancel()
                 if (finding &&
                     search?.focusAt(ctx.localPosition ?: return false, width) ==
                     Some(true)
@@ -911,14 +946,18 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
                     return true
                 if (prompting) finishPrompt(false)
                 area!!.requestFocus()
-                if (!pointer(
-                    view,
-                    ctx.localPosition ?: return false,
-                    count,
-                    ptr.state.modifiers.shift
+                val point = ctx.localPosition ?: return false
+                val modifiers = ptr.state.modifiers
+                // Leave the press unconsumed so the area's native drag source can observe it.
+                if (count ==
+                    1 &&
+                    !modifiers.shift &&
+                    !isContextMenuClick(MouseButton.Left, modifiers) &&
+                    drops?.delayClick(point) ==
+                    Some(true)
                 )
-                )
-                    return true
+                    return false
+                if (!pointer(view, point, count, modifiers.shift)) return true
             }
 
             case Pointer(InputPointerEvent.Moved(_)) -> {
@@ -1170,6 +1209,7 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
                     }
                 scene.children()
             }
+        drops?.scene(context, layout)
         val revision = session.revision
         val p = editor.selection.cursor
         val caret: LayoutRect? = when (layout.book.locate(p)) {

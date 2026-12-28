@@ -1,11 +1,10 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
+import scoop.document.editor.*
 import scoop.office.*
 import scoop.platform.concurrent.Thread
 import scoop.platform.fs.*
 import scoop.text.*
-
-internal const val officeImportLimit = 134217728L
 
 internal val officeExtensions = [
     "docx",
@@ -28,41 +27,54 @@ private val templateExtensions = ["wpt", "ett", "dpt"]
 
 internal const val collaborationSuffix = "wordlite"
 
+internal val officeNativeExtensions = [collaborationSuffix, workbookSuffix, presentationSuffix]
+
 internal val officeOpenExtensions = Array<String>(
-    officeExtensions.size + templateExtensions.size + 1L
+    officeExtensions.size + templateExtensions.size + officeNativeExtensions.size
 ) { i ->
     if (i < officeExtensions.size)
         officeExtensions[i]
     else if (i < officeExtensions.size + templateExtensions.size)
         templateExtensions[i - officeExtensions.size]
     else
-        collaborationSuffix
+        officeNativeExtensions[i - officeExtensions.size - templateExtensions.size]
 }
 
-internal fun officeSaveExtensions(kind: Long, archive: Boolean = false): Array<String> {
-    if (kind == 0L) {
-        if (archive) return [collaborationSuffix, "docx", "doc", "odt", "wps"]
-        return ["docx", "doc", "odt", "wps", collaborationSuffix]
+// The first format is the initial choice. Opening a document makes its own
+// format the first choice, regardless of subsequent edits or collaboration.
+internal fun officeSaveExtensions(kind: Long, preferred: String = ""): Array<String> {
+    val choices = ArrayList<String>()
+    val native = officeNativeExtensions[kind]
+    val ext = officeDocumentFormat(preferred)
+    if (officeKind(ext) == kind && ext != native) choices.add(ext)
+    choices.add(native)
+    for (i in 0L..<4L) {
+        val item = officeExtensions[kind * 4L + i]
+        if (item != ext) choices.add(item)
     }
-    return Array<String>(4L) { i -> officeExtensions[kind * 4L + i] }
+    return choices.toArray()
 }
 
-internal fun collaborationName(name: String): String {
+internal fun collaborationName(name: String, suffix: String = collaborationSuffix): String {
     val dot = name.lastIndexOf('.')
-    return (if (dot > 0L) name.substring(0L, dot) else name) + "." + collaborationSuffix
+    return (if (dot > 0L) name.substring(0L, dot) else name) + "." + suffix
 }
 
 internal val officeNames = ["文档", "工作簿", "演示文稿"]
 
 internal fun officeSuffix(path: Path): String {
-    val name = path.fileName?.decodeUtf8Lossy() ?: ""
+    return nameSuffix(path.fileName?.decodeUtf8Lossy() ?: "")
+}
+
+internal fun nameSuffix(name: String): String {
     val dot = name.lastIndexOf('.')
     return if (dot < 0L) "" else name.substring(dot + 1L).lowercaseAscii()
 }
 
 internal fun officeKind(ext: String): Long {
-    if (ext.lowercaseAscii() == collaborationSuffix) return 0L
     val format = officeDocumentFormat(ext)
+    for (i in 0L..<officeNativeExtensions.size)
+        if (format == officeNativeExtensions[i]) return i
     for (i in 0L..<officeExtensions.size)
         if (officeExtensions[i] == format) return i / 4L
     return -1L
@@ -86,8 +98,19 @@ internal fun officeRead(path: Path, limit: Long): Array<Byte> {
 }
 
 /** Finish serialization before opening the destination for writing. */
-internal fun saveOfficeFile(file: OfficeFile, path: Path, replace: Boolean) {
-    saveOfficeBytes(writeOffice(file, officeSuffix(path)), path, replace)
+internal fun saveOfficeFile(
+    file: OfficeFile,
+    path: Path,
+    replace: Boolean,
+    position: OfficePosition = OfficePosition(),
+    checkpoint: WorkspaceCheckpoint? = None
+) {
+    val ext = officeSuffix(path)
+    val data = if (ext == workbookSuffix || ext == presentationSuffix)
+        writeWorkspace(file, ext, position, checkpoint)
+    else
+        writeOffice(file, ext)
+    saveOfficeBytes(data, path, replace)
 }
 
 internal fun saveCollaborationFile(data: String, path: Path, replace: Boolean) {
@@ -109,7 +132,7 @@ private fun saveOfficeBytes(bytes: Array<Byte>, path: Path, replace: Boolean) {
 }
 
 internal enum OfficeResult {
-    Opened(OfficeFile), Collaboration(String), Written, Picture(Array<Byte>), Failed
+    Opened(WorkspaceFile), Collaboration(String), Written, Picture(Array<Byte>), Failed
 }
 
 /** Only immutable file data crosses the worker boundary. Apply results on the UI owner. */

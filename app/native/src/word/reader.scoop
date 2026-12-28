@@ -1,5 +1,6 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
+import scoop.document.editor.*
 import scoop.document.view.*
 import scoop.graphics.*
 import scoop.surface.*
@@ -113,12 +114,17 @@ internal class Reader(
     }
 }
 
-internal fun readOnlyWordView(reader: Reader, navigation: WordNavigation, key: ViewKey): View =
-    element({ mount -> ReaderDesk(reader, navigation, scope = mount) }, key = key)
+internal fun readOnlyWordView(
+    reader: Reader,
+    navigation: WordNavigation,
+    key: ViewKey,
+    bridge: OfficeBridge
+): View = element({ mount -> ReaderDesk(reader, navigation, bridge, scope = mount) }, key = key)
 
 private class ReaderDesk(
     private val reader: Reader,
     private val navigation: WordNavigation,
+    private val bridge: OfficeBridge,
     scope: ComponentScope
 ) : Element<Frame>(scope) {
     private var area: InputArea? = None
@@ -133,6 +139,13 @@ private class ReaderDesk(
         reader.refresh = { if (scope.isMounted) scope.requestLayout() }
         val target = scope.createArea(focusable = true)
         area = Some(target)
+        val _ = officeDropArea(
+            scope,
+            target,
+            bridge.canDrop,
+            bridge.openDrop,
+            { text -> bridge.notify(text) }
+        )
         field = Some(PageField(scope, target) { page -> reader.scroll.go(page) })
         target.scope.defaultAction = { ctx, event -> if (handle(ctx, event)) ctx.consume() }
     }

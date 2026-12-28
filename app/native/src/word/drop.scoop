@@ -1,0 +1,203 @@
+package scoop.office.app
+
+import scoop.document.editor.*
+import scoop.graphics.*
+import scoop.surface.InputArea
+import scoop.text.*
+import scoop.text.layout.host.EditorSelection
+import scoop.ui.*
+import scoop.window.*
+
+/** Restrict insertion to visible paper. Book.hit itself snaps outside points to text. */
+internal fun wordDropPosition(view: Frame, at: Point): Position? {
+    if (at.y < view.y || at.y >= view.y + view.viewport.extent) return None
+    val page = view.pageAt(at) ?: return None
+    val point = view.point(at, page)
+    val paper = view.book.story.paper
+    if (point.x < 0.0 || point.x >= paper.width || point.y < 0.0 || point.y >= paper.height)
+        return None
+    return view.book.hit(page, point)
+}
+
+internal fun wordDragBoxes(view: Frame, range: ByteRange): Array<Rect> {
+    val result = ArrayList<Rect>()
+    val scale = view.scale
+    for (page in view.viewport.first..<view.viewport.limit) {
+        if (!view.book.contains(page)) continue
+        for (i in view.book.layout.page(page).pieces) {
+            val piece = view.book.pieces[i]
+            if (piece.repeated) continue
+            for (box in piece.boxes(range)) {
+                val r = piece.rect(box.rect)
+                result
+                    .add(
+                        Rect(
+                            view.x + r.x * scale, view.screenTop(page) + r.y * scale,
+                            r.width * scale, r.height * scale
+                        )
+                    )
+            }
+        }
+    }
+    return result.toArray()
+}
+
+private class DragPress(val point: Point, val revision: Long, val selection: EditorSelection)
+
+internal class WordDrops(
+    private val scope: ComponentScope,
+    private val area: InputArea,
+    private val bridge: OfficeBridge,
+    private val editor: Editor,
+    private val frame: () -> Frame?,
+    private val available: () -> Boolean,
+    private val changed: (String) -> Unit
+) {
+    private var press: DragPress? = None
+    private val target = officePaneDrops(scope, area, bridge) { point ->
+        val position = locate(point)
+        val stillAt: () -> Boolean = { locate(point) == position }
+        stillAt
+    }
+    init {
+        bridge.canDropAt = { point -> locate(point) != None }
+        bridge.dropText = { point, text -> insertText(point, text) }
+        bridge.dropImage = { point, bytes -> insertImage(point, bytes) }
+        if (target?.isClosed == Some(false)) {
+            val _ = scope
+                .dragSource(area, DragSourceOptions(contacts = false)) { start -> prepare(start) }
+        }
+    }
+
+    private fun locate(point: Point): Position? {
+        if (!scope.isMounted || !available() || editor.marked != None) return None
+        val view = frame() ?: return None
+        if (view.book.story.input.stamp != editor.doc.input.stamp) return None
+        return wordDropPosition(view, point)
+    }
+    private fun finish(message: String): Boolean {
+        area.requestFocus()
+        changed(message)
+        return true
+    }
+    private fun insertText(at: Point, text: String): Boolean {
+        val position = locate(at) ?: return false
+        if (!editor.dropText(position, text)) return false
+        return finish("已插入文字")
+    }
+    private fun insertImage(at: Point, bytes: Array<Byte>): Boolean {
+        val position = locate(at) ?: return false
+        try {
+            insertPicture(editor, bytes, position.offset)
+        } catch (_: Exception) {
+            return false
+        }
+        editor.move(position)
+        return finish("已插入图片")
+    }
+    private fun valid(origin: DragPress): Boolean = scope.isMounted &&
+        available() &&
+        bridge.canDrop() &&
+        !bridge.reading &&
+        editor.marked ==
+        None &&
+        editor.documentVersion ==
+        origin.revision &&
+        editor.selection ==
+        origin.selection
+
+    /** A click collapses the selection only if no native drag crossed the threshold. */
+    fun delayClick(at: Point): Boolean {
+        press = None
+        if (target?.isClosed !=
+            Some(false) ||
+            editor.range.start ==
+            editor.range.end ||
+            !bridge.canDrop() ||
+            locate(at) ==
+            None
+        )
+            return false
+        val view = frame() ?: return false
+        for (box in wordDragBoxes(view, editor.range))
+            if (box.contains(at)) {
+                press = Some(DragPress(at, editor.documentVersion, editor.selection))
+                return true
+            }
+        return false
+    }
+    fun click(): Point? {
+        val origin = press ?: return None
+        press = None
+        return if (valid(origin)) Some(origin.point) else None
+    }
+    fun cancel() {
+        press = None
+    }
+    fun detach() {
+        cancel()
+        bridge.canDropAt = { _ -> false }
+        bridge.dropText = { _, _ -> false }
+        bridge.dropImage = { _, _ -> false }
+    }
+
+    private fun prepare(start: DragSourceStart): DragSourceData? {
+        val origin = press ?: return None
+        press = None
+        if (!valid(origin) || locate(start.start) == None) return None
+        val view = frame() ?: return None
+        val local = OfficeSelectionDrag(
+            bridge,
+            { at, copy -> accepts(origin, at, copy) },
+            { at, copy -> transfer(origin, at, copy) }
+        )
+        val preview = start
+            .renderSelectionPreview(wordDragBoxes(view, editor.range), area) { canvas ->
+                for (page in view.viewport.first..<view.viewport.limit) {
+                    canvas
+                        .withState { layer ->
+                            layer.translate(view.x, view.screenTop(page))
+                            layer.scale(view.scale, view.scale)
+                            bridge.studio.sheet(layer, view.book, page, None, None, true)
+                        }
+                }
+            }
+        return Some(
+            DragSourceData(
+                DragContent.Text(editor.doc.text(editor.range)),
+                DragEffects(true, true, false),
+                Some(local),
+                preview
+            )
+        )
+    }
+    private fun accepts(origin: DragPress, point: Point, copy: Boolean): Boolean {
+        val to = locate(point) ?: return false
+        return valid(origin) && editor.canDropSelection(to, copy)
+    }
+    private fun transfer(origin: DragPress, point: Point, copy: Boolean): Boolean {
+        val to = locate(point) ?: return false
+        if (!valid(origin) || !editor.dropSelection(to, copy)) return false
+        return finish(if (copy) "已复制所选内容" else "已移动所选内容")
+    }
+    fun scene(context: SceneContext, view: Frame) {
+        val binding = target ?: return
+        val hover = binding.hover ?: return
+        val position = locate(hover.position) ?: return
+        val piece = view.book.locate(position) ?: return
+        val caret = piece.caret(position) ?: return
+        val x = view.x + caret.x * view.scale
+        val y = view.screenTop(piece.page) + caret.y * view.scale
+        val h = caret.height * view.scale
+        context
+            .draw { paint ->
+                paint
+                    .canvas
+                    .withState { c ->
+                        c.clipRect(Rect(0.0, view.y, paint.size.width, view.viewport.extent))
+                        c.drawRect(Rect(x - 1.5, y, 3.0, h), Paint(wordBlue))
+                        c.drawCircle(Point(x, y), 3.5, Paint(wordBlue))
+                    }
+            }
+    }
+}

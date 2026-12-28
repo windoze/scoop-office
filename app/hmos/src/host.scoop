@@ -1,4 +1,4 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
 import scoop.ui.*
 import scoop.window.*
@@ -10,7 +10,7 @@ internal class AppScene : Closeable {
         when (event) {
             case SceneConnected(val target) ->
                 state
-                    .connect(ui, active, target, OfficeShell(target), None) { desktop, _ ->
+                    .connect(ui, active, target, OfficeShell(target)) { desktop, _ ->
                         val _ = mountSuite(desktop, false, false)
                     }
 

@@ -1,0 +1,46 @@
+package scoop.llm.compat
+
+import scoop.compiler.includeStr
+import scoop.json.Json
+import scoop.llm.client.*
+import scoop.test.*
+import scoop.url.Url
+import scoop.url.UrlParseException
+
+private val cases = Json.parse(includeStr("endpoints.json"))
+
+@Test private class Endpoints {
+    @Test fun routesMatchTheClientAndBrowser() {
+        for (item in cases["valid"]!!.elements()) {
+            val protocol = item[1L].asString()
+            val gateway = protocol == "anthropic-messages" && item[2L].asString() == "bearer"
+            val provider = when (protocol) {
+                case "openai-chat" -> compatibleOpenAiChat()
+                case "openai-responses" -> Providers.openAiResponses()
+                case "anthropic-messages" -> Providers.anthropicMessages()
+                else -> throw IllegalArgumentException()
+            }
+            val api = (provider.protocol as? LlmGenerationProtocol)!!
+            val root = modelBaseUrl(item[0L].asString(), gateway)
+            val target = api.generationUrl(root, "fixture")
+            // Browsers compress IPv6 addresses while Scoop expands the same host.
+            val expected = Url.parse(item[3L].asString())
+            assertEquals(expected.httpOrigin(), target.httpOrigin())
+            assertEquals(expected.httpRequestTarget(), target.httpRequestTarget())
+            assertEquals(root, modelBaseUrl(target.toString(), gateway))
+        }
+    }
+    @Test fun rejectMalformedAddresses() {
+        for (item in cases["invalid"]!!.elements()) {
+            val address = item.asString()
+            try {
+                val _ = modelBaseUrl(address)
+                fail(Some("accepted malformed endpoint " + address))
+            } catch (_: UrlParseException) {
+                // Invalid URI syntax or DNS name.
+            } catch (_: IllegalArgumentException) {
+                // Valid URI with an unsupported scheme or sensitive components.
+            }
+        }
+    }
+}

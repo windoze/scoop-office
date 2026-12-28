@@ -1,0 +1,99 @@
+package scoop.office.app
+
+import scoop.document.editor.*
+import scoop.graphics.*
+import scoop.graphics.text.*
+import scoop.office.pptx.*
+import scoop.text.*
+
+internal struct SlideInsertion(val target: Long, val after: Boolean, val y: Double)
+
+/** Keep the selected slide and its revision stable throughout a pointer drag.
+ * Only release commits. Recompute the slot after scrolling or resizing. */
+internal class ThumbnailDrag(doc: DeckSession, val origin: Point) {
+    private val slide = doc.current.id
+    private val revision = doc.history.currentPoint
+    private var cursor: Point? = None
+    fun move(at: Point) {
+        val dx = at.x - origin.x
+        val dy = at.y - origin.y
+        if (cursor != None || dx * dx + dy * dy >= 16.0) cursor = Some(at)
+    }
+    private fun valid(doc: DeckSession): Boolean = doc.editable &&
+        doc.current.id ==
+        slide &&
+        doc.history.currentPoint ===
+        revision
+    fun insertion(doc: DeckSession, view: DeckViewport): SlideInsertion? {
+        val at = cursor ?: return None
+        if (!valid(doc) || !view.strip.contains(at)) return None
+        val rows = view.thumbnails
+        if (rows.slides !== doc.deck.slides || rows.rows.size == 0L) return None
+        val y = at.y - view.strip.y + view.offset
+        val row = rows.rows[minSize(rows.at(y), rows.rows.size - 1L)]
+        if (row.header || row.page == doc.page) return None
+        val after = y >= row.top + row.height * 0.5
+        val line = view.strip.y - view.offset + row.top + (if (after) row.height else 0.0)
+        return Some(SlideInsertion(row.page, after, line))
+    }
+    fun scroll(doc: DeckSession, view: DeckViewport): Double {
+        val at = cursor ?: return view.offset
+        if (!valid(doc) || !view.strip.contains(at)) return view.offset
+        val y = at.y - view.strip.y
+        val delta = if (y < 20.0) -7.0 else if (view.strip.height - y < 20.0) 7.0 else 0.0
+        return deckClamp(view.offset + delta, 0.0, view.maxScroll)
+    }
+    fun release(doc: DeckSession, view: DeckViewport, point: Point?) {
+        if (cursor == None || point == None) return
+        cursor = point
+        val slot = insertion(doc, view) ?: return
+        cursor = None
+        doc.movePage(slot.target, slot.after)
+    }
+}
+
+/** New text frames use the same measurement and fitting as inline edits. */
+internal fun slideTextFrame(
+    fonts: FontCollection,
+    deck: PptxPresentation,
+    text: String
+): PptxShape {
+    val font = PptxFont(24.0, deck.theme.body, deck.theme.colors[0L])
+    val width = deck.width * 0.6
+    val height = deck.height * 0.7
+    val size = Paragraph(fonts, text, deckTextStyle(font))
+        .use { paragraph ->
+            paragraph
+                .layout(deckClamp(width - 10.0, 1.0, 1000000.0))
+                .use { layout ->
+                    Size(
+                        deckClamp(layout.paintBounds.width + 18.0, 64.0, width),
+                        deckClamp(layout.size.height + 10.0, 42.0, height)
+                    )
+                }
+        }
+    val shape = PptxShape(text, width = size.width, height = size.height, font = font)
+    return fitLabel(fonts, shape, font.size)
+}
+
+internal fun DeckSession.dropShape(at: Point, item: PptxShape): Boolean {
+    if (!editable ||
+        count ==
+        0L ||
+        at.x <
+        0.0 ||
+        at.y <
+        0.0 ||
+        at.x >=
+        deck.width ||
+        at.y >=
+        deck.height ||
+        !at.x.isFinite() ||
+        !at.y.isFinite()
+    )
+        return false
+    if (item.kind == "text" && (item.text == "" || item.text.contains('\u{0}'))) return false
+    val before = history.currentPoint
+    add(pptxPlaceShape(deck, item, at.x, at.y), if (item.kind == "picture") "拖入图片" else "拖入文字")
+    return before !== history.currentPoint
+}

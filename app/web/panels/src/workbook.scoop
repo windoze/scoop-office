@@ -1,0 +1,202 @@
+package scoop.office.app
+
+import scoop.collections.HashMap
+import scoop.document.editing.EditAccess
+import scoop.json.*
+import scoop.office.editing.*
+import scoop.office.xlsx.*
+
+private fun workbookProjection(data: JsonValue): XlsxWorkbook = saveBook(XlsxWorkbook([]), data)
+
+private fun workbookRegion(item: JsonValue): WorkbookRegion = WorkbookRegion(
+    item.number("sheet", -1L),
+    regionOf(item.list("range"))
+)
+
+private fun workbookRegions(items: JsonValue): Array<WorkbookRegion> = Array<WorkbookRegion>(
+    items.size
+) { i -> workbookRegion(items[i]) }
+
+private fun workbookWrite(item: JsonValue): WorkbookWrite = WorkbookWrite(
+    item.number("sheet", -1L), item.number("row", -1L), item.number("column", -1L),
+    item.string("kind", "keep"), item.string("value"), item.number("style", -1L)
+)
+
+private fun cellChange(patch: WorkbookCellChange): JsonValue = when (patch.next) {
+    case Some(val c) -> sheetCell(c)
+    case None ->
+        jsonObject {
+            add("row", integer(patch.key / 16384L))
+            add("col", integer(patch.key % 16384L))
+            add("remove", boolean(true))
+        }
+}
+
+/** The UI transmits only the cells touched by this command. */
+private fun cellBatch(action: String, data: JsonValue): JsonValue {
+    val book = workbookProjection(data)
+    val sheet = book.sheets[0L]
+    val cells = HashMap<Long, XlsxCell>()
+    for (c in sheet.cells)
+        cells[c.row * 16384L + c.column] = c
+    val view = WorkbookCells(
+        { r, c -> cells[r * 16384L + c] },
+        book.styles,
+        book.date1904,
+        sheet.merges
+    )
+    val batch = when (action) {
+        case "input" -> {
+            val items = data.list("items")
+            view
+                .input(
+                    Array<WorkbookInput>(items.size) { i ->
+                        val item = items[i]
+                        WorkbookInput(item[0L].asLong(), item[1L].asLong(), item[2L].asString())
+                    }
+                )
+        }
+
+        case "clear" -> view.clear(regionOf(data.list("range")))
+        case "fill" -> view.fill(regionOf(data.list("range")), data.flag("down"))
+        case "sort" -> view.sort(regionOf(data.list("range")), data.flag("descending"))
+        else -> throw IllegalArgumentException(Some("未知单元格操作"))
+    }
+    return jsonObject {
+        add("cells", listing(batch.changes) { patch, _ -> cellChange(patch) })
+        if (batch.styles !== book.styles) add("styles", sheetStyles(batch.styles))
+    }
+}
+
+private fun receiptData(receipt: WorkbookReceipt): JsonValue = jsonObject {
+    add("request", integer(receipt.request))
+    add("code", stringValue(receipt.code))
+    add("revision", integer(receipt.revision))
+    add("actor", stringValue(receipt.actor))
+    if (receipt.reason != "") add("reason", stringValue(receipt.reason))
+    if (receipt.reviewer != "") add("reviewer", stringValue(receipt.reviewer))
+    if (receipt.replayed) add("replayed", boolean(true))
+    if (receipt.changes.size > 0L) {
+        add("localMillis", integer(receipt.localMillis))
+        add(
+            "changes",
+            listing(receipt.changes) { change, _ ->
+                jsonObject {
+                    add("sheet", integer(change.sheet))
+                    add("index", integer(change.index))
+                    when (change.patch.old) {
+                        case Some(val c) -> add("before", sheetCell(c))
+                        case None -> Unit
+                    }
+                    add("after", cellChange(change.patch))
+                }
+            }
+        )
+    }
+}
+
+/** Reuse the latest immutable projection on this connection. Synchronous
+ * readers may arrive before the asynchronous renderer catches up. */
+private class WorkbookConnection(val port: WorkbookPort) {
+    private var current: WorkbookFrame? = None
+
+    fun view(data: JsonValue, revision: Long, structure: Long): WorkbookFrame {
+        when (current) {
+            case Some(val frame) ->
+                if (frame.revision == revision && frame.structure == structure) return frame
+            case None -> Unit
+        }
+        if (data["sheets"]?.size == None) throw IllegalArgumentException(Some("HistoryExpired"))
+        val book = workbookProjection(data)
+        val millis = data["frameMillis"]?.asLong()
+        val frame = WorkbookFrame(
+            if (millis == None) book else calculateXlsx(book, millis),
+            structure,
+            revision
+        )
+        current = Some(frame)
+        return frame
+    }
+}
+
+private val workbookPorts = HashMap<Long, WorkbookConnection>()
+
+private var nextWorkbookPort = 0L
+
+private fun workbookSource(action: String, data: JsonValue): JsonValue {
+    if (action == "connect") {
+        val scope = if (data.flag("document")) None else Some(workbookRegions(data.list("scope")))
+        val connection = WorkbookPort(
+            data.string("actor"),
+            EditAccess(data.flag("write"), data.flag("suggest"), data.flag("review")),
+            scope
+        )
+        nextWorkbookPort += 1L
+        workbookPorts[nextWorkbookPort] = WorkbookConnection(connection)
+        return integer(nextWorkbookPort)
+    }
+    val id = data.number("port")
+    val session = workbookPorts[id] ?: throw IllegalArgumentException(Some("Disconnected"))
+    val port = session.port
+    if (action == "cancel") {
+        port.close()
+        val _ = workbookPorts.remove(id)
+        return jsonObject {}
+    }
+    val revision = data.number("revision")
+    val structure = data.number("structure")
+    val n = data.number("request")
+    if (action == "status") {
+        val receipt = port.status(n, revision, structure) ?:
+            return jsonObject { add("code", stringValue("UnknownProposal")) }
+        return receiptData(receipt)
+    }
+    val frame = session.view(data, revision, structure)
+    if (action == "sheets")
+        return listing(port.sheets(frame)) { s, _ ->
+            jsonObject {
+                add("uid", integer(s.id))
+                add("name", stringValue(s.name))
+            }
+        }
+    if (action == "read") {
+        val values = port.read(frame, workbookRegion(data.list("region")))
+        return listing(values) { c, _ -> sheetCell(c) }
+    }
+    val millis = data.number("localMillis")
+    if (action == "accept" || action == "reject")
+        return receiptData(port.review(n, action == "accept", frame, millis))
+    if (action != "submit" && action != "suggest" && action != "preview")
+        throw IllegalArgumentException(Some("未知工作簿命令"))
+    val writes = data.list("writes")
+    return receiptData(
+        port
+            .submit(
+                n, data.number("base", -1L),
+                Array<WorkbookWrite>(writes.size) { i -> workbookWrite(writes[i]) },
+                workbookRegions(data.list("reads")), frame, millis,
+                propose = action == "suggest", preview = action == "preview"
+            )
+    )
+}
+
+internal fun workbookEdit(data: JsonValue): JsonValue {
+    val action = data.string("action")
+    if (action == "example") return sheetData(sheetExample(data.flag("blank")))
+    if (action == "ids") {
+        val ids = data.list("ids")
+        val sheets = Array<XlsxSheet>(ids.size) { i -> XlsxSheet("", id = ids[i].asLong()) }
+        return listing(xlsxSheetIds(sheets)) { id, _ -> integer(id) }
+    }
+    if (action == "shift")
+        return stringValue(
+            shiftXlsxFormula(data.string("formula"), data.number("rows"), data.number("columns"))
+        )
+    if (action == "calculate") {
+        val book = calculateXlsx(workbookProjection(data), Some(data.number("localMillis")))
+        return listing(book.sheets) { s, _ -> listing(s.cells) { c, _ -> sheetCell(c) } }
+    }
+    if (action == "input" || action == "clear" || action == "fill" || action == "sort")
+        return cellBatch(action, data)
+    return workbookSource(action, data)
+}

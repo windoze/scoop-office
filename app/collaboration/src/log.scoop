@@ -1,5 +1,6 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
+import scoop.document.editor.*
 import scoop.collections.*
 import scoop.document.editing.*
 import scoop.json.*
@@ -80,34 +81,6 @@ internal fun replayText(source: Story, patches: Array<TextPatch>): Story {
         doc = doc.replace(pos, replacement, input.stamp.revision + 1L)
     }
     return doc
-}
-
-internal fun mappedFocus(
-    old: EditorSelection,
-    edits: Array<TextSplice>,
-    doc: Story
-): EditorSelection {
-    // A remote insertion next to a selection must not become part of it.
-    // Map the range as a unit and preserve backwards selections.
-    val backwards = old.anchor.offset > old.cursor.offset
-    var span = ByteRange(
-        minSize(old.anchor.offset, old.cursor.offset),
-        maxSize(old.anchor.offset, old.cursor.offset)
-    )
-    for (edit in edits) {
-        span = edit.untouched(span) ?:
-            if (span.start == span.end) {
-                val pos = edit.map(span.start)
-                ByteRange(pos, pos)
-            } else
-                ByteRange(edit.map(span.start, Affinity.Upstream), edit.map(span.end))
-    }
-    val a = if (backwards) span.end else span.start
-    val b = if (backwards) span.start else span.end
-    return EditorSelection(
-        doc.input.index.snap(Position(minSize(a, doc.length))),
-        doc.input.index.snap(Position(minSize(b, doc.length)))
-    )
 }
 
 internal class WordLog(initial: Story) {

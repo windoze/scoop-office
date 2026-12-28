@@ -1,5 +1,6 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
+import scoop.document.editor.*
 import scoop.document.editing.*
 import scoop.graphics.*
 import scoop.test.*
@@ -14,7 +15,7 @@ import scoop.text.layout.*
                 for (i in 0L..<150L)
                     lines.append("第" + i.toString() + "夜\n")
                 val doc = story(plainParagraph(SourceStamp(1L, 1L), lines.toString(), body))
-                val editor = Editor(doc)
+                val editor = officeEditor(doc)
                 val log = editor.contributions
                 val nav = WordNavigation(studio)
                 val size = Size(1040.0, 740.0)
@@ -25,12 +26,18 @@ import scoop.text.layout.*
                 val line = readingAnchor(book, before.viewport, true)!!
                 nav.scroll.remember(book, log)
                 val addition = StringBuilder()
-                for (i in 0L..<36L)
+                for (_ in 0L..<36L)
                     addition.append("补写的前文\n")
                 val text = addition.toString()
-                val draft = Editor(doc)
+                val draft = officeEditor(doc)
                 draft.type(text)
-                editor.contribute(draft, [TextSplice(ByteRange(0L, 0L), text.byteLength)], true)
+                editor
+                    .contribute(
+                        draft,
+                        [TextSplice(ByteRange(0L, 0L), text.byteLength)],
+                        true,
+                        "assistant-author"
+                    )
                 nav.scroll.preserve(log)
                 val second = Typesetter(studio.layout, editor.doc).layout()
                 val after = nav.arrange(second, size, 100.0)

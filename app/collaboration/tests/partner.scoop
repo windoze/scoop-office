@@ -1,12 +1,13 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
+import scoop.document.editor.*
 import scoop.json.*
 import scoop.test.*
 import scoop.text.*
 import scoop.text.layout.*
 
 private class PartnerTrial(text: String) {
-    val e = Editor(story(plainParagraph(SourceStamp(1L, 1L), text, body)))
+    val e = officeEditor(story(plainParagraph(SourceStamp(1L, 1L), text, body)))
     val start = e.writing("start", jsonObject { add("input", aiText("共同写作")) })
     private val turn = start.aiLong("turn")
     private var seq = 0L
@@ -83,7 +84,7 @@ private class PartnerTrial(text: String) {
         assertEquals("ai", e.cooperate()["commits"]!![0L].aiString("actor"))
         assertEquals(1L, e.doc.formats[0L].heading)
         val data = e.saveCollaboration()
-        val reopened = Editor(readStory(data))
+        val reopened = officeEditor(readStory(data))
         reopened.loadCollaboration(data)
         assertEquals(e.doc.text(), reopened.doc.text())
         assertEquals(1L, reopened.doc.formats[0L].heading)

@@ -1,0 +1,166 @@
+package scoop.llm.compat
+
+import scoop.json.*
+import scoop.llm.client.*
+import scoop.test.*
+import scoop.text.*
+
+private val provider = compatibleOpenAiChat()
+
+private val api = (provider.protocol as? ChatProtocol)!!
+
+private val fixture = LlmRequest(
+    [LlmInputItem.Message([ContentPart.Text("hello")])],
+    tools = [
+        ToolDefinition
+            .ClientFunction(ToolKey("read"), "lookup", Json.parse("{\"type\":\"object\"}"))
+    ]
+)
+
+private fun stream(first: String, last: String, reason: String = "tool_calls"): LlmResponse {
+    val reader = api.createStreamDecoder(fixture, StreamRetention.Result)
+    fun delta(value: String, finish: String) {
+        val _ = reader
+            .accept(
+                "message",
+                "{\"choices\":[{\"index\":0,\"delta\":" +
+                    value +
+                    ",\"finish_reason\":" +
+                    finish +
+                    "}]}"
+            )
+    }
+    delta(first, "null")
+    delta(last, "\"" + reason + "\"")
+    val _ = reader.accept("message", "[DONE]")
+    return reader.response()
+}
+
+private val start =
+    "{\"tool_calls\":[{\"index\":0,\"id\":\"wire-7\",\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{ \"}}]}"
+
+private val finish =
+    "{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"n\\\":1 }\"}}]}"
+
+@Test private class ToolReplay {
+    @Test fun historyComesFromTheDecoderAndPreservesWireIdentity() {
+        val first = start
+            .replace(
+                "{\"tool_calls\"",
+                "{\"reasoning_content\":\"private\",\"content\":\"ok\",\"tool_calls\""
+            )
+        val response = stream(first, finish)
+        val calls = replayableJsonCalls(response, api.dialectId)
+        assertEquals(1L, calls.size)
+        assertEquals("ok", response.text)
+        assertEquals("read", calls[0L].toolKey.value)
+        assertEquals(Some("wire-7"), calls[0L].reference.id)
+        val next = LlmRequest(
+            [
+                response.toInput()[0L],
+                LlmInputItem.ToolResult(calls[0L].reference, [ContentPart.Text("done")])
+            ],
+            tools = fixture.tools
+        )
+        val wire = api.encodeRequest("fixture", next, true)
+        val messages = wire["messages"]!!
+        val assistant = messages[0L]
+        assertEquals("assistant", assistant["role"]!!.asString())
+        assertEquals("ok", assistant["content"]!!.asString())
+        assertFalse(Json.stringify(wire).contains("private"))
+        val tool = assistant["tool_calls"]!![0L]
+        assertEquals("lookup", tool["function"]!!["name"]!!.asString())
+        assertEquals("{ \"n\":1 }", tool["function"]!!["arguments"]!!.asString())
+        assertEquals("wire-7", messages[1L]["tool_call_id"]!!.asString())
+    }
+
+    @Test fun responsesAndMessagesKeepTheirOwnToolReferences() {
+        fun replay(provider: LlmProvider, body: String): JsonValue {
+            val protocol = (provider.protocol as? LlmGenerationProtocol)!!
+            val result = protocol.decodeResponse(Json.parse(body), fixture)
+            val calls = replayableJsonCalls(result, protocol.dialectId)
+            assertEquals(1L, calls.size)
+            assertEquals("read", calls[0L].toolKey.value)
+            assertEquals(Some("wire-7"), calls[0L].reference.id)
+            val request = LlmRequest(
+                [
+                    LlmInputItem.Message([ContentPart.Text("hello")]),
+                    result.toInput()[0L],
+                    LlmInputItem.ToolResult(calls[0L].reference, [ContentPart.Text("done")])
+                ],
+                tools = fixture.tools
+            )
+            return protocol.encodeRequest("fixture", request, true)
+        }
+        val responses = replay(
+            Providers.openAiResponses(),
+            "{\"object\":\"response\",\"status\":\"completed\",\"output\":[" +
+                "{\"type\":\"function_call\",\"id\":\"item-2\",\"call_id\":\"wire-7\"," +
+                "\"name\":\"lookup\",\"arguments\":\"{}\"}]}"
+        )["input"]!!
+        assertEquals("lookup", responses[1L]["name"]!!.asString())
+        assertEquals("wire-7", responses[2L]["call_id"]!!.asString())
+        val messages = replay(
+            Providers.anthropicMessages(AnthropicMessagesVersion.V20230601, 8192UL),
+            "{\"type\":\"message\",\"role\":\"assistant\",\"stop_reason\":\"tool_use\"," +
+                "\"content\":[{\"type\":\"tool_use\",\"id\":\"wire-7\"," +
+                "\"name\":\"lookup\",\"input\":{}}]}"
+        )["messages"]!!
+        assertEquals("lookup", messages[1L]["content"]!![0L]["name"]!!.asString())
+        assertEquals("wire-7", messages[2L]["content"]!![0L]["tool_use_id"]!!.asString())
+    }
+
+    @Test fun aMalformedSecondCallInvalidatesTheWholeBatch() {
+        val mixed = finish
+            .replace(
+                "]}",
+                ",{\"index\":1,\"id\":\"bad\",\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"arguments\":\"[\"}}]}"
+            )
+        val response = stream(start, mixed)
+        assertEquals(1L, response.clientToolCalls.size)
+        assertFailsWith<IllegalArgumentException> { replayableJsonCalls(response, api.dialectId) }
+    }
+
+    @Test fun missingHistoryOrWrongDialectStopsDispatch() {
+        val extra = start.replace("{\"tool_calls\"", "{\"unknown\":1,\"tool_calls\"")
+        val unknown = stream(extra, finish)
+        assertEquals(1L, unknown.clientToolCalls.size)
+        assertFailsWith<IllegalArgumentException> { replayableJsonCalls(unknown, api.dialectId) }
+        val partial = stream(start, finish, "length")
+        assertFailsWith<IllegalArgumentException> { replayableJsonCalls(partial, api.dialectId) }
+        val complete = stream(start, finish)
+        val other = Providers.openAiResponses().protocol.dialectId
+        assertFailsWith<IllegalArgumentException> { replayableJsonCalls(complete, other) }
+        val undeclared = stream(start.replace("lookup", "unknown"), finish)
+        assertFailsWith<IllegalArgumentException> { replayableJsonCalls(undeclared, api.dialectId) }
+    }
+
+    @Test fun missingAndDuplicateIdsAreRejected() {
+        val response = stream(start, finish)
+        val candidate = response.candidates[0L]
+        fun request(id: String?): LlmResponse {
+            val call = ClientToolCall(
+                ClientToolCallReference(api.dialectId, ToolKey("read"), id),
+                ClientToolInput.JsonArguments(JsonToolArguments("{}"))
+            )
+            val items = [candidate.items[0L], LlmOutputItem.ClientToolCall(call)]
+            return LlmResponse(
+                api.dialectId,
+                [
+                    LlmCandidate(
+                        0L,
+                        items,
+                        LlmCompletion.Complete,
+                        LlmFinishReason.ToolCalls,
+                        candidate.history
+                    )
+                ]
+            )
+        }
+        val ids: Array<String?> = [None, Some(""), Some("  "), Some("wire-7")]
+        for (id in ids)
+            assertFailsWith<IllegalArgumentException> {
+                replayableJsonCalls(request(id), api.dialectId)
+            }
+    }
+}

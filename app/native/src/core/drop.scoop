@@ -1,0 +1,180 @@
+package scoop.office.app
+
+import scoop.graphics.Image
+import scoop.graphics.Point
+import scoop.platform.fs.Path
+import scoop.platform.system.OperatingSystem
+import scoop.platform.system.operatingSystem
+import scoop.surface.InputArea
+import scoop.text.*
+import scoop.ui.*
+import scoop.window.*
+
+internal fun officeCopyDrag(modifiers: Modifiers): Boolean = if (operatingSystem ==
+    OperatingSystem.Darwin
+)
+    modifiers.alt
+else
+    modifiers.control
+
+internal fun officeImageMime(bytes: Array<Byte>): String? {
+    fun matches(at: Long, signature: Array<Int>): Boolean {
+        if (bytes.size < at + signature.size) return false
+        for (i in 0L..<signature.size)
+            if ((bytes[at + i].toInt() and 255) != signature[i]) return false
+        return true
+    }
+    if (matches(0L, [137, 80, 78, 71, 13, 10, 26, 10])) return Some("image/png")
+    if (matches(0L, [255, 216, 255])) return Some("image/jpeg")
+    if (matches(0L, [82, 73, 70, 70]) && matches(8L, [87, 69, 66, 80])) return Some("image/webp")
+    return None
+}
+
+/** Office exporters embed PNG or JPEG. Convert WebP on the image loader thread. */
+internal fun officeDropImage(bytes: Array<Byte>): Array<Byte> {
+    val mime = officeImageMime(bytes) ?: throw IllegalArgumentException(Some("图片格式不支持"))
+    if (mime != "image/webp") return bytes
+    val png = Image.decode(bytes).use { image -> image.encodePng() }
+    if (png.size > 16777216L) throw IllegalArgumentException(Some("转码后图片过大"))
+    return png
+}
+
+/** Private to the native drag session. Only the original pane can move the source. */
+internal class OfficeSelectionDrag(
+    val owner: OfficeBridge,
+    val accepts: (Point, Boolean) -> Boolean,
+    val commit: (Point, Boolean) -> Boolean
+)
+
+private fun DropOffer.selection(): OfficeSelectionDrag? {
+    val data = localData ?: return None
+    return data as? OfficeSelectionDrag
+}
+
+/** File managers can offer both a file and its path as text. Never paste the latter. */
+internal fun officeExternalOffer(offer: DropOffer, editable: Boolean): DropDecision {
+    if (!offer.effects.copy) return DropDecision.Reject
+    val format = if (offer.formats.files)
+        DragFormat.Files
+    else if (editable && offer.formats.text)
+        DragFormat.Text
+    else if (editable && offer.formats.url) DragFormat.Url else return DropDecision.Reject
+    return DropDecision.Accept(format, DragEffect.Copy)
+}
+
+internal fun officePaneDrops(
+    scope: ComponentScope,
+    area: InputArea,
+    bridge: OfficeBridge,
+    stillAt: (Point) -> () -> Boolean
+): DropArea? = officeDropArea(
+    scope, area, bridge.canDrop, bridge.openDrop, { text -> bridge.notify(text) }, Some(bridge),
+    Some(stillAt)
+)
+
+/** The UI root negotiates one native target for all of the mounted input areas. */
+internal fun officeDropArea(
+    scope: ComponentScope,
+    area: InputArea,
+    enabled: () -> Boolean,
+    open: (Path) -> Boolean,
+    notify: (String) -> Unit,
+    pane: OfficeBridge? = None,
+    stillAt: ((Point) -> () -> Boolean)? = None
+): DropArea? {
+    fun editable(at: Point): Boolean {
+        val bridge = pane ?: return false
+        return !bridge.reading && bridge.canDropAt(at)
+    }
+    fun offer(value: DropOffer, at: Point): DropDecision {
+        if (!enabled()) return DropDecision.Reject
+        val source = value.selection() ?:
+            return officeExternalOffer(value, !value.formats.files && editable(at))
+        val copy = officeCopyDrag(value.modifiers)
+        if (source.owner !==
+            (pane ?: return DropDecision.Reject) ||
+            !editable(at) ||
+            !source.accepts(at, copy)
+        )
+            return DropDecision.Reject
+        return DropDecision.Accept(DragFormat.Text, if (copy) DragEffect.Copy else DragEffect.Move)
+    }
+    fun file(paths: Array<Path>, at: Point): Boolean {
+        if (paths.size != 1L) {
+            notify("请一次拖入一个文件")
+            return false
+        }
+        val path = paths[0L]
+        if (open(path)) return true
+        val name = path.fileName?.decodeUtf8Lossy()?.lowercaseAscii() ?: ""
+        if (!(
+            name.endsWith(".png") ||
+                name.endsWith(".jpg") ||
+                name.endsWith(".jpeg") ||
+                name.endsWith(".webp")
+        )
+        ) {
+            notify("不支持的文件格式")
+            return false
+        }
+        if (!editable(at)) {
+            notify("请将图片拖到可编辑的文档区域")
+            return false
+        }
+        val bridge = pane!!
+        val sameLocation = stillAt?.invoke(at) ?: return false
+        bridge
+            .loadDropImage(path) { bytes ->
+                if (scope.isMounted && enabled() && !bridge.reading) {
+                    if (!editable(at) || !sameLocation())
+                        notify("落点已改变，请重新拖入图片")
+                    else if (!bridge.dropImage(at, bytes)) notify("无法在此处插入图片")
+                }
+            }
+        return true
+    }
+    fun receive(request: DropRequest, at: Point): Boolean {
+        if (!enabled()) return false
+        when (request.offer.selection()) {
+            case Some(val source) -> {
+                val copy = request.effect == DragEffect.Copy
+                return source.owner ===
+                    (pane ?: return false) &&
+                    editable(at) &&
+                    source.accepts(at, copy) &&
+                    source.commit(at, copy)
+            }
+
+            case None -> Unit
+        }
+        if (request.effect != DragEffect.Copy) return false
+        val text = when (request.content) {
+            case Files(val paths) -> return file(paths, at)
+            case Text(val value) -> value
+            case Url(val value) -> value
+        }
+        if (text == "" || text.contains('\u{0}') || !editable(at)) return false
+        return pane!!.dropText(at, text.replace("\r\n", "\n").replace("\r", "\n"))
+    }
+    return try {
+        Some(
+            scope
+                .dropTarget(
+                    area,
+                    DropAreaHandlers(
+                        { value, at -> offer(value, at) },
+                        { value, at ->
+                            try {
+                                receive(value, at)
+                            } catch (_: Exception) {
+                                notify("无法拖入此内容")
+                                false
+                            }
+                        }
+                    )
+                )
+        )
+    } catch (_: WindowException) {
+        None
+    }
+}

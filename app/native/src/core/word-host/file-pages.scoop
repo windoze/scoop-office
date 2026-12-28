@@ -1,0 +1,73 @@
+package scoop.office.app
+
+import scoop.document.editor.*
+import scoop.platform.concurrent.Thread
+import scoop.platform.fs.Path
+import scoop.platform.fs.writeAllBytes
+import scoop.text.layout.*
+import scoop.text.layout.skia.SkiaFonts
+
+/** Check before replacing the editor history. Large documents only need a first
+ * delivery here. Full export uses a separate engine and renderer throughout. */
+private fun checkOpening(layout: WordLayout, doc: Story, cancelled: () -> Boolean) {
+    val checked = AtomicBoolean(false)
+    val control = WorkControl({ checked.load() || cancelled() })
+    val request: Delivery? = if (usePager(doc))
+        Some(Delivery(1L, control) { _ -> checked.store(true) })
+    else
+        None
+    try {
+        val _ = layout.layout(doc, request, Some(control))
+    } catch (e: LayoutException) {
+        if (!checked.load() || e.kind != LayoutError.Cancelled) throw e
+    }
+}
+
+internal class FilePages(
+    private val faces: SkiaFonts,
+    val source: Story,
+    private val path: Path,
+    private val page: Long,
+    private val opening: Boolean,
+    private val post: () -> Unit
+) : Closeable {
+    private val stopping = AtomicBoolean(false)
+    private val done = AtomicBoolean(false)
+    val ready: Boolean get() = done.load()
+    private var opened: Story? = None
+    private var failed = false
+    private val worker = Thread
+        .start {
+            try {
+                if (opening) {
+                    val doc = readDocument(path)
+                    engine(faces)
+                        .use { owner -> checkOpening(WordLayout(owner), doc, { stopping.load() }) }
+                    opened = Some(doc)
+                } else {
+                    Studio(platform = Some(faces), ownsFaces = false)
+                        .use { studio ->
+                            val control = WorkControl({ stopping.load() })
+                            val book = WordLayout(studio.layout)
+                                .layout(source, cancel = Some(control))
+                            val bytes = studio.png(book, minSize(book.count - 1L, page))
+                            if (!stopping.load()) path.writeAllBytes(bytes)
+                            Unit
+                        }
+                }
+            } catch (_: Throwable) {
+                failed = true
+            } finally {
+                done.store(true)
+                post()
+            }
+        }
+    fun result(): Story? {
+        if (!ready || failed) throw IllegalStateException(Some("file operation failed"))
+        return opened
+    }
+    public override fun close() {
+        stopping.store(true)
+        worker.join()
+    }
+}

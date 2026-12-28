@@ -1,5 +1,6 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
+import scoop.document.editor.*
 import scoop.graphics.*
 import scoop.office.xlsx.*
 import scoop.test.*
@@ -11,6 +12,15 @@ import scoop.window.TextReplacement
 
 @Test
 private class SheetViewTest {
+    private fun checkFrame(bytes: Array<Byte>, size: Size) {
+        Image
+            .decode(bytes)
+            .use { frame ->
+                assertEquals(size.width.toInt(), frame.width)
+                assertEquals(size.height.toInt(), frame.height)
+            }
+    }
+
     @Test
     fun rangeDraft() {
         val pad = FormulaPad(
@@ -166,13 +176,14 @@ private class SheetViewTest {
         val painter = SheetPainter()
         Studio()
             .use { studio ->
-                RasterSurface(1180, 720)
+                val size = Size(1180.0, 720.0)
+                RasterSurface(size.width.toInt(), size.height.toInt())
                     .use { surface ->
-                        val f = SheetFrame(Size(1180.0, 720.0), book, 0L)
+                        val f = SheetFrame(size, book, 0L)
                         surface.draw { c -> painter.paint(c, studio, f, None, None, "") }
                         assertTrue(painter.fit(studio, book, true, 0L) > 46.0)
                         val before = surface.snapshot().use { img -> img.encodePng() }
-                        assertTrue(before.size > 1000L)
+                        checkFrame(before, size)
                         book.edit("=2+3")
                         val input = FormulaPad(
                             plainParagraph(SourceStamp(0L, 0L), "", body),
@@ -189,23 +200,14 @@ private class SheetViewTest {
                         )
                         surface.draw { c -> painter.paint(c, studio, f, Some(field), None, "") }
                         val after = surface.snapshot().use { img -> img.encodePng() }
-                        assertTrue(after.size > 1000L)
-                        var different = before.size != after.size
-                        if (!different) {
-                            for (i in 0L..<before.size) {
-                                if (before[i] != after[i]) {
-                                    different = true
-                                    break
-                                }
-                            }
-                        }
-                        assertTrue(different)
+                        checkFrame(after, size)
+                        assertFalse(samePayload(before, after))
                         book.page.chartIndex = 0L
                         for (kind in ["line", "bar", "area", "pie", "doughnut"]) {
                             book.chart(kind)
                             surface.draw { c -> painter.paint(c, studio, f, None, None, "") }
                             val raster = surface.snapshot().use { img -> img.encodePng() }
-                            assertTrue(raster.size > 1000L)
+                            checkFrame(raster, size)
                         }
                     }
                 painter.clear()

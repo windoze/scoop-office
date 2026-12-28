@@ -1,0 +1,285 @@
+package scoop.office.app
+
+import scoop.document.editing.*
+import scoop.json.*
+import scoop.office.*
+import scoop.office.opc.*
+import scoop.text.*
+
+internal struct WorkspaceFile(
+    val model: OfficeFile,
+    val position: OfficePosition? = None,
+    val archive: WorkspaceHistory? = None
+)
+
+internal class WorkspaceHistory(val line: SnapshotHistory<WorkspaceFrame>, var name: String)
+
+internal class WorkspaceCheckpoint(
+    val history: SnapshotCheckpoint<WorkspaceFrame>,
+    val name: String
+)
+
+// Loaded versions retain the original encoded payload. Re-saving an older
+// revision must not re-export its model through a lossy format adapter.
+internal class WorkspaceFrame(
+    val position: OfficePosition,
+    private val model: OfficeFile?,
+    private val data: Array<Byte>? = None
+) {
+    fun encode(format: String): Array<Byte> = data ?: writeOffice(model!!, format)
+    fun open(ext: String): OfficeFile {
+        val value = model ?: readOffice(data!!, payloadFormat(ext))
+        return when (value) {
+            case Workbook(val book) -> {
+                checkWorkspace(
+                    ext == workbookSuffix && position.page >= 0L && position.page < book.sheets.size
+                )
+                OfficeFile.Workbook(book.{active: position.page})
+            }
+
+            case Presentation(val deck) -> {
+                checkWorkspace(
+                    ext ==
+                        presentationSuffix &&
+                        position.page >=
+                        0L &&
+                        (position.page < deck.slides.size || position.page == 0L)
+                )
+                value
+            }
+
+            case _ -> throw IllegalArgumentException(Some("wrong workspace type"))
+        }
+    }
+}
+
+private fun checkWorkspace(ok: Boolean) {
+    if (!ok) throw IllegalArgumentException(Some("invalid Scoop Office workspace"))
+}
+
+private const val viewPart = "workspace.json"
+
+private const val viewType = "application/vnd.scoop.office.workspace+json"
+
+private const val historyPart = "history/log.json"
+
+private const val historyType = "application/vnd.scoop.office.history+json"
+
+private const val deltaType = "application/vnd.scoop.office.revision-delta"
+
+private fun deltaPart(index: Long): String = "history/" + index.toString() + ".delta"
+
+private const val maxWorkspaceFrames = 4096L
+
+private const val maxWorkspaceIndex = 4194304L
+
+private fun payloadFormat(ext: String): String = when (ext) {
+    case "sheetlite" -> "xlsx"
+    case "slidelite" -> "pptx"
+    else -> throw IllegalArgumentException(Some("unknown workspace format"))
+}
+
+private fun payloadType(format: String): String = if (format == "xlsx")
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+else
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+
+private fun revisionPart(index: Long, format: String): String = "history/" +
+    index.toString() +
+    "." +
+    format
+
+internal fun samePayload(before: Array<Byte>, after: Array<Byte>): Boolean {
+    if (before.size != after.size) return false
+    for (i in 0L..<before.size)
+        if (before[i] != after[i]) return false
+    return true
+}
+
+private fun readPosition(state: JsonValue, ext: String, page: Long): OfficePosition {
+    checkWorkspace(page >= 0L)
+    if (ext == presentationSuffix) return OfficePosition(page)
+    val row = state["row"]!!.asLong()
+    val column = state["column"]!!.asLong()
+    checkWorkspace(row >= 0L && row < sheetRows && column >= 0L && column < sheetCols)
+    return OfficePosition(page, row, column)
+}
+
+// All serialization, including historical model conversion, runs on the save
+// worker. Reuse the current payload unless an immutable revision would
+// be altered by re-export (e.g. a recalculated value or an opaque drawing).
+internal fun writeWorkspace(
+    model: OfficeFile,
+    ext: String,
+    position: OfficePosition,
+    saved: WorkspaceCheckpoint? = None
+): Array<Byte> {
+    val format = payloadFormat(ext)
+    val payload = writeOffice(model, format)
+    checkWorkspace(payload.size <= officeImportLimit)
+    val archive = OpcBuilder()
+    val source = saved ?:
+        WorkspaceCheckpoint(
+            SnapshotHistory(WorkspaceFrame(position, Some(model)), workIdentity()).checkpoint(), "我"
+        )
+    val frames = source.history.frames
+    checkWorkspace(frames.size > 0L && frames.size <= maxWorkspaceFrames)
+    val log = source.history.log.toByteArray()
+    checkWorkspace(log.size <= officeImportLimit)
+    var size = payload.size + log.size
+    var separate = false
+    var shared = false
+    val slices = ArrayList<JsonValue?>()
+    for (i in 0L..<frames.size) {
+        // On first save the initial version is the document we just encoded.
+        val bytes = if (saved?.name == None) payload else frames[i].encode(format)
+        val last = i == frames.size - 1L
+        val slice = sharedSlice(payload, bytes)
+        val same = slice?.length == Some(payload.size) && bytes.size == payload.size
+        if (last) separate = !same
+        if (same && last)
+            slices.add(None)
+        else {
+            // Charge the full materialized size, even for very small residuals.
+            size += bytes.size
+            checkWorkspace(
+                bytes.size <=
+                    officeImportLimit &&
+                    size <=
+                    2L *
+                    officeImportLimit -
+                    maxWorkspaceIndex
+            )
+            when (slice) {
+                case Some(val match) -> {
+                    shared = true
+                    if (!same) archive.add(deltaPart(i), deltaType, match.residual(bytes))
+                }
+
+                case None -> archive.add(revisionPart(i, format), payloadType(format), bytes)
+            }
+            slices.add(slice?.describe(bytes.size))
+        }
+    }
+    val version = if (shared) 3L else 2L
+    val storeLast = separate
+    val state = jsonObject {
+        add("version", aiNumber(version))
+        add("format", aiText(ext))
+        add("name", aiText(source.name))
+        add("row", aiNumber(position.row))
+        add("column", aiNumber(position.column))
+        add("slide", aiNumber(position.page))
+        if (storeLast) add("lastStored", aiFlag(true))
+        add(
+            "frames",
+            jsonArray {
+                for (i in 0L..<frames.size) {
+                    val p = frames[i].position
+                    add(
+                        jsonObject {
+                            when (slices[i]) {
+                                case Some(val slice) -> add("shared", slice)
+                                case None -> Unit
+                            }
+                            add("page", aiNumber(p.page))
+                            add("row", aiNumber(p.row))
+                            add("column", aiNumber(p.column))
+                        }
+                    )
+                }
+            }
+        )
+    }
+    val meta = Json.stringify(state).toByteArray()
+    checkWorkspace(meta.size <= maxWorkspaceIndex)
+    archive.add(viewPart, viewType, meta)
+    archive.add(historyPart, historyType, log)
+    archive.add("document." + format, payloadType(format), payload)
+    val bytes = archive.build()
+    checkWorkspace(bytes.size <= officeImportLimit)
+    return bytes
+}
+
+internal fun readWorkspace(data: Array<Byte>, ext: String): WorkspaceFile {
+    if (ext != workbookSuffix && ext != presentationSuffix)
+        return WorkspaceFile(readOffice(data, ext))
+    val format = payloadFormat(ext)
+    val archive = readOpc(
+        data,
+        OpcLimits(entries = maxWorkspaceFrames + 4L, partBytes = officeImportLimit)
+    )
+    val part = "document." + format
+    checkWorkspace(
+        archive.contentType(viewPart) ==
+            viewType &&
+            archive.contentType(part) ==
+            payloadType(format)
+    )
+    val meta = archive.requireBytes(viewPart)
+    checkWorkspace(meta.size <= maxWorkspaceIndex)
+    val state = Json.parse(String.fromUtf8(meta))
+    val version = state.aiLong("version")
+    checkWorkspace(
+        (version == 1L || version == 2L || version == 3L) && state.aiString("format") == ext
+    )
+    val payload = archive.requireBytes(part)
+    val file = readOffice(payload, format)
+    val page = when (file) {
+        case Workbook(val book) -> book.active
+        case Presentation(_) -> state.aiLong("slide")
+        case _ -> throw IllegalArgumentException(Some("wrong workspace type"))
+    }
+    val position = readPosition(state, ext, page)
+    val model = WorkspaceFrame(position, Some(file)).open(ext)
+    if (version == 1L) return WorkspaceFile(model, Some(position))
+    val index = state["frames"]!!
+    val name = state.aiString("name")
+    checkWorkspace(name.trim() != "" && index.size > 0L && index.size <= maxWorkspaceFrames)
+    checkWorkspace(archive.contentType(historyPart) == historyType)
+    val line = String.fromUtf8(archive.requireBytes(historyPart))
+    var total = payload.size + line.byteLength
+    val frames = ArrayList<WorkspaceFrame>()
+    for (i in 0L..<index.size) {
+        val entry = index[i]
+        val at = readPosition(entry, ext, entry.aiLong("page"))
+        val current = i == index.size - 1L && !state.aiBool("lastStored")
+        val bytes = when (entry["shared"]) {
+            case Some(val spec) -> {
+                checkWorkspace(version == 3L && !current)
+                val slice = SharedSlice(
+                    spec.aiLong("at"),
+                    spec.aiLong("from"),
+                    spec.aiLong("length")
+                )
+                val path = deltaPart(i)
+                val rest: Array<Byte> = if (archive.bytes(path)?.size == None) {
+                    checkWorkspace(slice.length == payload.size)
+                    []
+                } else {
+                    checkWorkspace(archive.contentType(path) == deltaType)
+                    archive.requireBytes(path)
+                }
+                val size = spec.aiLong("size")
+                checkWorkspace(size > 0L && size <= officeImportLimit)
+                checkWorkspace(slice.length == size - rest.size)
+                checkWorkspace(size <= 2L * officeImportLimit - total)
+                slice.restore(payload, rest)
+            }
+
+            case None -> {
+                val path = if (current) part else revisionPart(i, format)
+                checkWorkspace(archive.contentType(path) == payloadType(format))
+                archive.requireBytes(path)
+            }
+        }
+        if (!current) total += bytes.size
+        checkWorkspace(total <= 2L * officeImportLimit)
+        val frame = WorkspaceFrame(at, None, Some(bytes))
+        // Reject an unusable revision before replacing the open document.
+        val _ = if (current) WorkspaceFrame(at, Some(model)).open(ext) else frame.open(ext)
+        frames.add(frame)
+    }
+    val history = restoreSnapshotHistory(SnapshotCheckpoint(line, frames.toArray()))
+    return WorkspaceFile(model, Some(position), Some(WorkspaceHistory(history, name)))
+}

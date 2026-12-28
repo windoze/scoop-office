@@ -1,0 +1,192 @@
+package scoop.office.app
+
+import scoop.collections.*
+import scoop.document.editing.*
+import scoop.json.*
+import scoop.office.*
+import scoop.office.xlsx.xlsxAddress
+import scoop.text.*
+
+/** The Office adapter supplies bylines, presentation strings and the active
+ * model's restore transaction. The library owns the ordered revision graph. */
+internal class WorkspaceRevisions(
+    val format: String,
+    val archive: WorkspaceHistory,
+    private val inspect: (OfficeFile, OfficePosition) -> Unit,
+    private val restore: (OfficeFile, OfficePosition) -> Boolean
+) {
+    private val line: SnapshotHistory<WorkspaceFrame> get() = archive.line
+    private var generation = 0L
+    val version: Long get() = generation
+
+    fun checkpoint(): WorkspaceCheckpoint = WorkspaceCheckpoint(line.checkpoint(), archive.name)
+    private fun name(actor: String): String = when (actor) {
+        case "local" -> archive.name
+        case "ai" -> "AI 助手"
+        else -> actor
+    }
+    fun record(actor: String, summary: String, model: OfficeFile, position: OfficePosition) {
+        line.record(actor, name(actor), summary, WorkspaceFrame(position, Some(model)))
+        generation += 1L
+    }
+
+    private fun state(
+        ok: Boolean = true,
+        message: String = "",
+        preview: String = "",
+        ref: String = ""
+    ): JsonValue {
+        val pending = HashMap<String, Long>()
+        pending["local"] = 0L
+        val people = ArrayList<String>()
+        people.add("local")
+        for (edit in line.pending) {
+            if (pending[edit.actor] == None) people.add(edit.actor)
+            pending[edit.actor] = (pending[edit.actor] ?: 0L) + 1L
+        }
+        val commits = line.commits
+        val owner = this
+        return jsonObject {
+            add("ok", aiFlag(ok))
+            add("message", aiText(message))
+            add("name", aiText(owner.archive.name))
+            add("version", aiNumber(owner.version))
+            add("active", aiText("local"))
+            add("head", aiText("C" + owner.line.head.toString()))
+            add("summary", aiText(owner.line.summary))
+            add("plain", aiFlag(false))
+            add("preview", aiText(preview))
+            add("ref", aiText(ref))
+            add(
+                "authors",
+                jsonArray {
+                    for (actor in people)
+                        add(
+                            jsonObject {
+                                add("id", aiText(actor))
+                                add("name", aiText(owner.name(actor)))
+                                add("pending", aiNumber(pending[actor]!!))
+                            }
+                        )
+                }
+            )
+            add(
+                "commits",
+                jsonArray {
+                    for (i in 0L..<commits.size) {
+                        val item = commits[commits.size - 1L - i]
+                        add(revisionSummary(item, item.text))
+                    }
+                }
+            )
+        }
+    }
+
+    fun command(
+        action: String,
+        value: String = "",
+        note: String = "",
+        cue: String = "",
+        time: String = workClock()
+    ): JsonValue {
+        when (action) {
+            case "state" -> return state()
+
+            case "rename" -> {
+                val label = value.trim()
+                if (label ==
+                    "" ||
+                    label.charLength >
+                    40L ||
+                    label.contains('\n') ||
+                    label.contains('\r')
+                )
+                    return state(false, "请输入不超过 40 字的单行署名")
+                if (label != archive.name) {
+                    archive.name = label
+                    generation += 1L
+                }
+                return state(message = "已更新署名")
+            }
+
+            case "commit" -> return submit(if (value == "") "local" else value, note, cue, time)
+            case "all" -> return submit("", note, cue, time)
+            case "cue" -> return visit(value, false)
+            case "show" -> return visit("commit://" + line.repo + "/" + value, false)
+            case "restore" -> return visit("commit://" + line.repo + "/" + value, true)
+            else -> return state(false, "当前文档不支持此操作")
+        }
+    }
+
+    private fun submit(actor: String, note: String, cue: String, time: String): JsonValue {
+        if (cue != "" && line.resolve(cue) == None) return state(false, "引用无效，请选择本文档中已提交的版本")
+        val refs: Array<LinearCue> = if (cue == "") [] else [LinearCue(cue, "based-on")]
+        val entries = line.commit(actor, note, refs, time)
+        if (entries.size == 0L) return state(false, "暂无待提交的修改")
+        generation += 1L
+        return state(message = "已提交版本 C" + line.head.toString())
+    }
+
+    private fun visit(ref: String, apply: Boolean): JsonValue {
+        val id = line.resolve(ref) ?: return state(false, "找不到此版本，请核对文档与版本号")
+        val frame = line.materialize(id) ?: return state(false, "找不到此版本")
+        val model = frame.open(format)
+        if (apply) {
+            if (id == line.head && line.pending.size == 0L) return state(false, "当前已是此版本")
+            // The pane records this transaction through the normal edit hook.
+            if (!restore(model, frame.position)) return state(false, "无法恢复，或当前内容与该版本相同")
+            return state(message = "已恢复为新编辑，可撤销")
+        }
+        inspect(model, frame.position)
+        return state(
+            preview = describeFrame(model, frame.position, line.commits[id].text),
+            ref = ref
+        )
+    }
+}
+
+private fun describeFrame(file: OfficeFile, pos: OfficePosition, summary: String): String {
+    val lines = StringBuilder()
+    if (summary != "") lines.append(summary + "\n\n")
+    when (file) {
+        case Workbook(val book) -> {
+            val sheet = book.sheets[pos.page]
+            lines.append(sheet.name + " · " + xlsxAddress(pos.row, pos.column) + "\n")
+            lines
+                .append(
+                    book.sheets.size.toString() +
+                        " 张工作表，当前表 " +
+                        sheet.cells.size.toString() +
+                        " 个单元格\n"
+                )
+            for (i in 0L..<sheet.cells.size) {
+                if (i >= 60L) break
+                val cell = sheet.cells[i]
+                lines
+                    .append(
+                        "\n" +
+                            xlsxAddress(cell.row, cell.column) +
+                            "   " +
+                            (if (cell.formula == "") cell.value else "=" + cell.formula)
+                    )
+            }
+        }
+
+        case Presentation(val deck) -> {
+            lines.append("共 " + deck.slides.size.toString() + " 页幻灯片\n")
+            for (i in 0L..<deck.slides.size) {
+                if (i >= 60L) break
+                lines.append("\n第 " + (i + 1L).toString() + " 页")
+                for (shape in deck.slides[i].shapes) {
+                    if (shape.text != "") {
+                        lines.append("   " + shape.text)
+                        break
+                    }
+                }
+            }
+        }
+
+        case _ -> Unit
+    }
+    return lines.toString()
+}

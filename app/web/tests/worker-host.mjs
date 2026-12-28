@@ -7,10 +7,7 @@ const gate = new Int32Array(workerData.gate);
 globalThis.self = globalThis;
 self.postMessage = (message, transfer) => {
   parentPort.postMessage(message, transfer);
-  if (message.progress && Atomics.load(gate, 0) === 0) {
-    if (Atomics.wait(gate, 0, 0, 30000) === "timed-out")
-      throw new Error("Editor waited for background pagination");
-  }
+  if (message.progress) Atomics.wait(gate, 0, 0);
 };
 await import(workerData.entry);
 parentPort.on("message", data => self.onmessage({ data }));

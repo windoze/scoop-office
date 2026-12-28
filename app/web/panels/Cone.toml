@@ -1,0 +1,25 @@
+schema = 1
+
+[cone]
+group = "scoop"
+name = "office-panels"
+version = "0.5.0"
+kind = "executable"
+supported-targets = ["wasm32-unknown-wasmgc"]
+
+[dependencies]
+"scoop:scoop.office.objects" = { path = "../scoop.office.objects", version = "0.1.0" }
+"scoop:scoop.office.editing" = { path = "../scoop.office.editing", version = "0.1.2" }
+"scoop:scoop.office.xlsx" = { path = "../scoop.office.xlsx", version = "0.1.2" }
+"scoop:scoop.office.pptx" = { path = "../scoop.office.pptx", version = "0.1.2" }
+"scoop:scoop.document.editing" = { path = "../scoop.document.editing", version = "0.1.5" }
+"scoop:scoop.json" = "0.1.4"
+"scoop:scoop.core" = "0.1.0"
+"scoop:scoop.std" = "0.1.0"
+"scoop:scoop.text" = "0.1.2"
+
+[[native.sources]]
+path = "bridge.c"
+
+[[native.sources]]
+path = "mount.c"

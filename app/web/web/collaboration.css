@@ -1,4 +1,3 @@
-body:not([data-family=text]) :is(#collaboration,#collab-open) { display:none }
 #collab-open { color:var(--accent); font-weight:550; padding-inline:12px }
 #collab-open[aria-expanded=true] { background:var(--wash) }
 #collaboration {
@@ -64,6 +63,11 @@ body:not([data-family=text]) :is(#collaboration,#collab-open) { display:none }
 #co-status { border-top:1px solid var(--rule); padding:11px 18px; background:#f9fbfe }
 #co-status.co-warning { color:#963710; background:#fff7ed }
 .co-dialog { width:min(820px,94vw); max-height:91dvh; padding:20px 24px; overflow:auto }
+.co-dialog.co-visual { width:min(1180px,96vw) }
+#co-model {
+  height:clamp(190px,58dvh,780px); display:flex; flex-direction:column; min-width:0;
+  overflow:hidden; border:1px solid var(--rule); border-radius:9px; background:white;
+}
 .co-dialog h2 { min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; margin:0 }
 .co-dialog p { color:#4e5c72; overflow-wrap:anywhere; margin:12px 0 }
 #co-text {
@@ -112,3 +116,6 @@ body:not([data-family=text]) :is(#collaboration,#collab-open) { display:none }
 @media print {
   #collaboration, .co-dialog { display:none }
 }
+
+body:not([data-family=text]) #files { order:-2 }
+body:not([data-family=text]) #collab-open { flex:none; order:-1 }

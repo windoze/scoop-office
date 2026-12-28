@@ -1,4 +1,4 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
 import scoop.collections.*
 import scoop.document.editing.*
@@ -34,12 +34,12 @@ internal fun WordLog.readVersion(action: String, id: String): JsonValue {
     return describe(preview = preview, ref = id.trim())
 }
 
-private fun summary(c: LinearCommit): JsonValue = jsonObject {
+internal fun revisionSummary(c: LinearCommit, fallback: String = ""): JsonValue = jsonObject {
     add("id", aiText("C" + c.id.toString()))
     add("parent", aiText(if (c.parent == -1L) "" else "C" + c.parent.toString()))
     add("actor", aiText(c.actor))
     add("name", aiText(if (c.id == 0L) "初稿" else c.name))
-    add("note", aiText(c.message))
+    add("note", aiText(if (c.message == "") fallback else c.message))
     add("time", aiText(c.time))
     add(
         "cues",
@@ -100,7 +100,7 @@ internal fun WordLog.describe(
             "commits",
             jsonArray {
                 for (i in 0L..<log.size)
-                    add(summary(log[log.size - 1L - i]))
+                    add(revisionSummary(log[log.size - 1L - i]))
                 for (i in 0L..<work.recovered.size)
                     add(recoverySummary(i))
             }

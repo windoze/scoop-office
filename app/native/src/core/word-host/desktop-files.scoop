@@ -1,0 +1,18 @@
+package scoop.office.app
+
+import scoop.document.editor.*
+import scoop.office.*
+import scoop.platform.fs.*
+import scoop.text.*
+
+internal fun readDocument(path: Path): Story {
+    val name = path.decodeUtf8Lossy()
+    val ext = if (name.lowercaseAscii().endsWith(".wpt")) "wpt" else textFormat(name)
+    if (ext != "") return importDocument(officeText(path.readAllBytes(), ext))
+    return readStory(path.readText())
+}
+
+internal fun loadDictionary(vocabulary: Vocabulary) {
+    val file = Path.fromString("/usr/share/dict/words")
+    if (file.exists()) vocabulary.addList(file.readText())
+}

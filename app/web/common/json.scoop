@@ -1,0 +1,49 @@
+package scoop.office.app
+
+import scoop.json.*
+import scoop.io.encoding.Base64
+
+internal fun stringValue(x: String): JsonValue = JsonValue.fromString(x)
+
+internal fun integer(x: Long): JsonValue = JsonValue.fromLong(x)
+
+internal fun measure(x: Double): JsonValue = JsonValue.fromDouble(x)
+
+internal fun boolean(x: Boolean): JsonValue = JsonValue.fromBoolean(x)
+
+internal fun JsonValue.list(key: String): JsonValue = this[key] ?: jsonArray {}
+
+internal fun JsonValue.string(key: String, fallback: String = ""): String = this[key]?.asString() ?:
+    fallback
+
+internal fun JsonValue.number(key: String, fallback: Long = 0L): Long = this[key]?.asLong() ?:
+    fallback
+
+internal fun JsonValue.decimal(key: String, fallback: Double = 0.0): Double = this[key]
+    ?.asDouble() ?:
+    fallback
+
+internal fun JsonValue.flag(key: String): Boolean = this[key]?.asBoolean() ?: false
+
+internal fun <T> listing(items: Array<T>, f: (T, Long) -> JsonValue): JsonValue = jsonArray {
+    for (i in 0L..<items.size)
+        add(f(items[i], i))
+}
+
+internal fun <T> original(items: Array<T>, value: JsonValue, fallback: T): T {
+    val index = value.number("id", -1L)
+    return if (index >= 0L && index < items.size) items[index] else fallback
+}
+
+internal fun imageUrl(bytes: Array<Byte>): String {
+    if (bytes.size < 4L) return ""
+    val first = bytes[0L].toInt() and 255
+    val mime = when (first) {
+        case 137 -> "image/png"
+        case 255 -> "image/jpeg"
+        case 71 -> "image/gif"
+        case 82 -> "image/webp"
+        else -> return ""
+    }
+    return "data:" + mime + ";base64," + Base64.Default.encode(bytes)
+}

@@ -1,0 +1,295 @@
+package scoop.office.app
+
+import scoop.json.*
+import scoop.io.encoding.Base64
+import scoop.office.editing.*
+import scoop.office.objects.*
+import scoop.office.pptx.*
+import scoop.text.*
+
+// Keep shared media outside the JSON snapshots and the UI's undo history.
+private fun indexImage(
+    media: ArrayList<Array<Byte>>,
+    image: Array<Byte>,
+    emit: (Array<Byte>) -> Unit
+): Long {
+    for (i in 0L..<media.size)
+        if (media[i] === image) return i
+    val index = media.size
+    media.add(image)
+    emit(image)
+    return index
+}
+
+internal fun slideData(
+    deck: PptxPresentation,
+    at: JsonValue? = None,
+    projection: Boolean = false,
+    emit: (Array<Byte>) -> Unit = { _ -> }
+): JsonValue = jsonObject {
+    when (at) {
+        case Some(val pos) -> add("savedPosition", pos);
+        case None -> Unit
+    }
+    val media = ArrayList<Array<Byte>>()
+    add(
+        "theme",
+        jsonObject {
+            add("name", stringValue(deck.theme.name))
+            add("heading", stringValue(deck.theme.heading))
+            add("body", stringValue(deck.theme.body))
+            add("colors", listing(deck.theme.colors) { c, _ -> stringValue(c) })
+        }
+    )
+    add("width", measure(deck.width))
+    add("height", measure(deck.height))
+    add(
+        "slides",
+        listing(deck.slides) { s, i ->
+            jsonObject {
+                if (!projection) add("id", integer(i))
+                add("name", stringValue(s.name))
+                add("uid", integer(s.id))
+                add("section", stringValue(s.section.id))
+                add("sectionName", stringValue(s.section.name))
+                add("layout", stringValue(s.layout))
+                add("layoutName", stringValue(s.layoutName))
+                val t = s.transition
+                add(
+                    "transition",
+                    jsonObject {
+                        add("effect", stringValue(t.effect))
+                        add("direction", stringValue(t.direction))
+                        add("duration", integer(t.duration))
+                        add("advance", integer(t.advance))
+                        add("click", boolean(t.click))
+                    }
+                )
+                add(
+                    "animations",
+                    listing(s.animations) { fx, _ ->
+                        jsonObject {
+                            add("target", integer(fx.target))
+                            add("effect", stringValue(fx.effect))
+                            add("trigger", stringValue(fx.trigger))
+                            add("duration", integer(fx.duration))
+                            add("delay", integer(fx.delay))
+                            add("exit", boolean(fx.exit))
+                        }
+                    }
+                )
+                add("notes", stringValue(s.notes))
+                add("background", stringValue(s.background))
+                add("hidden", boolean(s.hidden))
+                add(
+                    "shapes",
+                    listing(s.shapes) { a, j ->
+                        jsonObject {
+                            if (!projection) add("id", integer(j))
+                            add("uid", integer(a.id))
+                            add("placeholder", stringValue(a.placeholder))
+                            add("placeholderIndex", integer(a.placeholderIndex))
+                            add("kind", stringValue(a.kind))
+                            add("text", stringValue(a.text))
+                            add("x", measure(a.x))
+                            add("y", measure(a.y))
+                            add("width", measure(a.width))
+                            add("height", measure(a.height))
+                            add("rotation", measure(a.rotation))
+                            add("flipX", boolean(a.flipX));
+                            add("flipY", boolean(a.flipY))
+                            if (a.paragraphs.size > 0L)
+                                add("bullet", stringValue(a.paragraphs[0L].bullet))
+                            if (projection) {
+                                add("name", stringValue(a.name))
+                                add(
+                                    "formatted",
+                                    boolean(
+                                        a.paragraphs.size > 0L && a.paragraphs[0L].runs.size > 0L
+                                    )
+                                )
+                            }
+                            add("fill", stringValue(a.fill))
+                            add("stroke", stringValue(a.stroke))
+                            add("color", stringValue(a.font.color))
+                            add("underline", boolean(a.font.underline))
+                            add("bold", boolean(a.font.bold))
+                            add("italic", boolean(a.font.italic))
+                            add("size", measure(a.font.size))
+                            add("font", stringValue(a.font.family))
+                            add("align", stringValue(a.align))
+                            if (a.embedded?.kind != None)
+                                add(
+                                    "label",
+                                    stringValue(ObjectPresenter().present(a.embedded!!).label)
+                                )
+                            val image = if (a.image.size > 0L)
+                                a.image
+                            else
+                                a.embedded?.preview ?: []
+                            if (image.size > 0L)
+                                add("media", integer(indexImage(media, image, emit)))
+                        }
+                    }
+                )
+            }
+        }
+    )
+}
+
+/** The synchronous editor sees a media-free projection. Only the file worker
+ * may resolve import indices and embedded parts, and repairs ids on import. */
+internal fun saveDeck(
+    deck: PptxPresentation,
+    v: JsonValue,
+    projection: Boolean = false
+): PptxPresentation {
+    val items = v.list("slides")
+    val slides = Array<PptxSlide>(items.size) { i ->
+        val s = items[i]
+        val slide = original(deck.slides, s, PptxSlide([]))
+        val nodes = s.list("shapes")
+        val shapes = Array<PptxShape>(nodes.size) { j ->
+            val a = nodes[j]
+            val prior = original(slide.shapes, a, PptxShape())
+            val font = prior
+                .font.{
+                    color: a.string("color", "203345"),
+                    underline: a.flag("underline"),
+                    bold: a.flag("bold"),
+                    italic: a.flag("italic"),
+                    size: a.decimal("size", 18.0),
+                    family: a.string("font", "Arial")
+                }
+            val text = a.string("text")
+            val image = if (projection) "" else a.string("insertedImage")
+            var bytes = prior.image
+            var mime = prior.mime
+            if (image.startsWith("data:image/png;base64,") ||
+                image.startsWith("data:image/jpeg;base64,")
+            ) {
+                bytes = Base64.Default.decode(image.substringAfter(','))
+                mime = image.substringAfter(':').substringBefore(';')
+            }
+            val align = a.string("align", "left")
+            val bullet = a.string("bullet")
+            // Preserve untouched runs and links when plain text changes.
+            val paras: Array<PptxParagraph> = if (projection) {
+                if (a.flag("formatted"))
+                    [PptxParagraph([PptxRun("")], bullet = bullet)]
+                else if (bullet != "") [PptxParagraph([], bullet = bullet)] else prior.paragraphs
+            } else {
+                val edited = pptxEditLabel(prior, text)
+                if (!a.flag("formatted") && prior.font == font && prior.align == align)
+                    edited.paragraphs
+                else {
+                    val restyled = pptxRestyleLabel(edited) { old ->
+                        old.{
+                            family: if (prior.font.family != font.family)
+                                font.family
+                            else
+                                old.family,
+                            size: if (prior.font.size != font.size) font.size else old.size,
+                            bold: if (prior.font.bold != font.bold) font.bold else old.bold,
+                            italic: if (prior.font.italic != font.italic)
+                                font.italic
+                            else
+                                old.italic,
+                            underline: if (prior.font.underline != font.underline)
+                                font.underline
+                            else
+                                old.underline,
+                            color: if (prior.font.color != font.color) font.color else old.color
+                        }
+                    }
+                    val paragraphs = if (restyled.paragraphs.size > 0L || bullet == "")
+                        restyled.paragraphs
+                    else
+                        pptxParagraphs(restyled)
+                    Array<PptxParagraph>(paragraphs.size) { k ->
+                        val p = paragraphs[k]
+                        val previous = if (prior.paragraphs.size == 0L)
+                            ""
+                        else
+                            prior.paragraphs[0L].bullet
+                        p.{
+                            align: if (prior.align == align) p.align else align,
+                            bullet: if (previous == bullet) p.bullet else bullet
+                        }
+                    }
+                }
+            }
+            prior.{
+                id: a.number("uid", prior.id),
+                name: a.string("name", prior.name),
+                placeholder: a.string("placeholder", prior.placeholder),
+                placeholderIndex: a.number("placeholderIndex", prior.placeholderIndex),
+                kind: a.string("kind", "text"),
+                text: text,
+                x: a.decimal("x"),
+                y: a.decimal("y"),
+                width: a.decimal("width", 300.0),
+                height: a.decimal("height", 54.0),
+                rotation: a.decimal("rotation"),
+                flipX: a.flag("flipX"),
+                flipY: a.flag("flipY"),
+                font: font,
+                fill: a.string("fill"),
+                stroke: a.string("stroke"),
+                align: a.string("align", "left"),
+                image: bytes,
+                mime: mime,
+                paragraphs: paras
+            }
+        }
+        val t = s["transition"] ?: jsonObject {}
+        val effects = s.list("animations")
+        slide.{
+            id: s.number("uid", slide.id),
+            section: PptxSection(s.string("section"), s.string("sectionName")),
+            layout: s.string("layout", "cust"),
+            layoutName: s.string("layoutName"),
+            animations: Array<PptxAnimation>(effects.size) { k ->
+                val fx = effects[k]
+                PptxAnimation(
+                    fx.number("target"),
+                    fx.string("effect", "fade"),
+                    fx.string("trigger", "click"),
+                    fx.number("duration", 500L),
+                    fx.number("delay"),
+                    fx.flag("exit")
+                )
+            },
+            transition: PptxTransition(
+                t.string("effect", "none"),
+                t.string("direction", "l"),
+                t.number("duration", 500L),
+                t.number("advance", -1L),
+                t["click"]?.asBoolean() ?: true
+            ),
+            name: s.string("name"),
+            background: s.string("background", "FFFFFF"),
+            notes: s.string("notes"),
+            hidden: s.flag("hidden"),
+            shapes: shapes
+        }
+    }
+    val theme = v["theme"] ?: jsonObject {}
+    val colors = theme.list("colors")
+    val design = if (colors.size == 12L)
+        PptxTheme(
+            theme.string("name", "Scoop"),
+            theme.string("heading", "Arial"),
+            theme.string("body", "Arial"),
+            Array<String>(12L) { i -> colors[i].asString() }
+        )
+    else
+        PptxTheme()
+    val value = PptxPresentation(
+        slides,
+        v.decimal("width", 960.0),
+        v.decimal("height", 540.0),
+        design
+    )
+    return if (projection) value else identifyPresentation(value)
+}

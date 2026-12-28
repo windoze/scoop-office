@@ -1,5 +1,7 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
+import scoop.asyncio.currentEventLoop
+import scoop.document.editor.*
 import scoop.platform.fs.*
 import scoop.platform.time.MonotonicTimeSource
 import scoop.time.Duration
@@ -24,43 +26,112 @@ private fun convertPdf(file: OfficeFile): Array<Byte> = when (file) {
 private class SuiteProbe(private val suite: Suite) {
     private var tick = 0L
     private var lastFrame = 0L
-    private val deadline = MonotonicTimeSource.now() + Duration.seconds(95L)
-    fun probe(active: ActiveApplication) {
-        if (MonotonicTimeSource.now() >= deadline) {
-            println(
-                "Native smoke timeout at step " +
-                    tick.toString() +
-                    ", frames " +
-                    suite.frames.toString() +
-                    ", occluded " +
-                    suite.desktop.window.isOccluded.toString()
+    private var taskResumed = false
+    private var taskDone = false
+    private fun verify(state: Boolean, description: String) {
+        if (!state)
+            throw IllegalStateException(
+                Some("Native smoke step " + tick.toString() + ": " + description)
             )
-            throw IllegalStateException(Some("native UI smoke timeout"))
+    }
+    fun probe(active: ActiveApplication) {
+        // The draw loop and the suspended task finish independently.
+        if (tick == 15L && taskDone) {
+            if (!taskResumed)
+                throw IllegalStateException(Some("window task exited without resuming"))
+            println(
+                "Scoop Office native smoke passed: home, text, workbook, presentation, read-only, assistant, collaboration"
+            )
+            active.requestExit()
+            return
         }
-        if (suite.frames > lastFrame) {
+        if (tick < 15L && suite.frames > lastFrame) {
             lastFrame = suite.frames
             tick += 1L
             println("Native smoke step " + tick.toString() + ", workspace " + suite.show.toString())
             when (tick) {
-                case 1L -> suite.fresh(0L, false)
-                case 2L -> suite.textEvents?.toggleCollaboration()
-                case 3L -> suite.textEvents?.toggleAssistant()
-                case 4L -> suite.changeMode()
-                case 5L -> suite.fresh(1L, false)
-                case 6L -> suite.fresh(1L, true)
-                case 7L -> suite.changeMode()
-                case 8L -> suite.fresh(2L, false)
-                case 9L -> suite.fresh(2L, true)
-                case 10L -> suite.changeMode()
-                case 11L -> suite.navigate(0L)
-                case 12L -> suite.navigate(-1L)
+                case 1L -> {
+                    // Exercise the real application event loop in windowed smoke
+                    // runs, including a suspension and a subsequent UI wake.
+                    val owner = this
+                    val _ = WindowTasks()
+                        .start(
+                            suspend {
+                                currentEventLoop().sleep(Duration.milliseconds(1L))
+                                owner.taskResumed = true
+                            }
+                        ) {
+                            owner.taskDone = true
+                            suite.desktop.wake()
+                        }
+                    suite.fresh(0L, false)
+                }
+
+                case 2L -> {
+                    verify(suite.show == 0L, "word editor did not open")
+                    suite.textEvents!!.toggleCollaboration()
+                }
+
+                case 3L -> {
+                    verify(
+                        suite.textEvents!!.collaborationVisible,
+                        "collaboration panel did not open"
+                    )
+                    suite.textEvents!!.toggleAssistant()
+                }
+
+                case 4L -> {
+                    verify(suite.textEvents!!.assistantVisible, "assistant did not open")
+                    suite.changeMode()
+                }
+
+                case 5L -> {
+                    verify(suite.tab!!.bridge.reading, "document is still editable")
+                    suite.fresh(1L, false)
+                }
+
+                case 6L -> {
+                    verify(suite.show == 1L, "workbook did not open")
+                    suite.command("versions")
+                }
+
+                case 7L -> {
+                    verify(suite.tab!!.versionsOpen, "workbook history did not open")
+                    suite.fresh(1L, true)
+                }
+
+                case 8L -> suite.changeMode()
+
+                case 9L -> {
+                    verify(suite.tab!!.bridge.reading, "workbook is still editable")
+                    suite.fresh(2L, false)
+                }
+
+                case 10L -> {
+                    verify(suite.show == 2L, "presentation did not open")
+                    suite.command("versions")
+                }
+
+                case 11L -> {
+                    verify(suite.tab!!.versionsOpen, "presentation history did not open")
+                    suite.fresh(2L, true)
+                }
+
+                case 12L -> suite.changeMode()
+
+                case 13L -> {
+                    verify(suite.tab!!.bridge.reading, "presentation is still editable")
+                    suite.navigate(0L)
+                }
+
+                case 14L -> {
+                    verify(suite.show == 0L, "word editor was not restored")
+                    suite.navigate(-1L)
+                }
 
                 case _ -> {
-                    println(
-                        "Scoop Office native smoke passed: home, text, workbook, presentation, read-only, assistant, collaboration"
-                    )
-                    active.requestExit()
-                    return
+                    verify(suite.show == -1L, "home not restored")
+                    suite.desktop.wake()
                 }
             }
         }
@@ -76,7 +147,7 @@ fun main(args: Array<String>) {
         val source = Path.fromString(args[2L])
         val target = Path.fromString(args[3L])
         if (source == target || target.exists()) throw IllegalArgumentException(Some("请选择不同的新文件"))
-        val file = readOffice(officeRead(source, officeImportLimit), officeSuffix(source))
+        val file = readWorkspace(officeRead(source, officeImportLimit), officeSuffix(source)).model
         if (officeSuffix(target) == "pdf")
             saveOfficePdf(convertPdf(file), target, false)
         else
@@ -118,7 +189,7 @@ fun main(args: Array<String>) {
     val i = if (reading) 2L else 1L
     val cmd = if (i < args.size) args[i] else ""
     val value = if (i + 1L < args.size) args[i + 1L] else ""
-    runDesktop("Scoop Office", None, wordExample(true)) { desktop, _ ->
+    runDesktop("Scoop Office", wordExample(true)) { desktop, _ ->
         val suite = mountSuite(desktop, smoke, reading)
         if (cmd == "--open" && value != "")
             suite.open(Path.fromString(value))

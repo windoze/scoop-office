@@ -1,17 +1,18 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
+import scoop.document.editor.*
 import scoop.document.editing.*
 import scoop.json.*
 import scoop.test.*
 import scoop.text.*
 import scoop.text.layout.*
 
-private fun authorEditor(text: String): Editor = Editor(
+private fun authorEditor(text: String): Editor = officeEditor(
     story(plainParagraph(SourceStamp(1L, 1L), text, body))
 )
 
 private fun reopenLog(data: String): Editor {
-    val e = Editor(readStory(data))
+    val e = officeEditor(readStory(data))
     e.loadCollaboration(data)
     return e
 }

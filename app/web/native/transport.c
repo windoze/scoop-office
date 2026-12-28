@@ -3,21 +3,6 @@
 #include <stdint.h>
 #include <stdlib.h>
 
-typedef int (*Dispatch)(void *, int);
-typedef int (*Retire)(void *);
-
-EM_JS(void, bind_word, (Dispatch call, void *ctx, Retire release, void *owner), {
-    const events = Module["scoopWindow"];
-    const port = globalThis["wordLitePort"];
-    port.dispatch = kind => events.deliver(() => wasmTable.get(call)(ctx, kind));
-    events.detach = () => { port.dispatch = null; };
-    events.retire = () => wasmTable.get(release)(owner);
-});
-
-void word_bind(Dispatch call, void *ctx, Retire release, void *owner) {
-    bind_word(call, ctx, release, owner);
-}
-
 EM_JS(double, read_parameter, (int index), {
     return globalThis["wordLitePort"].input.args[index] || 0;
 });
@@ -127,3 +112,10 @@ EM_JS(void, scroll_anchor, (int offset, double value), {
     else out.scroll = value;
 });
 void word_anchor(int offset, double value) { scroll_anchor(offset, value); }
+
+// Same ABI as platform/civil_time.c. Pass a double to JS so the bridge is
+// independent of Emscripten's i64 convention. Time-zone offsets are seconds.
+EM_JS(int, civil_offset, (double seconds), {
+    return -60 * new Date(seconds * 1000).getTimezoneOffset();
+});
+int64_t scoop_office_local_offset(int64_t seconds) { return civil_offset((double)seconds); }

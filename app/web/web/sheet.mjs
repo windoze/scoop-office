@@ -1,49 +1,16 @@
 import { fontPicker, syncFont, fontCSS } from "./type-controls.mjs";
 import { decorate } from "./icons.mjs";
-import { recalculate, columnName, parseCell, shiftFormula } from "./calculate.mjs";
+import { recalculate, columnName, parseCell, workbookLocalMillis, workbookProjection } from "./calculate.mjs";
+import { panelEdit } from "./panel-engine.mjs";
 import { chartKinds, bindChart, chartSvg, key, number, color } from "./charts.mjs";
+import { readOfficeImage } from "./drop-image.mjs";
 
 const address = (r, c) => columnName(c) + (r + 1);
+const regionLabel = ([r, c, endR, endC]) =>
+  address(r, c) + (r === endR && c === endC ? "" : ":" + address(endR, endC));
+const inRange = (r, c, [a, b, d, e]) => r >= a && c >= b && r <= d && c <= e;
+const sameRange = (a, b) => a?.length === b?.length && a?.every((n, i) => n === b[i]);
 const clamp = (n, lo, hi) => Math.max(lo, Math.min(n, hi));
-const numPattern = /^[+-]?(?:0|[1-9]\d*)(?:\.\d*)?(?:[Ee][+-]?\d+)?$/;
-function entry(previous, row, col, input, format) {
-  const item = {
-    ...previous,
-    row,
-    col,
-    changed: true,
-    spill: "",
-    arrayRef: "",
-    formula: "",
-    kind: "text",
-    value: input,
-  };
-  if (format === "@" && input !== "") return item;
-  if (input.startsWith("=") && input.length > 1)
-    Object.assign(item, { formula: input.slice(1), kind: "number", value: "" });
-  else if (input === "") item.kind = "blank";
-  else if (input.startsWith("'")) item.value = input.slice(1);
-  else if (/^(TRUE|FALSE)$/i.test(input))
-    Object.assign(item, { kind: "boolean", value: input.toUpperCase() === "TRUE" ? "1" : "0" });
-  else if (input.endsWith("%") && numPattern.test(input.slice(0, -1)) && Number.isFinite(+input.slice(0, -1)))
-    Object.assign(item, { kind: "number", value: String(+input.slice(0, -1) / 100) });
-  else if (numPattern.test(input) && Number.isFinite(+input)) item.kind = "number";
-  return item;
-}
-// Parse an unambiguous civil date in UTC. The 1900 calendar includes Excel's serial 60.
-function dateSerial(text, system) {
-  if (!/^\d{4}-\d\d-\d\d$/.test(text)) return;
-  if (!system && text === "1900-02-29") return 60;
-  const date = new Date(text + "T00:00:00Z");
-  if (
-    !Number.isFinite(+date) ||
-    date.toISOString().slice(0, 10) !== text ||
-    date.getUTCFullYear() < (system ? 1904 : 1900)
-  )
-    return;
-  if (system) return (date - Date.UTC(1904, 0, 1)) / 86400000;
-  return (date - Date.UTC(1899, 11, 31)) / 86400000 + (text >= "1900-03-01" ? 1 : 0);
-}
 function display(cell, style) {
   if (cell.kind === "boolean") return cell.value === "1" ? "TRUE" : "FALSE";
   if (cell.kind === "number" && cell.value !== "" && Number.isFinite(+cell.value)) {
@@ -53,96 +20,7 @@ function display(cell, style) {
   return cell.value || (cell.formula ? "=" + cell.formula : "");
 }
 export function sheetExample(blank = false) {
-  const base = { size: 11, color: "243F49" };
-  const styles = [
-    base,
-    { ...base, size: 13, bold: true, background: "115C51", color: "FFFFFF" },
-    { ...base, bold: true, background: "DCF0E9", color: "165747" },
-    { ...base, format: "#,##0", color: "126A5A" },
-    { ...base, bold: true, background: "EFF6F4", format: "#,##0" },
-    { ...base, color: "A14E16", background: "FFF2DD", align: "center" },
-    { ...base, color: "237257", background: "E4F5EB", align: "center" },
-  ];
-  const sheet = { name: blank ? "工作表 1" : "建设预算", cells: [], merges: [], columns: [] };
-  const book = { active: 0, styles, sheets: [sheet] };
-  if (blank) return book;
-  sheet.columns = [
-    [0, 0, 17],
-    [1, 1, 15],
-    [2, 2, 10],
-    [3, 3, 13],
-    [4, 4, 15],
-    [5, 5, 12],
-  ];
-  sheet.merges = [[0, 0, 0, 5]];
-  const data = [
-    ["河岸街区   /   首期公共空间改造预算"],
-    ["项目", "区域", "数量", "单价（元）", "预算（元）", "状态"],
-    ["树池座椅", "北岸步道", 12, 1680, "=C3*D3", "已确认"],
-    ["信息标牌", "滨河广场", 6, 950, "=C4*D4", "待复核"],
-    ["无障碍坡道", "长桥入口", 3, 5200, "=C5*D5", "已确认"],
-    ["低位照明", "旧码头", 24, 690, "=C6*D6", "已确认"],
-    ["雨水花园", "西岸林地", 2, 9500, "=C7*D7", "待复核"],
-    ["自行车架", "地铁出口", 16, 420, "=C8*D8", "已确认"],
-    ["合计", "", "", "", "=SUM(E3:E8)", ""],
-  ];
-  data.forEach((line, row) =>
-    line.forEach((raw, col) => {
-      const cell = entry({}, row, col, String(raw));
-      cell.style =
-        row === 0
-          ? 1
-          : row === 1
-            ? 2
-            : row === data.length - 1
-              ? 4
-              : col === 5
-                ? raw === "已确认"
-                  ? 6
-                  : 5
-                : col >= 3
-                  ? 3
-                  : 0;
-      sheet.cells.push(cell);
-    })
-  );
-  book.sheets.push({
-    name: "工作记录",
-    cells: [
-      { row: 0, col: 0, value: "日期", kind: "text", style: 2 },
-      { row: 0, col: 1, value: "工作记录", kind: "text", style: 2 },
-      { row: 1, col: 0, value: "06 / 12", kind: "text" },
-      { row: 1, col: 1, value: "完成现场调研，初步确认安装位置。", kind: "text" },
-    ],
-    columns: [[1, 1, 45]],
-  });
-  sheet.rows = [
-    [0, 34],
-    [1, 26],
-  ];
-  sheet.drawings = [
-    {
-      row: 1,
-      col: 6,
-      width: 342,
-      height: 207,
-      offsetX: 9,
-      chart: {
-        kind: "column",
-        title: "项目预算 · 元",
-        legend: false,
-        series: [
-          {
-            name: "预算",
-            nameRef: "'建设预算'!$E$2",
-            valueRef: "'建设预算'!$E$3:$E$8",
-            labelRef: "'建设预算'!$A$3:$A$8",
-          },
-        ],
-      },
-    },
-  ];
-  return recalculate(book);
+  return panelEdit("sheet", { action: "example", blank });
 }
 
 const toolbarHTML = `
@@ -328,7 +206,7 @@ function rowAxis(items) {
   };
 }
 
-export function mountSheet({ host, toolbar, model, reading, change, notify, calculate }) {
+export function mountSheet({ host, toolbar, model, reading, change, notify, calculate, sheetStamp = () => ({ localMillis: workbookLocalMillis() }), historical = false }) {
   toolbar.innerHTML = sheetRibbon;
   const family = fontPicker((font) => setStyle({ font }));
   const fontSize = toolbar.querySelector(".sheet-size");
@@ -352,11 +230,13 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, calc
     formula = host.querySelector("#cell-input");
   const ref = host.querySelector("#address"),
     info = host.querySelector("#sheet-info");
+  if (historical) for (const input of [ref, formula, info]) input.id = "version-" + input.id;
   const left = 54,
     top = 29;
   let yAt = rowAxis([]),
-    activeChart,
+    activeDrawing,
     drag,
+    preview,
     recalcId = 0,
     timer,
     chartCache = new Map();
@@ -377,6 +257,7 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, calc
     dragging = false,
     disposed = false;
   const selected = () => cells.get(key(row, col));
+  const copyDrag = (event) => (/Mac|iPhone|iPad/.test(navigator.platform) ? event.altKey : event.ctrlKey);
   const styleOf = (cell) => model.styles[cell?.style || 0] || {};
   const range = () => [
     Math.min(row, startRow),
@@ -385,6 +266,7 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, calc
     Math.max(col, startCol),
   ];
   const currentText = () => (selected()?.formula ? "=" + selected().formula : selected()?.value || "");
+  const summary = (action, area = range()) => action + " · " + sheet.name + "!" + regionLabel(area);
   const box = (r, c) => merges.find(([a, b, d, e]) => r >= a && r <= d && c >= b && c <= e);
   const focus = () => grid.focus({ preventScroll: true });
   formula.readOnly = reading;
@@ -438,6 +320,18 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, calc
       else j = mid;
     }
     return Math.min(i, cols - 1);
+  }
+  function outline(bounds, stroke, fill = "transparent") {
+    const [r, c, endR, endC] = bounds;
+    const el = span(r, c, "", "sheet-range", offsets[endC + 1] - offsets[c], yAt(endR + 1) - yAt(r));
+    Object.assign(el.style, {
+      position: "absolute",
+      pointerEvents: "none",
+      zIndex: 1,
+      background: fill,
+      boxShadow: "inset 0 0 0 2px " + stroke,
+    });
+    return el;
   }
   function paint() {
     if (disposed) return;
@@ -522,6 +416,10 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, calc
         fragment.append(el);
       }
     }
+    if (!reading && !activeDrawing && (a !== d || b !== e))
+      fragment.append(outline([a, b, d, e], "var(--accent)"));
+    if (preview && preview.bounds[3] < cols)
+      fragment.append(outline(preview.bounds, preview.copy ? "#286ddd" : "var(--accent)", "#2373b51c"));
     for (const item of sheet.drawings || []) {
       if (item.col >= cols || item.row > last || item.col > to || item.row < 0 || item.col < 0) continue;
       if (
@@ -539,10 +437,13 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, calc
       );
       drawing.style.marginLeft = ((item.offsetX || 0) * 4) / 3 + "px";
       drawing.style.marginTop = ((item.offsetY || 0) * 4) / 3 + "px";
+      if (item.chart || item.image) {
+        drawing.dataset.drawing = sheet.drawings.indexOf(item);
+        drawing.classList.toggle("selected", item === activeDrawing);
+      }
       if (item.chart) {
         drawing.dataset.chart = sheet.drawings.indexOf(item);
         drawing.classList.add("sheet-chart");
-        drawing.classList.toggle("selected", item === activeChart);
         let preview = chartCache.get(item);
         if (!preview) {
           preview = chartSvg(item.chart, lookup, (item.width * 4) / 3, (item.height * 4) / 3);
@@ -552,8 +453,15 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, calc
         drawing.replaceChildren(preview);
       } else if (item.image) {
         const img = new Image();
+        img.draggable = false;
         img.alt = item.label;
         img.src = item.image;
+        drawing.style.pointerEvents = "auto";
+        if (!reading) {
+          drawing.style.cursor = "move";
+          drawing.style.touchAction = "none";
+        }
+        if (item === activeDrawing) drawing.style.outline = "2px solid var(--accent)";
         drawing.replaceChildren(img);
       }
       fragment.append(drawing);
@@ -570,22 +478,15 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, calc
       });
   }
   // Coalesce rapid edits and never let a late worker result overwrite a newer draft.
-  function calculationRequest(options = {}) {
-    return JSON.stringify({
-      date1904: model.date1904,
-      styles: model.styles,
-      derived: true,
-      localMillis: Date.now() - new Date().getTimezoneOffset() * 60000,
-      sheets: model.sheets.map(({ name, cells, merges, rules, rows, pivots }) => ({
-        name,
-        cells,
-        merges,
-        rules,
-        rows,
-        pivots,
-      })),
-      ...options,
-    });
+  async function calculateValues(revision, options = {}) {
+    const stamp = sheetStamp();
+    if (stamp.sheetRevision > 0) {
+      // History has already transferred and calculated this exact snapshot.
+      // Only retry with a projection for an unrecorded restore or a cache miss.
+      const cached = await calculate(JSON.stringify({ ...stamp, recordedSheet: true, derived: true, ...options }));
+      if (disposed || revision !== recalcId || cached != null) return cached;
+    }
+    return calculate(JSON.stringify({ ...workbookProjection(model), ...stamp, derived: true, ...options }));
   }
   function scheduleCalculation() {
     const revision = ++recalcId;
@@ -594,7 +495,7 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, calc
     timer = setTimeout(async () => {
       if (disposed || revision !== recalcId) return;
       try {
-        const result = await calculate(calculationRequest());
+        const result = await calculateValues(revision);
         if (disposed || revision !== recalcId) return;
         shown = new WeakMap();
         highlights = new WeakMap();
@@ -643,8 +544,14 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, calc
   function updateSummary() {
     const [a, b, d, e] = range(),
       count = (d - a + 1) * (e - b + 1);
-    if (activeChart) {
-      info.textContent = "图表 · " + (activeChart.chart.title || "未命名");
+    if (preview) {
+      info.textContent = (preview.copy ? "复制到 " : "移动到 ") + regionLabel(preview.bounds);
+      return;
+    }
+    if (activeDrawing) {
+      info.textContent = activeDrawing.chart
+        ? "图表 · " + (activeDrawing.chart.title || "未命名")
+        : activeDrawing.label || "图片";
       return;
     }
     if (count === 1 || count > 50000) {
@@ -675,7 +582,7 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, calc
     row = clamp(row, 0, rows - 1);
     col = clamp(col, 0, cols - 1);
     const [a, b, d, e] = range();
-    ref.value = address(a, b) + (a === d && b === e ? "" : ":" + address(d, e));
+    ref.value = regionLabel([a, b, d, e]);
     formula.value = currentText();
     const style = styleOf(selected());
     syncFont(family, style.font || "Calibri");
@@ -693,24 +600,25 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, calc
     control("pattern").value = fmt;
     for (const button of toolbar.querySelectorAll("[data-vertical]"))
       button.setAttribute("aria-pressed", button.dataset.vertical === style.vertical);
+    const chart = activeDrawing?.chart;
     for (const button of toolbar.querySelectorAll("[data-kind]"))
-      button.setAttribute("aria-pressed", activeChart?.chart.kind === button.dataset.kind);
-    control("chart-name").value = activeChart?.chart.title || "";
-    control("chart-legend").setAttribute("aria-pressed", !!activeChart?.chart.legend);
-    control("chart-labels").setAttribute("aria-pressed", !!activeChart?.chart.dataLabels);
-    control("chart-stacked").setAttribute("aria-pressed", activeChart?.chart.grouping === "stacked");
-    control("chart-stacked").disabled = reading || !["column", "bar"].includes(activeChart?.chart.kind);
-    for (const axis of ["x", "y"]) control("axis-" + axis).value = activeChart?.chart[axis + "Title"] || "";
-    toolbar.querySelector(".chart-hint-label").hidden = !!activeChart;
+      button.setAttribute("aria-pressed", chart?.kind === button.dataset.kind);
+    control("chart-name").value = chart?.title || "";
+    control("chart-legend").setAttribute("aria-pressed", !!chart?.legend);
+    control("chart-labels").setAttribute("aria-pressed", !!chart?.dataLabels);
+    control("chart-stacked").setAttribute("aria-pressed", chart?.grouping === "stacked");
+    control("chart-stacked").disabled = reading || !["column", "bar"].includes(chart?.kind);
+    for (const axis of ["x", "y"]) control("axis-" + axis).value = chart?.[axis + "Title"] || "";
+    toolbar.querySelector(".chart-hint-label").hidden = !!chart;
     pivotFields();
     for (const id of ["chart-name", "chart-legend", "delete-chart", "chart-labels", "axis-x", "axis-y"])
-      control(id).disabled = !activeChart || reading;
-    toolbar.querySelector(".chart-hint").hidden = !!activeChart;
+      control(id).disabled = !chart || reading;
+    toolbar.querySelector(".chart-hint").hidden = !!chart;
     updateSummary();
     schedule();
   }
   function select(r, c, expand = false, scroll = true) {
-    activeChart = null;
+    activeDrawing = null;
     r = clamp(r, 0, 1048575);
     c = clamp(c, 0, 16383);
     if (r >= rows || c >= cols) size(r, c);
@@ -759,13 +667,21 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, calc
     yAt = rowAxis(sheet.rows || []);
     space.style.height = top + yAt(rows) + "px";
   }
-  async function editWorksheet(worksheet) {
+  const cursor = () => [startRow, startCol, row, col];
+  function restoreCursor(target, area) {
+    if (disposed || !area) return;
+    sheet = target;
+    [startRow, startCol, row, col] = area;
+    activeDrawing = null;
+  }
+  async function editWorksheet(worksheet, destination) {
     if (reading || !calculate || disposed) return;
     const current = sheet,
       previous = model.sheets,
       before = model.active,
       revision = recalcId,
-      selection = range();
+      selection = range(),
+      oldCursor = cursor();
     let title = control("sheet-title").value.trim();
     if (worksheet === "duplicate" && title === current.name) {
       let i = 2;
@@ -778,10 +694,17 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, calc
       } while (previous.some((s) => s.name.toLowerCase() === title.toLowerCase()));
     }
     if (worksheet === "rename" && current.name === title) return;
-    const clean = previous.map((s) => ({ ...s, drawings: s.drawings?.map(({ image, label, ...d }) => d) }));
+    const clean = previous.map((s) => ({
+      ...s,
+      drawings: s.drawings?.map(({ image, label, inserted, ...d }) => d),
+    }));
     try {
-      const result = await calculate(JSON.stringify({ ...model, sheets: clean, worksheet, selection, title }));
-      if (disposed || reading || revision !== recalcId || sheet !== current) return;
+      const result = await calculate(JSON.stringify({
+        ...model, sheets: clean, worksheet, selection, title,
+        targetRow: destination?.[0], targetColumn: destination?.[1],
+      }));
+      if (disposed || reading || revision !== recalcId || sheet !== current || result.unchanged) return;
+      if (destination && (!sameRange(cursor(), oldCursor) || document.activeElement === formula)) return;
       const sources = previous.slice();
       if (worksheet === "remove") sources.splice(before, 1);
       if (worksheet === "duplicate") sources.splice(before + 1, 0, current);
@@ -797,31 +720,46 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, calc
           d.id = prior.id;
           d.image = prior.image;
           d.label = prior.label;
+          d.inserted = prior.inserted;
         }
         let source = original.cells;
         if (original === current && worksheet === "deleteRows")
           source = source.filter((v) => v.row < selection[0] || v.row > selection[2]);
         if (original === current && worksheet === "deleteColumns")
           source = source.filter((v) => v.col < selection[1] || v.col > selection[3]);
+        const indices = destination && original === current
+          ? new Map(source.map((cell) => [key(cell.row, cell.col), cell]))
+          : null;
         for (const [j, c] of s.cells.entries()) {
-          const prior = source.length === s.cells.length ? source[j] : undefined;
+          // A range transfer can reorder the sparse cells, including across
+          // an overlapping destination. Their file IDs belong to the source.
+          const moved = indices && inRange(c.row, c.col, destination);
+          const prior = indices
+            ? indices.get(moved
+              ? key(c.row + selection[0] - destination[0], c.col + selection[1] - destination[1])
+              : key(c.row, c.col))
+            : source.length === s.cells.length ? source[j] : undefined;
           c.id = prior?.id;
           c.changed = !!prior?.changed || c.formula !== prior?.formula;
         }
       }
-      const apply = (sheets, active) => {
+      const apply = (sheets, active, area) => {
         model.sheets = sheets;
         model.active = active;
+        if (destination) restoreCursor(sheets[active], area);
       };
+      const label = destination
+        ? summary(worksheet === "copyRange" ? "复制单元格" : "移动单元格") + " → " + regionLabel(destination)
+        : summary(toolbar.querySelector('[data-worksheet="' + worksheet + '"]')?.textContent || "编辑工作表");
       change(
-        () => apply(result.sheets, result.active),
-        () => apply(previous, before),
-        { structure: true }
+        () => apply(result.sheets, result.active, destination),
+        () => apply(previous, before, oldCursor),
+        { structure: true, summary: label }
       );
       if (/Rows$|Columns$|^rename$/.test(worksheet)) select(selection[0], selection[1]);
       focus();
     } catch (error) {
-      notify(error.message);
+      if (!disposed && revision === recalcId) notify(error.message);
     }
   }
   for (const tool of toolbar.querySelectorAll("[data-worksheet]"))
@@ -844,7 +782,7 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, calc
   function refresh() {
     charts.clear();
     chartCache.clear();
-    if (!calculate) recalculate(model);
+    if (!calculate && !historical) recalculate(model, sheetStamp().localMillis);
     scheduleCalculation();
     const available = model.sheets.findIndex((s) => !s.hidden);
     if (!model.sheets[model.active] || model.sheets[model.active].hidden) model.active = Math.max(0, available);
@@ -855,7 +793,7 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, calc
       row = col = startRow = startCol = 0;
       grid.scrollLeft = grid.scrollTop = 0;
     }
-    if (!sheet.drawings?.includes(activeChart)) activeChart = null;
+    if (!sheet.drawings?.includes(activeDrawing)) activeDrawing = null;
     cells = new Map(sheet.cells.map((cell) => [key(cell.row, cell.col), cell]));
     merges = sheet.merges || [];
     size(row, col);
@@ -905,38 +843,38 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, calc
             model.sheets.pop();
             model.active = before;
           },
-          { structure: true }
+          { structure: true, summary: "添加工作表 · " + fresh.name }
         );
       };
       tabs.append(add);
     }
   }
-  function patch(values, styles = model.styles, structure = false) {
-    if (!values.length || reading) return;
+  function patch(values, styles = model.styles, structure = false, action = "编辑单元格", destination) {
+    if (!values.length || reading || disposed) return false;
     if (styles.length > 65536) return notify("单元格格式数量过多");
     const updates = new Map(values.map((cell) => [key(cell.row, cell.col), cell]));
     const target = sheet,
       previous = target.cells.filter((cell) => updates.has(key(cell.row, cell.col)));
-    const editedOwners = new Set(previous.filter((c) => c.formula).map((c) => address(c.row, c.col)));
-    for (const old of previous) {
-      const next = updates.get(key(old.row, old.col));
-      if (old.spill && old.spill !== next.spill) {
-        if (!editedOwners.has(old.spill)) return notify("请编辑动态数组左上角的 " + old.spill);
-      }
-    }
-    const oldStyles = model.styles;
-    const apply = (items, formats) => {
+    const oldStyles = model.styles,
+      oldCursor = cursor(),
+      oldCells = target.cells;
+    const apply = (items, formats, area) => {
       model.active = model.sheets.indexOf(target);
       model.styles = formats;
       target.cells = target.cells
         .filter((cell) => !updates.has(key(cell.row, cell.col)))
         .concat(items.filter((c) => !c.remove));
+      if (destination) restoreCursor(target, area);
     };
     change(
-      () => apply(values, styles),
-      () => apply(previous, oldStyles),
-      { structure, styleTable: oldStyles !== styles, areas: [{ page: target, ids: new Set(updates.keys()) }] }
+      () => apply(values, styles, destination),
+      () => apply(previous, oldStyles, oldCursor),
+      {
+        structure, styleLimit: oldStyles !== styles ? oldStyles.length : undefined, areas: [{ page: target, ids: new Set(updates.keys()) }],
+        summary: summary(action, destination),
+      }
     );
+    return target.cells !== oldCells;
   }
   function forSelection(fn) {
     const [a, b, d, e] = range();
@@ -968,12 +906,12 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, calc
         if (!ids.has(signature)) ids.set(signature, styles.push(next) - 1);
         remap.set(cacheKey, changes === null ? 0 : ids.get(signature));
       }
-      return { ...(cell || entry({}, r, c, "")), style: remap.get(cacheKey) };
+      return { ...(cell || { row: r, col: c, kind: "blank", value: "" }), style: remap.get(cacheKey) };
     });
     if (values)
       patch(
         values.filter((c) => c.style !== (cells.get(key(c.row, c.col))?.style || 0)),
-        styles
+        styles, false, "设置单元格格式"
       );
   }
   for (const button of toolbar.querySelectorAll("[data-property]"))
@@ -1022,7 +960,7 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, calc
       () => {
         target.merges = previous;
       },
-      { structure: true }
+      { structure: true, summary: summary(region ? "取消合并" : "合并单元格", region || [a, b, d, e]) }
     );
   };
   function aggregate(name) {
@@ -1049,39 +987,32 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, calc
     formula.focus();
     formula.setSelectionRange(formula.value.length - 1, formula.value.length - 1);
   };
-  function commitInput(batch) {
-    const styles = model.styles.slice(),
-      remap = new Map();
-    const changes = batch.map(([r, c, text]) => {
-      const old = cells.get(key(r, c)),
-        style = styleOf(old);
-      const item = entry(old, r, c, text, style.format);
-      if (style.format === "@") return item;
-      const date = dateSerial(text, !!model.date1904);
-      let format;
-      if (date !== undefined) {
-        item.kind = "number";
-        item.value = String(date);
-        format = "yyyy-mm-dd";
-      } else if (text.endsWith("%") && item.kind === "number" && !item.formula)
-        format = text.includes(".") ? "0.00%" : "0%";
-      if (format && (!style.format || style.format === "General")) {
-        const key = (old?.style || 0) + "." + format;
-        if (!remap.has(key)) {
-          const next = { ...style, format };
-          const id = styles.findIndex(
-            (s) =>
-              s.format === format &&
-              Object.keys(next).every((k) => s[k] === next[k]) &&
-              Object.keys(s).every((k) => s[k] === next[k])
-          );
-          remap.set(key, id < 0 ? styles.push(next) - 1 : id);
-        }
-        item.style = remap.get(key);
-      }
-      return item;
-    });
-    patch(changes, styles);
+  // Send only the sparse cells in the affected rectangle for an interactive
+  // edit. Formula shifting, automatic formats and spill checks stay in Wasm.
+  function editCells(action, label, options = {}, destination) {
+    if (reading || disposed) return false;
+    const entries = options.items
+      ? options.items.map(([r, c]) => cells.get(key(r, c)))
+      : forSelection((cell) => cell);
+    if (!entries) return false;
+    try {
+      const result = panelEdit("sheet", {
+        action, ...options, range: range(), date1904: model.date1904,
+        styles: model.styles, sheets: [{ name: sheet.name, cells: entries.filter(Boolean), merges }],
+      });
+      const styles = result.styles
+        ? model.styles.concat(result.styles.slice(model.styles.length))
+        : model.styles;
+      const changes = result.cells.map(cell => ({ ...cell, changed: true }));
+      return patch(changes, styles, action === "sort", label, destination);
+    } catch (error) {
+      notify(error.message);
+      return false;
+    }
+  }
+  function commitInput(items, destination) {
+    return editCells("input", destination ? "拖入文本" : items.length > 1 ? "粘贴" : "编辑单元格",
+      { items }, destination);
   }
   function commit() {
     if (!reading && formula.value !== currentText()) commitInput([[row, col, formula.value]]);
@@ -1123,26 +1054,7 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, calc
     }
   };
   function fillSelection(down) {
-    const [a, b, d, e] = range();
-    if (merges.some(([r, c, s, t]) => a <= s && b <= t && d >= r && e >= c))
-      return notify("请先取消合并单元格");
-    const batch = forSelection((old, r, c) => {
-      const y = down ? a : r,
-        x = down ? c : b;
-      if (x === c && y === r) return;
-      const base = cells.get(key(y, x));
-      if (!base) return old ? { row: r, col: c, remove: true } : null;
-      return {
-        ...base,
-        row: r,
-        col: c,
-        changed: true,
-        spill: "",
-        arrayRef: "",
-        formula: shiftFormula(base.formula || "", r - y, c - x),
-      };
-    });
-    if (batch) patch(batch.filter(Boolean));
+    editCells("fill", down ? "向下填充" : "向右填充", { down });
   }
   for (const n of toolbar.querySelectorAll("[data-fill]"))
     n.onclick = () => fillSelection(n.dataset.fill === "down");
@@ -1199,20 +1111,24 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, calc
         };
       });
 
-  function setList(field, next, chart) {
+  function setList(field, next, drawing, label, destination) {
     const target = sheet,
       prior = target[field] || [],
-      before = activeChart;
-    const apply = (value, active) => {
+      oldCursor = cursor(),
+      before = activeDrawing;
+    const apply = (value, active, area) => {
       model.active = model.sheets.indexOf(target);
       target[field] = value;
-      activeChart = active;
+      if (destination) restoreCursor(target, area);
+      activeDrawing = active;
     };
+    const action = { rows: "调整行高", columns: "调整列宽", rules: "条件格式", cells: "刷新透视表" };
     change(
-      () => apply(next, chart),
-      () => apply(prior, before),
-      { structure: field === "merges" || field === "cells" }
+      () => apply(next, drawing, destination),
+      () => apply(prior, before, oldCursor),
+      { structure: field === "merges" || field === "cells", summary: label || summary(action[field]) }
     );
+    return target[field] === next;
   }
   function setRule(kind) {
     if (reading) return;
@@ -1271,41 +1187,8 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, calc
   control("rule-bars").onclick = () => setRule("dataBar");
   control("rule-scale").onclick = () => setRule("colorScale");
   control("clear-rule").onclick = () => setRule("clear");
-  function sortRows(direction) {
-    if (reading) return;
-    const [a, b, d, e] = range();
-    if ((d - a + 1) * (e - b + 1) > 50000) return notify("请缩小选区");
-    if (merges.some(([r, c, y, x]) => r <= d && c <= e && y >= a && x >= b)) return notify("请先取消合并");
-    const list = Array.from({ length: d - a + 1 }, (_, i) => a + i);
-    const collate = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
-    list.sort((r, s) => {
-      const x = cells.get(key(r, b)),
-        y = cells.get(key(s, b));
-      if (!x?.value || !y?.value) return Number(!!y?.value) - Number(!!x?.value);
-      return (
-        direction *
-        (x.kind === "number" && y.kind === "number"
-          ? Number(x.value) - Number(y.value)
-          : collate.compare(x.value, y.value))
-      );
-    });
-    const items = [];
-    for (let r = a; r <= d; r++)
-      for (let c = b; c <= e; c++) {
-        const src = list[r - a],
-          v = cells.get(key(src, c));
-        if (v?.arrayRef || v?.spill) return notify("无法排序动态数组");
-        if (r !== src)
-          items.push(
-            v
-              ? { ...v, row: r, formula: shiftFormula(v.formula || "", r - src, 0) }
-              : { row: r, col: c, remove: true }
-          );
-      }
-    patch(items, model.styles, true);
-  }
-  control("ascending").onclick = () => sortRows(1);
-  control("descending").onclick = () => sortRows(-1);
+  control("ascending").onclick = () => editCells("sort", "按首列排序", { descending: false });
+  control("descending").onclick = () => editCells("sort", "按首列排序", { descending: true });
   function pivotFields() {
     const [a, b, d, e] = range(),
       count = e - b + 1;
@@ -1347,7 +1230,7 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, calc
         };
     if (!spec || spec.rowField === spec.columnField) return notify("行和列请选择不同字段");
     try {
-      const report = await calculate(calculationRequest({ pivot: spec, title }));
+      const report = await calculateValues(revision, { pivot: spec, title });
       if (disposed || reading || sheet !== current || revision !== recalcId) return;
       delete report.id;
       for (const c of report.cells) delete c.id;
@@ -1375,7 +1258,7 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, calc
             model.sheets.pop();
             model.active = before;
           },
-          { structure: true }
+          { structure: true, summary: "插入透视表 · " + title }
         );
     } catch (err) {
       notify("请检查透视表区域和字段。" + err.message);
@@ -1385,17 +1268,20 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, calc
   control("refresh-pivot").onclick = () => pivot(true);
   for (const axis of ["x", "y"])
     control("axis-" + axis).onchange = (e) => updateChart({ [axis + "Title"]: e.target.value });
-  control("chart-labels").onclick = () => updateChart({ dataLabels: !activeChart.chart.dataLabels });
+  control("chart-labels").onclick = () => updateChart({ dataLabels: !activeDrawing.chart.dataLabels });
   control("chart-stacked").onclick = () =>
-    updateChart({ grouping: activeChart.chart.grouping === "stacked" ? "standard" : "stacked" });
-  function editChart(next) {
-    if (reading) return;
+    updateChart({ grouping: activeDrawing.chart.grouping === "stacked" ? "standard" : "stacked" });
+  function editDrawing(next, action = "编辑", append = false, destination) {
+    if (reading || disposed) return false;
     const drawings = [...(sheet.drawings || [])];
-    const index = drawings.indexOf(activeChart);
+    const index = append ? -1 : drawings.indexOf(activeDrawing);
     if (index < 0 && next) drawings.push(next);
     else if (index >= 0) drawings.splice(index, 1, ...(next ? [next] : []));
-    else return;
-    setList("drawings", drawings, next);
+    else return false;
+    const item = next || activeDrawing;
+    const at = [item.row, item.col, item.row, item.col];
+    const label = summary((next ? action : "删除") + (item.chart ? "图表" : "图片"), at);
+    if (!setList("drawings", drawings, next, label, destination)) return false;
     if (next) {
       const x = offsets[next.col] + ((next.offsetX || 0) * 4) / 3;
       const y = yAt(next.row) + ((next.offsetY || 0) * 4) / 3;
@@ -1411,16 +1297,17 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, calc
       );
     }
     focus();
+    return true;
   }
   const updateChart = (patch) =>
-    activeChart && editChart({ ...activeChart, chart: { ...activeChart.chart, ...patch } });
+    activeDrawing?.chart && editDrawing({ ...activeDrawing, chart: { ...activeDrawing.chart, ...patch } });
   for (const button of toolbar.querySelectorAll("[data-kind]"))
     button.onclick = () => {
       const kind = button.dataset.kind;
-      if (activeChart) return updateChart({ kind });
+      if (activeDrawing?.chart) return updateChart({ kind });
       const [a, b, , e] = range();
       try {
-        editChart({
+        editDrawing({
           row: a,
           col: e < 16378 ? e + 1 : b,
           width: 342,
@@ -1428,7 +1315,7 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, calc
           offsetX: 8,
           offsetY: 5,
           chart: bindChart(sheet, range(), cells, kind),
-        });
+        }, "插入", true);
       } catch (error) {
         notify(error.message);
       }
@@ -1437,12 +1324,12 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, calc
   control("chart-name").onkeydown = (e) => {
     if (e.key === "Enter") focus();
     if (e.key === "Escape") {
-      e.target.value = activeChart?.chart.title || "";
+      e.target.value = activeDrawing?.chart?.title || "";
       focus();
     }
   };
-  control("chart-legend").onclick = () => updateChart({ legend: !activeChart.chart.legend });
-  control("delete-chart").onclick = () => editChart(null);
+  control("chart-legend").onclick = () => updateChart({ legend: !activeDrawing.chart.legend });
+  control("delete-chart").onclick = () => editDrawing(null);
   function resize(column, index, px) {
     if (reading) return;
     if (column) {
@@ -1506,6 +1393,57 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, calc
       false
     );
   }
+  function gridPoint(clientX, clientY) {
+    if (reading || disposed || !Number.isFinite(clientX) || !Number.isFinite(clientY)) return;
+    const rect = grid.getBoundingClientRect();
+    const x = clientX - rect.left, y = clientY - rect.top;
+    if (x < left || y < top || x >= grid.clientWidth || y >= grid.clientHeight) return;
+    return { x: x + grid.scrollLeft - left, y: y + grid.scrollTop - top };
+  }
+  function dropCell(x, y) {
+    if (picking || (document.activeElement === formula && formula.value !== currentText())) return;
+    const p = gridPoint(x, y);
+    if (!p) return;
+    const r = rowAt(p.y), c = columnAt(p.x);
+    return box(r, c)?.slice(0, 2) || [r, c];
+  }
+  function showTarget(bounds, copy = true) {
+    if (!bounds && !preview) return;
+    if (bounds && sameRange(bounds, preview?.bounds) && copy === preview.copy) return;
+    preview = bounds ? { bounds, copy } : null;
+    updateSummary();
+    schedule();
+  }
+  function borderGrip(event) {
+    if (!calculate || activeDrawing || event.shiftKey || event.pointerType === "touch") return;
+    const p = gridPoint(event.clientX, event.clientY);
+    if (!p) return;
+    const [a, b, d, e] = range();
+    if (a === d && b === e && (!selected() || box(a, b))) return;
+    const x = p.x - offsets[b], y = p.y - yAt(a);
+    const width = offsets[e + 1] - offsets[b], height = yAt(d + 1) - yAt(a);
+    const edge = 3.5;
+    if (x < -edge || y < -edge || x > width + edge || y > height + edge) return;
+    if (x > edge && x < width - edge && y > edge && y < height - edge) return;
+    // Sample just inside the edge so releasing on an exact grid line
+    // doesn't shift a row or column perpendicular to the drag.
+    const insetX = x <= edge ? 4 : x >= width - edge ? -4 : 0;
+    const insetY = y <= edge ? 4 : y >= height - edge ? -4 : 0;
+    return {
+      insetX, insetY, grabRow: rowAt(p.y + insetY), grabCol: columnAt(p.x + insetX),
+      source: [a, b, d, e], sheet, revision: recalcId, x: event.clientX, y: event.clientY,
+    };
+  }
+  function transferTarget(op, event) {
+    if (op.sheet !== sheet || op.revision !== recalcId || !sameRange(op.source, range())) return;
+    if (Math.hypot(event.clientX - op.x, event.clientY - op.y) < 4) return;
+    const p = gridPoint(event.clientX, event.clientY);
+    if (!p) return;
+    const dr = rowAt(p.y + op.insetY) - op.grabRow, dc = columnAt(p.x + op.insetX) - op.grabCol;
+    const [a, b, d, e] = op.source;
+    if ((!dr && !dc) || a + dr < 0 || b + dc < 0 || d + dr >= 1048576 || e + dc >= 16384) return;
+    return [a + dr, b + dc, d + dr, e + dc];
+  }
   function pointFormula(event) {
     const rect = grid.getBoundingClientRect();
     const r = rowAt(event.clientY - rect.top + grid.scrollTop - top);
@@ -1545,15 +1483,15 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, calc
         return;
       }
     }
-    const picture = e.target.closest(".sheet-chart");
+    const picture = e.target.closest("[data-drawing]");
     const header = e.target.closest(".grid-title");
     if (picture) {
       focus();
-      activeChart = sheet.drawings[+picture.dataset.chart];
-      if (!reading) tab("chart");
+      activeDrawing = sheet.drawings[+picture.dataset.drawing];
+      if (!reading && activeDrawing.chart) tab("chart");
       position();
       if (!reading) {
-        drag = { node: picture, x: e.clientX, y: e.clientY, item: activeChart };
+        drag = { node: picture, x: e.clientX, y: e.clientY, item: activeDrawing, revision: recalcId };
         grid.setPointerCapture(e.pointerId);
       }
       return;
@@ -1597,6 +1535,13 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, calc
     }
     if (!e.target.closest(".grid-cell")) return;
     focus();
+    const grip = borderGrip(e);
+    if (grip) {
+      e.preventDefault();
+      drag = grip;
+      grid.setPointerCapture(e.pointerId);
+      return;
+    }
     point(e, e.shiftKey);
     if (e.pointerType === "mouse") {
       dragging = true;
@@ -1609,11 +1554,19 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, calc
       return;
     }
     if (dragging) point(e, true);
-    if (!drag) return;
+    if (!drag) {
+      const cell = e.target.closest(".grid-cell");
+      if (!dragging && cell) cell.style.cursor = borderGrip(e) ? (copyDrag(e) ? "copy" : "move") : "";
+      return;
+    }
+    if (drag.source) {
+      showTarget(transferTarget(drag, e), copyDrag(e));
+      return;
+    }
     const dx = e.clientX - drag.x,
       dy = e.clientY - drag.y;
     if (drag.item) {
-      const el = grid.querySelector(".sheet-chart.selected") || drag.node;
+      const el = grid.querySelector(".sheet-art.selected") || drag.node;
       el.style.transform = "translate(" + dx + "px," + dy + "px)";
     } else
       info.textContent =
@@ -1623,6 +1576,15 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, calc
     if (!drag) return;
     const op = drag;
     drag = null;
+    if (op.source) {
+      showTarget(null);
+      const target = transferTarget(op, e);
+      if (!target) return;
+      const [r, c, endR, endC] = target;
+      if ((endR - r + 1) * (endC - c + 1) > 50000) return notify("请缩小选区后再试");
+      void editWorksheet(copyDrag(e) ? "copyRange" : "moveRange", target);
+      return;
+    }
     const dx = e.clientX - op.x,
       dy = e.clientY - op.y;
     if (Math.abs(dx) + Math.abs(dy) < 3) {
@@ -1630,15 +1592,27 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, calc
       return;
     }
     if (op.item) {
+      if (op.item !== activeDrawing || op.revision !== recalcId || !gridPoint(e.clientX, e.clientY)) {
+        schedule();
+        return;
+      }
       const x = Math.max(0, offsets[op.item.col] + ((op.item.offsetX || 0) * 4) / 3 + dx);
       const y = Math.max(0, yAt(op.item.row) + ((op.item.offsetY || 0) * 4) / 3 + dy);
       const col = columnAt(x),
         row = rowAt(y);
-      editChart({ ...op.item, row, col, offsetX: (x - offsets[col]) * 0.75, offsetY: (y - yAt(row)) * 0.75 });
+      const copy = copyDrag(e);
+      editDrawing(
+        { ...op.item, row, col, offsetX: (x - offsets[col]) * 0.75, offsetY: (y - yAt(row)) * 0.75 },
+        copy ? "复制" : "移动", copy, [row, col, row, col]
+      );
     } else resize(op.column, op.index, op.base + (op.column ? dx : dy));
   };
   grid.onlostpointercapture = () => {
     dragging = false;
+    if (drag) {
+      showTarget(null);
+      schedule();
+    }
     drag = null;
     picking = null;
   };
@@ -1655,6 +1629,13 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, calc
   };
   grid.onscroll = schedule;
   grid.onkeydown = (event) => {
+    if (drag && event.key === "Escape") {
+      event.preventDefault();
+      drag = null;
+      showTarget(null);
+      position();
+      return;
+    }
     const ctrl = event.ctrlKey || event.metaKey;
     const name = event.key.toLowerCase();
     if (ctrl && name === "g") {
@@ -1674,18 +1655,18 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, calc
       }
       return;
     }
-    if (activeChart) {
+    if (activeDrawing) {
       if (event.key === "Escape") {
-        activeChart = null;
+        activeDrawing = null;
         position();
         return;
       }
       if (!reading && (event.key === "Delete" || event.key === "Backspace")) {
         event.preventDefault();
-        editChart(null);
+        editDrawing(null);
         return;
       }
-      if (!reading && event.key === "F2") {
+      if (!reading && activeDrawing.chart && event.key === "F2") {
         control("chart-name").select();
         return;
       }
@@ -1712,8 +1693,7 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, calc
     if (reading || event.ctrlKey || event.metaKey || event.altKey) return;
     if (event.key === "Delete" || event.key === "Backspace") {
       event.preventDefault();
-      const changes = forSelection((cell, r, c) => entry(cell, r, c, ""));
-      if (changes) patch(changes);
+      editCells("clear", "清除内容");
     } else if (event.key === "F2" || event.key === "Process" || event.key.length === 1) {
       formula.focus();
       formula.select();
@@ -1732,28 +1712,80 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, calc
     e.preventDefault();
     e.clipboardData.setData("text/plain", lines.join("\n"));
   };
-  grid.onpaste = (e) => {
-    if (reading) return;
-    e.preventDefault();
-    const items = [],
-      str = e.clipboardData.getData("text/plain").replace(/\r\n?/g, "\n").replace(/\n$/, "");
-    let r = row;
+  function pasteText(text, firstRow, firstCol, dropped = false) {
+    const items = [], str = text.replace(/\r\n?/g, "\n").replace(/\n$/, "");
+    let r = firstRow, right = firstCol;
     for (const line of str.split("\n")) {
-      let c = col;
+      let c = firstCol;
       for (const value of line.split("\t")) {
-        if (items.length >= 50000 || r >= 1048576 || c >= 16384) return notify("粘贴区域过大");
+        if (items.length >= 50000 || r >= 1048576 || c >= 16384) {
+          notify("粘贴区域过大");
+          return false;
+        }
         items.push([r, c, value]);
+        right = Math.max(right, c);
         c++;
       }
       r++;
     }
-    commitInput(items);
+    return !!commitInput(items, dropped ? [firstRow, firstCol, r - 1, right] : undefined);
+  }
+  grid.onpaste = (e) => {
+    if (reading) return;
+    e.preventDefault();
+    pasteText(e.clipboardData.getData("text/plain"), row, col);
   };
+  grid.ondragover = (e) => {
+    if (reading || drag) return;
+    const types = e.dataTransfer.types;
+    const supported = types.includes("Files")
+      ? [...e.dataTransfer.items].some((item) => ["image/png", "image/jpeg"].includes(item.type))
+      : types.includes("text/plain") || types.includes("text/uri-list");
+    const at = supported && dropCell(e.clientX, e.clientY);
+    showTarget(at && (box(...at) || [...at, ...at]));
+  };
+  grid.ondragleave = (e) => {
+    if (!grid.contains(e.relatedTarget)) showTarget(null);
+  };
+  grid.ondrop = () => showTarget(null);
+
+  function dropText(text, clientX, clientY) {
+    showTarget(null);
+    const at = dropCell(clientX, clientY);
+    if (!at || !text || text.includes("\0")) return false;
+    focus();
+    return pasteText(text, ...at, true);
+  }
+  async function dropImage(file, clientX, clientY) {
+    showTarget(null);
+    const at = dropCell(clientX, clientY), current = sheet, revision = recalcId;
+    if (!at) return false;
+    try {
+      const { src, width, height } = await readOfficeImage(file);
+      if (disposed || current !== sheet || revision !== recalcId || !sameRange(at, dropCell(clientX, clientY)))
+        return false;
+      const scale = Math.min(0.75, 360 / width, 240 / height);
+      return editDrawing({
+        row: at[0], col: at[1], label: file.name || "图片", image: src, inserted: true,
+        width: width * scale, height: height * scale,
+      }, "拖入", true, [...at, ...at]);
+    } catch (error) {
+      if (!disposed && current === sheet) notify(error.message);
+      return false;
+    }
+  }
   const observer = new ResizeObserver(schedule);
   observer.observe(grid);
   refresh();
   return {
     refresh,
+    dropText,
+    dropImage,
+    canDropAt: (x, y) => !!dropCell(x, y),
+    position: () => ({ row, column: col }),
+    goTo({ row, column }) {
+      if (!disposed && Number.isInteger(row) && Number.isInteger(column)) select(row, column);
+    },
     destroy() {
       disposed = true;
       clearTimeout(timer);

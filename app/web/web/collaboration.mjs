@@ -18,7 +18,7 @@ function displayTime(value) {
   return Number.isFinite(time) ? timestamp.format(time) : value || "";
 }
 
-export function createCollaboration({ call, apply, save, editor, focus, updateAssistant, invite }) {
+export function createCollaboration({ call, apply, save, editor, focus, updateAssistant, invite, previewPanel }) {
   const toggle = $("collab-open"), panel = $("collaboration");
   const note = $("co-note"), ref = $("co-ref"), status = $("co-status");
   const preview = $("co-preview"), hint = status.textContent;
@@ -37,7 +37,8 @@ export function createCollaboration({ call, apply, save, editor, focus, updateAs
     toggle.disabled = locked;
     $("co-compose").hidden = ctx.reading;
     $("co-rename").hidden = ctx.reading;
-    $("co-division").hidden = ctx.reading || !snapshot;
+    $("co-division").hidden = ctx.family !== "text" || ctx.reading || !snapshot;
+    $("co-save").title = "下载 ." + ctx.format + " 协作稿，保留署名和修订历史";
     $("co-return").disabled = !snapshot?.taken;
     $("co-rename").disabled = !snapshot;
     $("co-verify").disabled = !ref.value.trim();
@@ -50,12 +51,15 @@ export function createCollaboration({ call, apply, save, editor, focus, updateAs
     $("co-name").textContent = $("co-name").title = view.name;
     const mine = view.authors.find(a => a.id === view.active).pending;
     const ai = view.authors.find(a => a.id === "ai")?.pending ?? 0;
+    const others = view.authors.filter(a => a.id !== view.active && a.id !== "ai")
+      .reduce((count, author) => count + author.pending, 0);
     $("co-pending").textContent = ai ? `待提交 ${mine} 项 · AI ${ai} 项`
       : mine ? `待提交 ${mine} 项` : "暂无待提交的修改";
+    if (others) $("co-pending").textContent = "待提交 " + (mine + ai + others) + " 项";
     $("co-commit").disabled = !mine;
-    $("co-all").disabled = !mine && !ai;
+    $("co-all").disabled = !mine && !ai && !others;
     $("co-ai-commit").hidden = !ai;
-    $("co-invite").hidden = !!ai;
+    $("co-invite").hidden = editor().family !== "text" || !!ai;
     $("co-area-label").textContent = view.division || "当前段落分工";
     updateAssistant();
     const log = JSON.stringify(view.commits);
@@ -86,6 +90,7 @@ export function createCollaboration({ call, apply, save, editor, focus, updateAs
   function request(action, value = "", message = "", cue = "") {
     const owner = repo;
     const args = { value, note: message, cue, repo, time: new Date().toISOString() };
+    if (action === "restore" && editor().family !== "text") args.expected = previewItem?.version;
     return call("collaboration", action, [], JSON.stringify(args), () => {
       if (owner !== repo) return false;
       const ctx = editor();
@@ -109,6 +114,8 @@ export function createCollaboration({ call, apply, save, editor, focus, updateAs
       repo = "r" + crypto.randomUUID();
       snapshot = previousLog = previewItem = undefined;
       note.value = ref.value = "";
+      $("co-history").replaceChildren();
+      $("co-pending").textContent = $("co-head").textContent = "";
       $("co-cue").open = false;
       if (preview.open) preview.close();
       setStatus();
@@ -180,7 +187,7 @@ export function createCollaboration({ call, apply, save, editor, focus, updateAs
         withNote ? ref.value.trim() : "");
       if (owner !== repo) return;
       const next = JSON.parse(result.source);
-      if (!result.generation) throw Error("请在可编辑的工作稿上重试。");
+      if (editor().family === "text" && !result.generation) throw Error("请在可编辑的工作稿上重试。");
       // The editor remains authoritative for both caret and history. A commit
       // with no visible edit still advances its metadata save point.
       render(next);
@@ -210,7 +217,16 @@ export function createCollaboration({ call, apply, save, editor, focus, updateAs
   // A version is always viewed outside the live editor. No caret, selection,
   // pending change or pagination state is overwritten by historical content.
   const text = $("co-text"), address = $("co-address"), compare = $("co-compare");
-  const previewStatus = $("co-preview-status");
+  const previewStatus = $("co-preview-status"), canvas = $("co-model");
+  let disposePreview;
+  function clearPreview() {
+    disposePreview?.();
+    disposePreview = undefined;
+    canvas.hidden = true;
+    text.hidden = false;
+    preview.classList.remove("co-visual");
+  }
+  preview.addEventListener("close", clearPreview);
   async function inspect(action, value) {
     if (reading) return;
     const owner = repo;
@@ -221,7 +237,7 @@ export function createCollaboration({ call, apply, save, editor, focus, updateAs
       const data = JSON.parse(result.source);
       if (!data.ok) throw Error(data.message || "无法读取该版本。");
       const item = action === "show" ? data.commits.find(c => c.id === value) : undefined;
-      previewItem = { item, text: data.preview, ref: data.ref, plain: data.plain !== false };
+      previewItem = { item, text: data.preview, ref: data.ref, version: data.version, plain: data.plain !== false };
       const title = item ? item.id + " · " + (item.name || "初稿") : "引用预览";
       $("co-preview-title").textContent = title;
       $("co-description").textContent = item?.note || (item?.parent
@@ -229,7 +245,8 @@ export function createCollaboration({ call, apply, save, editor, focus, updateAs
         : item ? "初始版本" : "引用内容来自已提交的版本。");
       $("co-links").replaceChildren();
       for (const cue of item?.cues ?? []) {
-        const link = node("button", "查看引用 · " + (cue.description || cue.ref), "co-link");
+        const target = cue.ref.match(/\/(C\d+)(?:#.*)?$/)?.[1];
+        const link = node("button", "查看引用 · " + (cue.description || target || cue.ref), "co-link");
         link.title = cue.ref;
         link.onclick = () => inspect("cue", cue.ref);
         $("co-links").append(link);
@@ -237,11 +254,18 @@ export function createCollaboration({ call, apply, save, editor, focus, updateAs
       $("co-restore").hidden = !item;
       // Recovered snapshots have no stable address for a citation.
       address.parentElement.hidden = $("co-cite").hidden = !data.ref;
-      compare.hidden = !item?.parent;
+      compare.hidden = !item?.parent || editor().family !== "text";
       compare.setAttribute("aria-pressed", false);
       compare.textContent = "对比上一版";
+      clearPreview();
       showOriginal();
       if (!preview.open) preview.showModal();
+      if (result.previewModel) {
+        preview.classList.add("co-visual");
+        canvas.hidden = false;
+        text.hidden = true;
+        disposePreview = previewPanel(canvas, result);
+      }
     } catch (error) {
       if (preview.open) previewStatus.textContent = error.message;
       else setStatus(error.message, true);

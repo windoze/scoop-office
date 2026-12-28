@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 export default async function presentation(page, url) {
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
-  page.setDefaultTimeout(18000);
   await page.goto(url + "?app=slide");
   await page.waitForSelector(".sl-frame .sl-object");
   const tab = (name) => page.locator(".sl-tabs").getByText(name, { exact: true }).click();

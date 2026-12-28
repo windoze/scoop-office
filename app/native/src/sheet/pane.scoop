@@ -1,5 +1,6 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
+import scoop.document.editor.*
 import scoop.graphics.text.FontCollection
 import scoop.document.view.PrintDocument
 
@@ -71,6 +72,8 @@ internal class SheetPane(val bridge: OfficeBridge, initial: XlsxWorkbook) : Offi
     var scrollInset = 0.0
     public override val history: SaveHistory get() = book.history
     val p: SheetPage get() = book.page
+    public override val position: OfficePosition
+        get() = OfficePosition(book.active, p.cursor.row, p.cursor.column)
     var draft: FormulaPad? = None
     var target = SheetInput.Cell
     val addressing: Boolean get() = target == SheetInput.Address
@@ -79,12 +82,34 @@ internal class SheetPane(val bridge: OfficeBridge, initial: XlsxWorkbook) : Offi
     var redraw: () -> Unit = {}
     init {
         book.reading = bridge.reading
+        book.onRevision = Some(
+            { actor, summary, saved ->
+                bridge.recordRevision(actor, summary, OfficeFile.Workbook(saved), position)
+            }
+        )
+        bridge.restoreRevision = { file, at ->
+            when (file) {
+                case Workbook(val saved) -> restore(saved, at)
+                case _ -> false
+            }
+        }
         bridge.commitDraft = {
             if (draft?.range != None) {
                 finish()
                 redraw()
             }
         }
+    }
+    private fun restore(saved: XlsxWorkbook, at: OfficePosition): Boolean {
+        if (book.reading || bridge.reading || sheetComposing(draft)) return false
+        finish()
+        val before = history.currentPoint
+        change { val _ = book.restore(saved, at) }
+        if (before === history.currentPoint) return false
+        firstTab = book.active
+        revision += 1L
+        redraw()
+        return true
     }
     public override fun view(): View = element(
         this, { props, scope -> SheetElement(props, scope) },
@@ -119,8 +144,10 @@ internal class SheetPane(val bridge: OfficeBridge, initial: XlsxWorkbook) : Offi
     public override fun close() {
         book.revoke()
         book.reading = true
+        book.onRevision = None
         draft = None
         bridge.commitDraft = {}
+        bridge.restoreRevision = { _, _ -> false }
         redraw = {}
     }
     fun change(command: () -> Unit) {
@@ -182,7 +209,10 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
     private var frame: SheetFrame? = None
     private var picking: XlsxAddress? = None
     private var pickedRange = ByteRange(0L, 0L)
-    private var chartDrag: Point? = None
+    private var drag: SheetRangeDrag? = None
+    private var dragPoint: Point? = None
+    private var copyDrag = false
+    private var drops: DropArea? = None
     private var selecting = false
     private var fieldDrag = false
     private var resizing: SheetResize? = None
@@ -207,7 +237,11 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
                             if (scope.isMounted) scope.requestLayout()
                         }
 
-                        case Pointer(InputPointerEvent.Cancelled(_, _)) -> cancelDrag()
+                        case Pointer(InputPointerEvent.Cancelled(_, _)) -> {
+                            cancelDrag()
+                            if (scope.isMounted) scope.requestLayout()
+                        }
+
                         case _ -> Unit
                     }
                 }
@@ -215,10 +249,29 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
         area = Some(target)
         scope.routeChildren(target)
         target.scope.defaultAction = { ctx, event -> if (handle(ctx, event)) ctx.consume() }
+        val bridge = state.bridge
+        bridge.canDropAt = { point -> dropCell(point) != None }
+        bridge.dropText = { point, text -> drop(point) { cell -> book.paste(text, Some(cell)) } }
+        bridge.dropImage = { point, bytes ->
+            drop(point) { cell -> book.insertImage(sheetPicture(cell, bytes)) }
+        }
+        drops = officePaneDrops(scope, target, bridge) { point ->
+            val cell = dropCell(point)
+            val owner = p
+            val version = book.history.currentPoint
+            val valid: () -> Boolean = {
+                p === owner && version === book.history.currentPoint && dropCell(point) == cell
+            }
+            valid
+        }
         state.redraw = { update() }
     }
     public override fun onUnmount() {
         state.redraw = {}
+        state.bridge.canDropAt = { _ -> false }
+        state.bridge.dropText = { _, _ -> false }
+        state.bridge.dropImage = { _, _ -> false }
+        drops = None
         connection = None
         frame = None
         state.scrolling.drawing = None
@@ -228,9 +281,27 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
         painter.clear()
     }
 
+    private fun dropCell(point: Point): XlsxAddress? {
+        if (state.draft?.range != None || state.bridge.reading) return None
+        val layout = frame ?: return None
+        return layout.dropCell(point)
+    }
+
+    private fun drop(point: Point, edit: (XlsxAddress) -> Unit): Boolean {
+        val cell = dropCell(point) ?: return false
+        cancelDrag()
+        val before = book.history.currentPoint
+        state.change { edit(cell) }
+        if (before === book.history.currentPoint) return false
+        area?.requestFocus()
+        update()
+        return true
+    }
+
     private fun cancelDrag() {
         picking = None
-        chartDrag = None
+        drag = None
+        dragPoint = None
         selecting = false
         resizing = None
         fieldDrag = false
@@ -346,6 +417,10 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
         if (!go) p.step(rows, columns)
     }
     private fun command(cmd: TextEditCommand) {
+        if (cmd == TextEditCommand.Cancel && drag?.source != None) {
+            cancelDrag()
+            return
+        }
         val clipboard = scope.nativeWindow.clipboard
         when (state.draft) {
             case Some(val field) -> {
@@ -611,18 +686,22 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
             for (j in 0L..<p.info.drawings.size) {
                 val i = p.info.drawings.size - 1L - j
                 val d = p.info.drawings[i]
-                if (d.chart?.kind == None) continue
+                if (d.chart?.kind == None && d.item.kind != "image") continue
                 val b = f.art(d)
                 if (!b.contains(at)) continue
                 p.chartIndex = i
                 if (!book.reading) {
-                    ribbon.tab = 4L
-                    if (clicks >= 2)
+                    if (d.chart?.kind != None) ribbon.tab = 4L
+                    if (clicks >= 2 && d.chart?.kind != None)
                         state.begin(SheetInput.Title, d.chart!!.title, true)
                     else
-                        chartDrag = Some(Point(at.x - b.x, at.y - b.y))
+                        drag = f.beginDrawingDrag(at)
                 }
                 return
+            }
+            if (!expand && clicks == 1) {
+                drag = f.beginRangeDrag(at)
+                if (drag?.source != None) return
             }
             p.select(f.row(at.y), f.column(at.x), expand)
             if (clicks >= 2 && !book.reading)
@@ -654,18 +733,23 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
                 InputPointerEvent.Button(val ptr, MouseButton.Left, val button, val count)
             ) -> {
                 if (button == ElementState.Released) {
-                    val drag = chartDrag
-                    if (drag?.x != None) {
-                        val pos = ctx.localPosition
-                        if (pos?.x != None)
-                            state
-                                .change {
-                                    book
-                                        .moveChart(
-                                            f.row(pos!!.y - drag!!.y + 0.5),
-                                            f.column(pos!!.x - drag!!.x + 0.5)
-                                        )
-                                }
+                    val gesture = drag
+                    val pos = ctx.localPosition
+                    val copy = officeCopyDrag(ptr.state.modifiers)
+                    if (gesture?.source != None) {
+                        if (pos != None) {
+                            val dest = gesture!!.target(f, pos!!)
+                            if (dest != None)
+                                state
+                                    .change {
+                                        val r = dest!!.row
+                                        val c = dest!!.column
+                                        if (gesture!!.drawing >= 0L)
+                                            book.moveDrawing(r, c, copy)
+                                        else
+                                            book.transfer(XlsxAddress(r, c), copy)
+                                    }
+                        }
                     } else if (picking ==
                         None &&
                         !selecting &&
@@ -695,9 +779,14 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
                 }
             }
 
-            case Pointer(InputPointerEvent.Moved(_)) -> {
+            case Pointer(InputPointerEvent.Moved(val ptr)) -> {
                 val at = ctx.localPosition ?: return false
-                if (picking != None)
+                if (drag?.source != None) {
+                    dragPoint = Some(at)
+                    copyDrag = officeCopyDrag(ptr.state.modifiers)
+                    scope.requestLayout()
+                    return true
+                } else if (picking != None)
                     reference(f, at)
                 else if (selecting)
                     p.select(f.row(at.y), f.column(at.x), true)
@@ -800,7 +889,7 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
             if (book.active < state.firstTab || book.active >= f.visibleEnd)
                 state.firstTab = book.active
         }
-        update(reveal = resizing?.index == None && !fieldDrag)
+        update(reveal = resizing?.index == None && !fieldDrag && drag?.source == None)
         return true
     }
 
@@ -823,6 +912,25 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
         } else
             initial
         frame = Some(layout)
+        when (dragPoint) {
+            case Some(val at) -> {
+                val bounds = drag!!.target(layout, at)
+                if (bounds != None) layout.drop = Some(SheetDropMark(bounds!!, copyDrag))
+            }
+
+            case None -> {
+                val point = (drops?.hover ?: None)?.position
+                if (point != None) {
+                    val cell = dropCell(point!!)
+                    if (cell != None) {
+                        val row = cell!!.row
+                        val col = cell!!.column
+                        val target = p.merge(row, col) ?: XlsxMerge(row, col, row, col)
+                        layout.drop = Some(SheetDropMark(target, true))
+                    }
+                }
+            }
+        }
         val field = when (state.draft) {
             case Some(val pad) ->
                 Some(

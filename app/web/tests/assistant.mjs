@@ -1,3 +1,4 @@
+import { testConnection } from "./probe.mjs";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 
@@ -14,13 +15,16 @@ export default async function assistant(page, url) {
   const service = createServer(async (req, res) => {
     res.setHeader("Access-Control-Allow-Origin", new URL(url).origin);
     res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type");
+    res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Api-Key");
     if (req.method === "OPTIONS") return res.writeHead(204).end();
     let raw = "";
     for await (const chunk of req) raw += chunk;
     const body = JSON.parse(raw);
     requests.push(body);
-    if (req.headers.authorization !== "Bearer local-replay") return res.writeHead(401).end();
+    const accepted = body.model === "api-key-test"
+      ? req.headers["x-api-key"] === "local-replay" && !req.headers.authorization
+      : req.headers.authorization === "Bearer local-replay" && !req.headers["x-api-key"];
+    if (!accepted) return res.writeHead(401).end();
     const last = body.messages.at(-1);
     if (last.content === "模拟故障") return res.writeHead(503).end();
     res.writeHead(200, { "Content-Type":"text/event-stream" });
@@ -31,11 +35,12 @@ export default async function assistant(page, url) {
       event({ tool_calls:[{index:0, id:name, type:"function", function:{ name, arguments:text.slice(0, 3) }}] });
       event({ tool_calls:[{index:0, function:{arguments:text.slice(3)}}] }, "tool_calls");
     }
-    if (last.content === "等待") {
+    if (last.content === "等待" || body.model === "slow-test") {
       event({ content:"尚未结束" });
       return;
     }
-    if (last.content === "对，写个大纲") tool("doc_read", {});
+    if (body.model === "unexpected-call") tool("doc_read", {});
+    else if (last.content === "对，写个大纲") tool("doc_read", {});
     else if (last.content === "看看选区") tool("doc_read", { view:"selection" });
     else if (last.content === "协作状态") tool("doc_activity", {});
     else if (last.tool_call_id === "doc_read" && JSON.parse(last.content).opening) {
@@ -50,7 +55,7 @@ export default async function assistant(page, url) {
   const locator = selector => page.locator(selector);
   const field = id => locator("#" + id);
   const click = id => field(id).click();
-  const wait = predicate => page.waitForFunction(predicate, null, { timeout: 15000 });
+  const wait = predicate => page.waitForFunction(predicate, null);
   const keys = key => page.keyboard.press(key);
   async function send(question) {
     await field("ai-input").fill(question);
@@ -103,8 +108,50 @@ export default async function assistant(page, url) {
     await field("ai-model").fill("local-test");
     await field("ai-key").fill("local-replay");
     await page.locator('#ai-protocol input[value="openai-chat"]').check();
+    const saved = () => page.evaluate(() => JSON.stringify(localStorage));
+    const previous = await saved();
+    await testConnection(page, "success");
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].stream, true);
+    assert.equal(requests[0].messages.length, 1);
+    assert.equal(requests[0].messages[0].role, "user");
+    assert.equal(requests[0].messages[0].content, "请只回复 OK。");
+    assert(!requests[0].tools?.length);
+    assert(!JSON.stringify(requests).includes(title));
+    assert(!JSON.stringify(requests).includes(selected));
+    await field("ai-key").fill("invalid");
+    assert.equal(await field("ai-test-status").getAttribute("data-state"), "");
+    await testConnection(page, "error");
+    assert.match(await field("ai-test-status").innerText(), /401/);
+    await field("ai-key").fill("local-replay");
+    await field("ai-model").fill("unexpected-call");
+    await testConnection(page, "error");
+    assert.equal(requests.length, 3);
+    await field("ai-model").fill("api-key-test");
+    await page.locator('#ai-auth input[value="x-api-key"]').check();
+    await testConnection(page, "success");
+    await page.locator('#ai-auth input[value="bearer"]').check();
+    assert.equal(await read(), documentText);
+    await field("ai-model").fill("slow-test");
+    const startStreamingProbe = async () => {
+      const response = page.waitForResponse(r =>
+        r.request().method() === "POST" && r.url().endsWith("/chat/completions"));
+      await click("ai-test");
+      assert.equal((await response).status(), 200);
+      assert.equal(await field("ai-test-status").getAttribute("data-state"), "pending");
+    };
+    await startStreamingProbe();
+    await click("ai-test");
+    assert.equal(await field("ai-test-status").getAttribute("data-state"), "");
+    await startStreamingProbe();
+    await field("ai-model").fill("local-test");
+    assert.equal(await field("ai-test").innerText(), "测试连接");
+    assert.equal(await saved(), previous);
+    assert.equal(await field("ai-history").locator("*").count(), 0);
+    const beforeApply = requests.length;
     await click("ai-apply");
-    assert.equal(requests.length, 0);
+    assert.equal(requests.length, beforeApply);
+    requests.length = 0;
     assert.match(await field("ai-author-scope").innerText(), /诸葛亮/);
     await send("对，写个大纲");
     await locator(".peer-name").filter({ hasText:"AI 助手" }).waitFor();

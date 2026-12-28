@@ -1,4 +1,4 @@
-import { ChatError, connection, converse, viaLauncher } from "./assistant-chat.mjs";
+import { ChatError, connection, converse, testConnection, viaLauncher } from "./assistant-chat.mjs";
 
 const $ = id => document.getElementById(id);
 
@@ -12,24 +12,30 @@ function element(tag, text = "", className = "") {
   return node;
 }
 
-// Keep preferences tied to this installation, across document URLs and releases.
-const storageKey = "scoop-office.model.v1:" + location.pathname.replace(/\/index\.html$/, "/");
-function settings(address, model, key, protocol) {
-  return { ...connection(address, model, key, protocol), address:address.trim() };
+// All documents and tabs on this origin share a single saved profile.
+const storageKey = "scoop-office.model.v1";
+const legacyKey = storageKey + ":" + location.pathname.replace(/\/index\.html$/, "/");
+function settings(address, model, key, protocol, auth) {
+  return { ...connection(address, model, key, protocol, auth), address:address.trim() };
 }
 function restoreSettings() {
   try {
-    const saved = JSON.parse(localStorage.getItem(storageKey));
-    if (saved && ["address", "model", "key", "protocol"].every(k => typeof saved[k] === "string"))
-      return settings(saved.address, saved.model, saved.key, saved.protocol);
+    const current = localStorage.getItem(storageKey);
+    const saved = JSON.parse(current ?? localStorage.getItem(legacyKey));
+    if (saved && ["address", "model", "key", "protocol"].every(k => typeof saved[k] === "string")) {
+      const restored = settings(saved.address, saved.model, saved.key, saved.protocol, saved.auth);
+      if (current === null) saveSettings(restored);
+      return restored;
+    }
   } catch { /* Storage can be blocked, corrupt or from an older build. */ }
 }
 function saveSettings(config) {
   try {
     if (config) {
-      const { address, model, key, protocol } = config;
-      localStorage.setItem(storageKey, JSON.stringify({ address, model, key, protocol }));
+      const { address, model, key, protocol, auth } = config;
+      localStorage.setItem(storageKey, JSON.stringify({ address, model, key, protocol, auth }));
     } else localStorage.removeItem(storageKey);
+    localStorage.removeItem(legacyKey);
     return true;
   } catch { return false; }
 }
@@ -39,6 +45,7 @@ export function createAssistant({ call, apply, editor, focus, onOpen, viewVersio
   const form = $("ai-config"), scroll = $("ai-scroll");
   const address = $("ai-endpoint"), model = $("ai-model"), secret = $("ai-key");
   const protocols = form.elements.namedItem("protocol");
+  const auth = form.elements.namedItem("auth");
   const notice = text => { $("ai-notice").textContent = text; };
   let turn, config = restoreSettings(), epoch = 0;
   const launcher = location.hostname === "127.0.0.1" &&
@@ -48,7 +55,7 @@ export function createAssistant({ call, apply, editor, focus, onOpen, viewVersio
   // assembles a prompt out of the selection, the DOM or a cached document.
   async function author(action, data = {}, live = () => true) {
     const documentEpoch = epoch;
-    const always = ["stop", "finish", "forget"].includes(action);
+    const always = ["stop", "finish", "forget", "reset"].includes(action);
     const result = await call("collaboration", "writer_" + action, [],
       JSON.stringify({ ...data, time:new Date().toISOString() }), () => {
         const context = editor();
@@ -56,7 +63,7 @@ export function createAssistant({ call, apply, editor, focus, onOpen, viewVersio
       });
     const answer = JSON.parse(result.source);
     if (answer.code === "Busy") throw new ChatError("请完成输入或文件操作再继续。");
-    if (documentEpoch === epoch && (data.name === "doc_read" || action === "forget")) refreshGeometry();
+    if (documentEpoch === epoch && (data.name === "doc_read" || action === "forget" || action === "reset")) refreshGeometry();
     if (answer.assignment_changed && documentEpoch === epoch) await refreshActivity();
     if (answer.applied && documentEpoch === epoch) {
       apply(result);
@@ -99,7 +106,7 @@ export function createAssistant({ call, apply, editor, focus, onOpen, viewVersio
     $("ai-send").disabled = !input.value.trim();
     $("ai-settings").disabled = !!turn;
     $("ai-title").textContent = form.hidden ? "写作助手" : "模型设置";
-    $("ai-subtitle").textContent = form.hidden ? config?.model || "未配置模型" : "当前文档";
+    $("ai-subtitle").textContent = form.hidden ? config?.model || "未配置模型" : "本站所有文档";
     $("ai-settings").textContent = form.hidden ? "设置" : "返回";
     $("ai-settings").setAttribute("aria-expanded", String(!form.hidden));
     $("ai-destination").textContent = config
@@ -142,26 +149,69 @@ export function createAssistant({ call, apply, editor, focus, onOpen, viewVersio
     }
   });
 
-  function forget() {
+  function forget(interrupted = false) {
     log.replaceChildren();
     notice("");
     const owner = epoch;
-    author("forget", {}, () => owner === epoch).catch(error => {
+    author(interrupted ? "reset" : "forget", {}, () => owner === epoch).catch(error => {
       if (owner === epoch) notice(explain(error));
     });
   }
   function retainedKey() {
     return config && address.value.trim() === config.address ? config.key : "";
   }
+  const testButton = $("ai-test"), testStatus = $("ai-test-status");
+  let probe;
+  function draftSettings() {
+    return settings(address.value, model.value, secret.value.trim() || retainedKey(), protocols.value, auth.value);
+  }
+  function resetProbe() {
+    probe?.abort();
+    probe = undefined;
+    testButton.textContent = "测试连接";
+    testStatus.dataset.state = "";
+    testStatus.textContent = "测试仅发送一条短消息，不读取文档。";
+  }
+  testButton.onclick = async () => {
+    if (turn || form.hidden) return;
+    if (probe) { resetProbe(); return; }
+    $("ai-config-error").textContent = "";
+    const active = probe = new AbortController();
+    const timer = setTimeout(() => active.abort(new ChatError("连接超时（20 秒），请检查地址和网络。")), 20000);
+    testButton.textContent = "取消测试";
+    testStatus.dataset.state = "pending";
+    testStatus.textContent = "正在等待模型回复…";
+    try {
+      await testConnection(viaLauncher(draftSettings(), launcher), active.signal);
+      if (probe !== active) return;
+      testStatus.dataset.state = "success";
+      testStatus.textContent = "连接成功，已收到模型回复";
+    } catch (error) {
+      if (probe !== active) return;
+      testStatus.dataset.state = "error";
+      testStatus.textContent = error instanceof ChatError ? error.message : "连接失败，请检查服务地址和网络。";
+    } finally {
+      clearTimeout(timer);
+      if (probe === active) {
+        probe = undefined;
+        testButton.textContent = "测试连接";
+      }
+    }
+  };
   function describeSettings() {
-    $("ai-key-status").hidden = !retainedKey();
+    resetProbe();
+    $("ai-bearer-info").hidden = auth.value !== "bearer" && protocols.value !== "anthropic-messages";
+    $("ai-bearer-info").textContent = auth.value === "bearer"
+      ? "令牌直接填入密钥框，无需加 Bearer 前缀。"
+      : "使用 ANTHROPIC_AUTH_TOKEN 时请选择 Bearer。";
+    $("ai-key-status").hidden = !!secret.value || !retainedKey();
     $("ai-clear-key").hidden = !config?.key;
     $("ai-clear").hidden = !config;
     $("ai-reset-info").hidden = !log.childElementCount;
     $("ai-config-error").textContent = "";
     let route = launcher ? "本机代理地址为 " + launcher + "/v1" : "";
     try {
-      const target = connection(address.value, "test", "", protocols.value || "openai-chat");
+      const target = connection(address.value, "test", "", protocols.value || "openai-chat", auth.value);
       const url = new URL(target.endpoint);
       route = launcher && (viaLauncher(target, launcher) !== target || url.origin === launcher)
         ? "通过本机同源代理连接。" : url.origin === location.origin
@@ -175,6 +225,7 @@ export function createAssistant({ call, apply, editor, focus, onOpen, viewVersio
     address.value = config?.address || "";
     model.value = config?.model || "";
     if (config) protocols.value = config.protocol;
+    if (config) auth.value = config.auth;
     $("ai-chat").hidden = true;
     form.hidden = false;
     describeSettings();
@@ -183,6 +234,7 @@ export function createAssistant({ call, apply, editor, focus, onOpen, viewVersio
     address.focus({ preventScroll:true });
   }
   function closeSettings() {
+    resetProbe();
     form.reset();
     form.hidden = true;
     $("ai-chat").hidden = false;
@@ -192,10 +244,27 @@ export function createAssistant({ call, apply, editor, focus, onOpen, viewVersio
     update();
     input.focus({ preventScroll:true });
   }
-  function applySettings(next) {
-    if (config && (!next || ["address", "model", "key", "protocol"].some(k => config[k] !== next[k])))
-      forget();
+  function replaceSettings(next) {
+    if (["address", "model", "key", "protocol", "auth"].every(k => config?.[k] === next?.[k])) return false;
+    if (config) {
+      const interrupted = !!turn;
+      turn?.controller.abort();
+      ++epoch;
+      turn = undefined;
+      forget(interrupted);
+    }
     config = next;
+    return true;
+  }
+  window.addEventListener("storage", event => {
+    if (event.key !== storageKey && event.key !== null) return;
+    if (!replaceSettings(restoreSettings())) return;
+    if (!form.hidden) configure();
+    else update();
+    notice(config ? "已同步其他页面的模型设置。" : "其他页面已清除模型设置。");
+  });
+  function applySettings(next) {
+    replaceSettings(next);
     const saved = saveSettings(config);
     notice(saved ? "" : config
       ? "无法保存到浏览器，更改仅在本页有效。"
@@ -204,7 +273,11 @@ export function createAssistant({ call, apply, editor, focus, onOpen, viewVersio
   }
   $("ai-settings").onclick = () => form.hidden ? configure() : backToChat();
   address.oninput = () => { secret.value = ""; };
-  form.oninput = describeSettings;
+  form.oninput = event => {
+    if (event.target.name === "protocol" && !auth.value)
+      auth.value = protocols.value === "anthropic-messages" ? "x-api-key" : "bearer";
+    describeSettings();
+  };
   $("ai-clear").onclick = () => applySettings(undefined);
   $("ai-clear-key").onclick = () => {
     if (!config?.key) return;
@@ -219,8 +292,7 @@ export function createAssistant({ call, apply, editor, focus, onOpen, viewVersio
     event.preventDefault();
     if (turn || form.hidden) return;
     try {
-      const key = secret.value.trim() || retainedKey();
-      applySettings(settings(address.value, model.value, key, protocols.value));
+      applySettings(draftSettings());
     } catch (error) { $("ai-config-error").textContent = explain(error); }
   };
 

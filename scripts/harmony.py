@@ -40,7 +40,7 @@ def stage_harmony(executable):
     with tempfile.TemporaryDirectory(dir=PROJECT) as temp:
         template = Path(temp) / "office"
         run(executable, "new", template, "--template", "desktop",
-            "--group", "scoop.examples.wordlite", "--name", "office",
+            "--group", "scoop.office.app", "--name", "office",
             "--bundle-id", "org.scooplang.office", "--label", "Scoop Office",
             "--icon", ROOT / "packaging/icon.png", "--extended-title", "--print", "--internet")
         shutil.copyfile(template / "src/host.scoop", PROJECT / "src/hmos/bridge.scoop")

@@ -1,19 +1,94 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
-import scoop.document.view.PrintDocument
+import scoop.document.view.PrintDocument as PageSource
+import scoop.printing.*
+import scoop.printing.ui.*
+import scoop.window.ActiveApplication
+import scoop.window.ApplicationEvent
 import scoop.window.Window
 
-@Extern(name = "office_print_pdf")
-private fun printPdf(data: Ptr<Byte>, size: Long): Int
-
-internal fun officePrintDialog(window: Window, pages: PrintDocument): Int {
-    val pdf = pages.pdf()
-    @Unsafe {
-        return pdf
-            .withDataPointer { p, n ->
-                @Unsafe {
-                    return@withDataPointer printPdf(p, n)
+/** Only the owned PDF crosses the UI callback boundary. The service validates it
+ * on a worker, and the window thread owns both the native panel and its listener. */
+internal class OfficePrinter(private val window: Window) {
+    private var service: PrintService? = None
+    private var loading: PrintOperation<PrintDocument>? = None
+    private var panel: PrintSession? = None
+    private var listener: Closeable? = None
+    private var closed = false
+    val pending: Boolean
+        get() = when (listener) {
+            case Some(_) -> true;
+            case None ->
+                when (panel) {
+                    case Some(_) -> true;
+                    case None -> false
                 }
-            }
+        }
+
+    fun start(active: ActiveApplication, pages: PageSource, done: (String) -> Unit) {
+        if (closed || pending) return
+        val printer = service ?: openPrintService()
+        service = Some(printer)
+        val proxy = active.proxy()
+        val request = printer.load(PrintSource.Bytes(pages.pdf()))
+        loading = Some(request)
+        listener = Some(
+            request
+                .onComplete { result ->
+                    val _ = proxy
+                        .post { app ->
+                            if (!closed) {
+                                loading = None
+                                listener?.close()
+                                listener = None
+                                when (result) {
+                                    case Success(val pdf) -> present(app, pdf, done)
+                                    case Cancelled -> done("已取消打印")
+                                    else -> done("无法准备打印页面，请尝试另存为 PDF")
+                                }
+                            }
+                        }
+                }
+        )
+    }
+
+    private fun present(app: ActiveApplication, document: PrintDocument, done: (String) -> Unit) {
+        try {
+            val session = app.showPrintDialog(window, document, PrintDialogOptions("Scoop Office"))
+            panel = Some(session)
+            val subscription = session
+                .observe { result ->
+                    panel = None
+                    listener = None
+                    if (!closed)
+                        done(
+                            when (result) {
+                                case Cancelled -> "已取消打印"
+                                case Failed(_) -> "无法完成打印，请尝试另存为 PDF"
+                                case Indeterminate(_) -> "请在系统打印队列中查看任务状态"
+                                case Saved -> "已保存打印文件"
+                                else -> "已完成打印操作"
+                            }
+                        )
+                }
+            if (pending) listener = Some(subscription) else subscription.close()
+        } catch (_: Throwable) {
+            panel = None
+            done("无法打开系统打印对话框")
+        }
+    }
+
+    fun event(event: ApplicationEvent) {}
+
+    fun close() {
+        closed = true
+        listener?.close()
+        loading?.requestCancel()
+        panel?.requestCancel()
+        service?.close()
+        listener = None
+        panel = None
+        loading = None
+        service = None
     }
 }

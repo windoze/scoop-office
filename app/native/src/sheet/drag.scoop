@@ -1,0 +1,131 @@
+package scoop.office.app
+
+import scoop.document.editor.*
+import scoop.document.editing.HistoryPoint
+import scoop.graphics.*
+import scoop.office.objects.OfficeObject
+import scoop.office.xlsx.*
+
+internal struct SheetDropMark(val bounds: XlsxMerge, val copy: Boolean)
+
+internal fun SheetFrame.dropCell(at: Point): XlsxAddress? {
+    if (book.reading || !grid.contains(at) || at.x >= gridRight || at.y >= gridBottom) return None
+    val row = row(at.y)
+    val col = column(at.x)
+    val merged = p.merge(row, col)
+    return Some(XlsxAddress(merged?.row ?: row, merged?.column ?: col))
+}
+
+/** A gesture retains its source until release. Changing tabs or editing the
+ * workbook (including via a connected port) invalidates an in-flight drag. */
+internal class SheetRangeDrag(
+    private val page: SheetPage,
+    private val revision: HistoryPoint,
+    val source: XlsxMerge,
+    private val origin: Point,
+    private val grab: XlsxAddress,
+    private val inset: Point,
+    val drawing: Long = -1L
+) {
+    fun target(f: SheetFrame, at: Point): XlsxMerge? {
+        if (page.chartIndex != drawing || (drawing < 0L && page.selection != source)) return None
+        if (f.p !==
+            page ||
+            f.book.history.currentPoint !==
+            revision ||
+            f.book.reading ||
+            !f.grid.contains(at) ||
+            at.x >=
+            f.gridRight ||
+            at.y >=
+            f.gridBottom
+        )
+            return None
+        val dx = at.x - origin.x
+        val dy = at.y - origin.y
+        if (dx * dx + dy * dy < 16.0) return None
+        val rows = f.row(at.y + inset.y) - grab.row
+        val cols = f.column(at.x + inset.x) - grab.column
+        if (rows == 0L && cols == 0L) return None
+        if (source.row +
+            rows <
+            0L ||
+            source.column +
+            cols <
+            0L ||
+            source.lastRow +
+            rows >=
+            sheetRows ||
+            source.lastColumn +
+            cols >=
+            sheetCols
+        )
+            return None
+        return Some(
+            XlsxMerge(
+                source.row + rows, source.column + cols,
+                source.lastRow + rows, source.lastColumn + cols
+            )
+        )
+    }
+}
+
+internal fun SheetFrame.beginDrawingDrag(at: Point): SheetRangeDrag? {
+    if (book.reading) return None
+    val d = p.selectedDrawing ?: return None
+    val rect = art(d)
+    if (!rect.contains(at)) return None
+    val grab = XlsxAddress(d.row, d.column)
+    val anchor = XlsxMerge(d.row, d.column, d.row, d.column)
+    val inset = Point(rect.x - at.x + 0.5, rect.y - at.y + 0.5)
+    return Some(SheetRangeDrag(p, book.history.currentPoint, anchor, at, grab, inset, p.chartIndex))
+}
+
+internal fun SheetFrame.beginRangeDrag(at: Point): SheetRangeDrag? {
+    if (book.reading || p.selectedDrawing?.row != None || !grid.contains(at)) return None
+    val source = p.selection
+    if (source.countCells == 1L && (p.selected?.kind == None || p.currentBox() != source))
+        return None
+    val box = box(source)
+    val x = at.x - box.x
+    val y = at.y - box.y
+    val edge = 3.5
+    if (x < -edge || y < -edge || x > box.width + edge || y > box.height + edge) return None
+    if (x > edge && x < box.width - edge && y > edge && y < box.height - edge) return None
+    // Hits exactly on a bottom or right border belong to the next cell.
+    // Sample slightly inside the same edge at both ends of the gesture.
+    val inset = Point(
+        if (x <= edge) 4.0 else if (x >= box.width - edge) -4.0 else 0.0,
+        if (y <= edge) 4.0 else if (y >= box.height - edge) -4.0 else 0.0
+    )
+    val grab = XlsxAddress(row(at.y + inset.y), column(at.x + inset.x))
+    return Some(SheetRangeDrag(p, book.history.currentPoint, source, at, grab, inset))
+}
+
+internal fun sheetPicture(at: XlsxAddress, bytes: Array<Byte>): XlsxDrawing {
+    val type = officeImageMime(bytes) ?: throw IllegalArgumentException(Some("图片格式不支持"))
+    val decoded = try {
+        Image.decode(bytes)
+    } catch (_: GraphicsException) {
+        throw IllegalArgumentException(Some("无法解码图片"))
+    }
+    return decoded
+        .use { image ->
+            val w = image.width.toDouble() * 0.75
+            val h = image.height.toDouble() * 0.75
+            val widthScale = 360.0 / w
+            val heightScale = 240.0 / h
+            val factor = sheetClamp(
+                if (widthScale < heightScale) widthScale else heightScale,
+                0.0,
+                1.0
+            )
+            XlsxDrawing(
+                at.row,
+                at.column,
+                OfficeObject("image", "图片", bytes, type),
+                w * factor,
+                h * factor
+            )
+        }
+}

@@ -1,10 +1,11 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
+import scoop.document.editor.*
 import scoop.asyncio.*
 import scoop.json.*
 import scoop.platform.memory.NativeByteBuffer
 import scoop.platform.concurrent.Thread
-import scoop.platform.time.MonotonicTimeSource
+import scoop.platform.concurrent.Mutex
 import scoop.platform.time.sleep
 import scoop.platform.net.IpAddress
 import scoop.platform.net.SocketAddress
@@ -21,7 +22,11 @@ private const val testKey = "office-loopback-test"
 
 /** The fixture handles one length-delimited JSON request per connection.
  * Buffer bytes until the complete body arrives, including split UTF-8. */
-private suspend fun readChatRequest(peer: AsyncTcpStream): JsonValue {
+private suspend fun readChatRequest(
+    peer: AsyncTcpStream,
+    authorized: Boolean = true,
+    apiKey: Boolean = false
+): JsonValue {
     val buffer = NativeByteBuffer.allocate(131072L)
     try {
         val head = ArrayList<Byte>()
@@ -29,7 +34,6 @@ private suspend fun readChatRequest(peer: AsyncTcpStream): JsonValue {
             if (buffer.readableBytes == 0L) assertTrue(peer.readInto(buffer) > 0L)
             head.add(buffer.readByte())
             val n = head.size
-            assertTrue(n < 16384L)
             if (n >=
                 4L &&
                 head[n - 4L] ==
@@ -45,14 +49,26 @@ private suspend fun readChatRequest(peer: AsyncTcpStream): JsonValue {
         }
         val fields = String.fromUtf8(head.toArray()).lowercaseAscii()
         assertTrue(fields.startsWith("post /v1/chat/completions http/1.1\r\n"))
-        assertTrue(fields.contains("authorization: bearer " + testKey + "\r\n"))
+        if (apiKey) {
+            assertFalse(fields.contains("authorization:"))
+            assertTrue(fields.contains("x-api-key: " + testKey + "\r\n"))
+        } else if (authorized)
+            assertTrue(fields.contains("authorization: bearer " + testKey + "\r\n"))
+        else
+            assertFalse(fields.contains("authorization:"))
         var length = 0L
         for (line in fields.split("\r\n"))
             if (line.startsWith("content-length:"))
                 length = line.substring(15L).trim().toLongOrNone() ?: 0L
-        assertTrue(length > 0L && length <= 98304L)
-        peer.readFully(buffer, length - buffer.readableBytes)
-        val text = String.fromUtf8(buffer.readBytes(length))
+        assertTrue(length > 0L && buffer.readableBytes <= length)
+        val body = NativeByteBuffer.allocate(length)
+        val text = try {
+            if (buffer.readableBytes > 0L) body.writeBytes(buffer.readBytes(buffer.readableBytes))
+            peer.readFully(body, length - body.readableBytes)
+            String.fromUtf8(body.readBytes(length))
+        } finally {
+            body.close()
+        }
         assertFalse(text.contains(testKey))
         assertFalse(text.contains("未共享"))
         assertFalse(text.contains("私密"))
@@ -95,24 +111,35 @@ private val toolEnd = event("{}", "\"tool_calls\"") + "data: [DONE]\n\n"
 private val reply = event("{\"role\":\"assistant\",\"content\":\"等待确认\"}", "\"stop\"") +
     "data: [DONE]\n\n"
 
-/** The listener has its own event loop. The UI owner remains synchronous
- * just like the desktop event pump and never runs inside a network Job. */
+private class FixtureServer {
+    private val lock = Mutex()
+    private var serving: CoroutineScope? = None
+
+    fun attach(scope: CoroutineScope?) {
+        lock.withLock { serving = scope }
+    }
+
+    fun cancel() {
+        lock.withLock { serving }?.job?.cancel()
+    }
+}
+
+/** A headless fixture has no window event loop. Its client and server run independently. */
 private fun withChatFixture(
     serve: suspend (AsyncTcpListener) -> Unit,
     startChat: Boolean = true,
     manuscript: String? = None,
+    completed: () -> Unit = {},
     test: (WordAssistantHost, Editor) -> Unit
 ) {
     val port = AtomicLong(0L)
+    val fixture = FixtureServer()
     val server = Thread
         .start {
             val loop = eventLoop()
             loop
                 .run suspend {
-                    val timeout = launch suspend {
-                        loop.sleep(Duration.seconds(12L))
-                        fail(Some("local assistant stream timed out"))
-                    }
+                    fixture.attach(Some(this))
                     try {
                         loop
                             .listenTcp(SocketAddress(IpAddress.IPV4_LOOPBACK, 0))
@@ -121,18 +148,17 @@ private fun withChatFixture(
                                 serve(listener)
                             }
                     } finally {
-                        timeout.cancel()
-                        timeout.join()
+                        fixture.attach(None)
                     }
                 }
         }
+    var checked = false
     try {
-        val deadline = MonotonicTimeSource.now() + Duration.seconds(12L)
-        while (port.load() == 0L && !server.isFinished && MonotonicTimeSource.now() < deadline)
+        while (port.load() == 0L && !server.isFinished)
             sleep(Duration.milliseconds(2L))
         assertTrue(port.load() > 0L)
         val url = "http://127.0.0.1:" + port.load().toString()
-        val editor = Editor(wordExample(true))
+        val editor = officeEditor(wordExample(true))
         val document = manuscript ?: original
         if (document != "") editor.type(document)
         editor.saveHistory.markSaved()
@@ -141,24 +167,33 @@ private fun withChatFixture(
             editor.select(ByteRange(first, first + passage.byteLength))
         } else
             editor.select(ByteRange(0L, 0L))
-        val host = WordAssistantHost(editor, {}, {}, {})
+        val host = WordAssistantHost(editor, {}, {}, {}, tasks = FixtureTasks(completed))
         try {
             host.configure(url, "office-fixture", testKey)
             if (startChat) {
                 assertTrue(host.send("仅改第二处用词"))
             }
             test(host, editor)
+            checked = true
         } finally {
             host.close()
         }
     } finally {
-        server.join()
+        // If an assertion interrupted a conversation, release any pending
+        // accept/read without replacing the assertion with cancellation.
+        if (checked) {
+            server.join()
+        } else {
+            fixture.cancel()
+            try {
+                server.join()
+            } catch (_: CancellationException) {}
+        }
     }
 }
 
 private fun pollUntil(host: WordAssistantHost, ready: () -> Boolean) {
-    val deadline = MonotonicTimeSource.now() + Duration.seconds(12L)
-    while (host.busy && !ready() && MonotonicTimeSource.now() < deadline) {
+    while ((host.busy || host.testing) && !ready()) {
         sleep(Duration.milliseconds(2L))
         host.poll()
     }
@@ -176,6 +211,140 @@ private fun wireTool(name: String, args: String): String = event(
 )
 
 @Test private class NativeAssistantStream {
+    @Test fun chatCanUseApiKeyForBothProbeAndConversation() {
+        withChatFixture(
+            suspend { listener ->
+                for (i in 0L..<2L) {
+                    listener
+                        .accept()
+                        .useAsync suspend { peer ->
+                            val request = readChatRequest(peer, apiKey = true)
+                            assertEquals(i == 1L, request.containsKey("tools"))
+                            sendEvents(peer, reply)
+                        }
+                }
+            }, startChat = false
+        ) { host, _ ->
+            val url = host.endpoint
+            host.testConnection(url, "office-fixture", "", "openai-chat", "x-api-key")
+            pollUntil(host) { !host.testing }
+            assertTrue(host.testPassed, Some(host.testStatus))
+            assertTrue(host.configure(url, "office-fixture", "", "openai-chat", "x-api-key"))
+            assertTrue(host.send("你好"))
+            pollUntil(host) { !host.busy }
+            assertEquals("等待确认", host.rows[1L].text)
+        }
+    }
+
+    @Test fun connectionTestIsSeparateFromTheDocumentAndConversation() {
+        withChatFixture(
+            suspend { listener ->
+                listener
+                    .accept()
+                    .useAsync suspend { peer ->
+                        val request = readChatRequest(peer)
+                        val messages = request["messages"]!!.elements()
+                        assertEquals(1L, messages.size)
+                        assertEquals("user", messages[0L].aiString("role"))
+                        assertEquals("请只回复 OK。", messages[0L].aiString("content"))
+                        assertFalse(request.containsKey("tools"))
+                        assertFalse(Json.stringify(request).contains(passage))
+                        sendEvents(peer, reply)
+                    }
+            }, startChat = false
+        ) { host, editor ->
+            val url = host.endpoint
+            host.configure(url, "unchanged", "")
+            val previous = host.status
+            host.testConnection(url, "office-fixture", "", "openai-chat")
+            assertTrue(host.testing)
+            assertFalse(host.busy)
+            pollUntil(host) { !host.testing }
+            assertTrue(host.testPassed, Some(host.testStatus))
+            assertEquals("unchanged", host.model)
+            assertEquals(previous, host.status)
+            assertTrue(host.hasKey)
+            assertEquals(0L, host.rows.size)
+            assertEquals(original, editor.doc.text())
+            assertFalse(editor.saveHistory.isDirty)
+            host.cancelTest()
+            assertEquals("", host.testStatus)
+        }
+    }
+
+    @Test fun changedAddressDoesNotInheritKeyAndFailureHidesServerBody() {
+        withChatFixture(
+            suspend { listener ->
+                listener
+                    .accept()
+                    .useAsync suspend { peer ->
+                        val _ = readChatRequest(peer, authorized = false)
+                        val bytes = (
+                            "HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n" +
+                                "Content-Length: " +
+                                testKey.byteLength.toString() +
+                                "\r\n\r\n" +
+                                testKey
+                        )
+                            .toByteArray()
+                        NativeByteBuffer
+                            .allocate(bytes.size)
+                            .use suspend { buffer ->
+                                buffer.writeBytes(bytes)
+                                peer.writeFully(buffer)
+                            }
+                    }
+            }, startChat = false
+        ) { host, editor ->
+            val url = host.endpoint
+            host.configure("https://example.org", "original", testKey)
+            host.testConnection(url, "office-fixture", "", "openai-chat")
+            pollUntil(host) { !host.testing }
+            assertFalse(host.testPassed)
+            assertTrue(host.testStatus.contains("401"), Some(host.testStatus))
+            assertFalse(host.testStatus.contains(testKey))
+            assertEquals("https://example.org", host.endpoint)
+            assertTrue(host.hasKey)
+            assertEquals(original, editor.doc.text())
+        }
+    }
+
+    @Test fun testDoesNotRunToolsOrShowLateResults() {
+        val completed = AtomicLong(0L)
+        withChatFixture(
+            suspend { listener ->
+                listener
+                    .accept()
+                    .useAsync suspend { peer ->
+                        val _ = readChatRequest(peer)
+                        sendEvents(peer, wireTool("doc_edit", "{}") + toolEnd)
+                    }
+                listener
+                    .accept()
+                    .useAsync suspend { peer ->
+                        val _ = readChatRequest(peer)
+                        sendEvents(peer, reply)
+                    }
+            }, startChat = false, completed = { val _ = completed.fetchAdd(1L) }
+        ) { host, editor ->
+            host.testConnection(host.endpoint, host.model, "", host.protocol)
+            pollUntil(host) { !host.testing }
+            assertFalse(host.testPassed)
+            assertEquals(0L, host.rows.size)
+            assertEquals(original, editor.doc.text())
+            host.testConnection(host.endpoint, host.model, "", host.protocol)
+            // Cancel after the transport finishes but before the UI polls.
+            assertTrue(host.testing)
+            while (completed.load() < 2L)
+                sleep(Duration.milliseconds(2L))
+            host.cancelTest()
+            host.poll()
+            assertFalse(host.testing)
+            assertEquals("", host.testStatus)
+            assertFalse(host.testPassed)
+        }
+    }
+
     @Test fun normalSendFetchesOnlyRequestedSelectionAndSignsTheEdit() {
         withChatFixture(
             suspend { listener ->

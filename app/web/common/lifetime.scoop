@@ -1,0 +1,48 @@
+package scoop.office.app
+
+@Extern(name = "office_bind")
+private fun bind(
+    panel: Int,
+    call: FunPtr<(Ptr<Unit>, Int) -> Int>,
+    context: Ptr<Unit>,
+    retire: FunPtr<(Ptr<Unit>) -> Int>,
+    owner: Ptr<Unit>
+)
+
+/** Release both callbacks on failed mount and retire the owner on app.close(). */
+internal fun mountOffice(panel: Boolean, dispatch: (Int) -> Int, close: () -> Unit) {
+    @Unsafe {
+        val calls = foreignCallback<(Ptr<Unit>, Int) -> Int>(
+            dispatch, 0, ForeignCallbackMode.Reusable
+        )
+        var mounted = false
+        try {
+            val stop = foreignCallback<(Ptr<Unit>) -> Int>(
+                {
+                    try {
+                        close()
+                    } finally {
+                        @Unsafe {
+                            releaseForeignCallback(calls)
+                        }
+                    }
+                    1
+                }, 0, ForeignCallbackMode.OneShot
+            )
+            try {
+                bind(
+                    if (panel) 1 else 0,
+                    calls.function,
+                    calls.context,
+                    stop.function,
+                    stop.context
+                )
+                mounted = true
+            } finally {
+                if (!mounted) releaseForeignCallback(stop)
+            }
+        } finally {
+            if (!mounted) releaseForeignCallback(calls)
+        }
+    }
+}

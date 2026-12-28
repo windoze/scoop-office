@@ -1,5 +1,6 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
+import scoop.document.editor.*
 import scoop.document.editing.*
 import scoop.test.*
 import scoop.text.*
@@ -22,7 +23,7 @@ private fun appendTask(e: Editor, range: ByteRange): StoryTask = StoryTask(
     @Test fun headingAndBodyRemainDistinct() {
         val heading = "风起五丈原"
         val doc = Story(plainParagraph(SourceStamp(1L, 1L), heading, title), [Format(heading = 1L)])
-        val e = Editor(doc)
+        val e = officeEditor(doc)
         val task = appendTask(e, ByteRange(0L, doc.length))
         val suffix = "\n一、渭水军情\n二、营中夜议"
         val plan = offerParagraph(task, suffix)
@@ -47,7 +48,7 @@ private fun appendTask(e: Editor, range: ByteRange): StoryTask = StoryTask(
         assertTrue(e.cooperate("all").aiBool("ok"))
         assertEquals(heading + suffix + "。", e.doc.text())
         val saved = e.saveCollaboration()
-        val reopened = Editor(readStory(saved))
+        val reopened = officeEditor(readStory(saved))
         reopened.loadCollaboration(saved)
         assertTrue(reopened.cooperate("restore", "C1").aiBool("ok"))
         assertEquals(heading + suffix, reopened.doc.text())
@@ -55,7 +56,7 @@ private fun appendTask(e: Editor, range: ByteRange): StoryTask = StoryTask(
     }
 
     @Test fun appendBetweenExistingParagraphsAndUndo() {
-        val e = Editor(story(plainParagraph(SourceStamp(1L, 1L), "正文\n下文", body)))
+        val e = officeEditor(story(plainParagraph(SourceStamp(1L, 1L), "正文\n下文", body)))
         val task = appendTask(e, ByteRange(0L, 6L))
         val plan = offerParagraph(task, "\n补一\n补二")
         val _ = task.submit(plan)
@@ -76,20 +77,20 @@ private fun appendTask(e: Editor, range: ByteRange): StoryTask = StoryTask(
                 Format(sectionColumns = Some(2L))
             ]
         ) {
-            val t = appendTask(Editor(base.{formats: [f]}), all)
+            val t = appendTask(officeEditor(base.{formats: [f]}), all)
             assertFailsWith<IllegalArgumentException> { t.submit(offerParagraph(t, "\n新段")) }
         }
-        val partial = appendTask(Editor(base), ByteRange(3L, 6L))
+        val partial = appendTask(officeEditor(base), ByteRange(3L, 6L))
         assertFailsWith<IllegalArgumentException> {
             partial.submit(offerParagraph(partial, "\n新段"))
         }
-        val reader = StoryTask(Editor(base), "r", "assistant-r", all, EditAccess())
+        val reader = StoryTask(officeEditor(base), "r", "assistant-r", all, EditAccess())
         assertFailsWith<IllegalArgumentException> { reader.submit(offerParagraph(reader, "\n新段")) }
-        val writer = StoryTask(Editor(base), "w", "work-author", all, EditAccess(write = true))
+        val writer = StoryTask(officeEditor(base), "w", "work-author", all, EditAccess(write = true))
         assertFailsWith<IllegalArgumentException> {
             writer.submit(offerParagraph(writer, "\n新段"), false)
         }
-        val e = Editor(base)
+        val e = officeEditor(base)
         val task = appendTask(e, all)
         val _ = task.submit(offerParagraph(task, "\n新段"))
         e.select(all)

@@ -1,0 +1,65 @@
+package scoop.office.app
+
+import scoop.document.editor.*
+import scoop.document.editing.*
+import scoop.json.JsonValue
+import scoop.text.*
+import scoop.text.layout.*
+
+/** Office owns collaboration state for exactly one editor. Private drafts,
+ * layout tools and the standalone editor need no assistant or document log. */
+private class WordServices(initial: Story) : EditorObserver {
+    var work = WordLog(initial)
+    var partner = WritingPartner()
+
+    public override fun onCommit(
+        doc: Story,
+        splices: Array<TextSplice>,
+        kind: String,
+        author: String,
+        span: ByteRange?
+    ) {
+        work.record(doc, splices, kind, author, span)
+    }
+
+    public override fun onReplace(doc: Story) {
+        work = WordLog(doc)
+        partner = WritingPartner()
+    }
+}
+
+internal fun officeEditor(initial: Story): Editor {
+    val editor = Editor(initial)
+    editor.observer = Some(WordServices(initial))
+    return editor
+}
+
+private val Editor.services: WordServices get() = observer!! as WordServices
+
+internal val Editor.contributions: WordLog get() = services.work
+
+internal val Editor.collaborationVersion: Long get() = contributions.metadata
+
+internal fun Editor.writing(
+    action: String,
+    data: JsonValue,
+    time: String = "",
+    engine: LayoutEngine? = None
+): JsonValue = services.partner.request(this, action, data, time, engine)
+
+internal fun Editor.cooperate(
+    action: String = "state",
+    value: String = "",
+    note: String = "",
+    cue: String = "",
+    repo: String = "",
+    time: String = ""
+): JsonValue = contributions.command(this, action, value, note, cue, repo, time)
+
+internal fun Editor.saveCollaboration(): String = contributions.save()
+
+internal fun Editor.loadCollaboration(data: String, host: LayoutEngine? = None) {
+    val restored = readWordLog(doc, data, host) ?: return
+    reset(restored.live)
+    services.work = restored
+}

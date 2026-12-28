@@ -1,11 +1,14 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
+import scoop.document.editor.*
 import scoop.document.editing.*
 import scoop.graphics.*
 import scoop.graphics.text.FontCollection
 import scoop.document.view.PrintDocument
 import scoop.office.OfficeFile
 import scoop.office.pptx.*
+import scoop.office.editing.pptxEditLabel
+import scoop.office.editing.pptxCanEditLabel
 import scoop.surface.*
 import scoop.text.*
 import scoop.ui.*
@@ -21,6 +24,7 @@ internal class SlidesPane(val bridge: OfficeBridge, initial: PptxPresentation) :
     var epoch = 0L
     var delivery = 0L
     var finish: () -> Unit = {}
+    var composing: () -> Boolean = { false }
     private var ownFullscreen = false
     val playing: Boolean get() = doc.playing
     init {
@@ -29,6 +33,31 @@ internal class SlidesPane(val bridge: OfficeBridge, initial: PptxPresentation) :
             if (playing) show(false)
         }
         doc.reading = bridge.reading
+        doc.onRevision = Some(
+            { actor, summary, revision ->
+                bridge
+                    .recordRevision(
+                        actor, summary, OfficeFile.Presentation(revision.deck), OfficePosition(
+                            revision.page
+                        )
+                    )
+            }
+        )
+        bridge.restoreRevision = { file, at ->
+            when (file) {
+                case Presentation(val saved) -> restore(saved, at)
+                case _ -> false
+            }
+        }
+    }
+    private fun restore(saved: PptxPresentation, at: OfficePosition): Boolean {
+        if (bridge.reading || !doc.editable || composing()) return false
+        finish()
+        if (!doc.restore(saved, at.page)) return false
+        outline.reveal(doc.current.section.id)
+        epoch += 1L
+        bridge.refresh()
+        return true
     }
     fun connect(source: EditSource, access: EditAccess): DeckPort = doc
         .connect(source, access) {
@@ -43,6 +72,7 @@ internal class SlidesPane(val bridge: OfficeBridge, initial: PptxPresentation) :
         { props, scope -> SlidesCanvas(props, scope) },
         key = bridge.viewKey
     )
+    public override val position: OfficePosition get() = OfficePosition(doc.page)
     public override fun snapshot(): OfficeFile = OfficeFile.Presentation(doc.deck)
     public override fun printDocument(fonts: FontCollection): PrintDocument =
         officePresentationPrintDocument(fonts, doc.deck)
@@ -61,8 +91,11 @@ internal class SlidesPane(val bridge: OfficeBridge, initial: PptxPresentation) :
     public override fun close() {
         doc.present(false)
         doc.disconnect()
+        doc.onRevision = None
         finish = {}
+        composing = { false }
         bridge.commitDraft = {}
+        bridge.restoreRevision = { _, _ -> false }
     }
 }
 
@@ -84,6 +117,8 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
     private var viewport: DeckViewport? = None
     private var reveal = true
     private var gesture: SlideGesture? = None
+    private var thumbnail: ThumbnailDrag? = None
+    private var drops: DropArea? = None
     private var preview: PptxShape? = None
     private var palette = ""
     private var hover = ""
@@ -100,6 +135,7 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
             if (ctx.phase == RoutedPhase.Notification) {
                 when (event) {
                     case Pointer(InputPointerEvent.Cancelled(_, _)) -> abortDrag()
+                    case FocusChanged(false) -> abortDrag()
                     else -> Unit
                 }
             } else if (ctx.phase == RoutedPhase.Capture && field != "" && !input.isComposing) {
@@ -111,22 +147,83 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
     private val semantic = scope.semantics(SemanticRole.TextField)
     private fun commitDraft() {
         if (field != "") finish()
+        thumbnail = None
         endDrag()
+    }
+    private fun dropPoint(at: Point): Point? {
+        if (!scope.isMounted ||
+            bridge.reading ||
+            gesture?.at !=
+            None ||
+            thumbnail?.origin !=
+            None ||
+            (field != "" && (input.isComposing || (field != "shape" && field != "notes")))
+        )
+            return None
+        val view = viewport ?: return None
+        return view.dropPoint(at)
+    }
+    private fun drop(at: Point, make: () -> PptxShape): Boolean {
+        val local = dropPoint(at) ?: return false
+        val item = try {
+            make()
+        } catch (_: Exception) {
+            return false
+        }
+        if (field != "") finish()
+        if (!doc.dropShape(local, item)) return false
+        area.requestFocus()
+        repaint()
+        return true
+    }
+    private fun bindPane() {
+        pane.finish = { commitDraft() }
+        pane.composing = { field != "" && input.isComposing }
+        bridge.canDropAt = { point -> dropPoint(point) != None }
+        bridge.dropText = { point, text ->
+            drop(point) { slideTextFrame(scope.defaultFonts, doc.deck, text) }
+        }
+        bridge.dropImage = { point, bytes -> drop(point) { slidePicture(doc.deck, bytes) } }
+        drops = officePaneDrops(scope, area, bridge) { point ->
+            val slide = doc.current.id
+            val version = doc.history.currentPoint
+            val local = dropPoint(point)
+            val valid: () -> Boolean = {
+                doc.current.id ==
+                    slide &&
+                    doc.history.currentPoint ===
+                    version &&
+                    dropPoint(point) ==
+                    local
+            }
+            valid
+        }
+    }
+    private fun detachPane() {
+        owner.finish = {}
+        owner.composing = { false }
+        owner.bridge.canDropAt = { _ -> false }
+        owner.bridge.dropText = { _, _ -> false }
+        owner.bridge.dropImage = { _, _ -> false }
+        drops?.close()
+        drops = None
     }
     public override fun onMount() {
         ribbon.mount()
-        pane.finish = { commitDraft() }
+        bindPane()
         host.area.scope.parent = Some(area.scope)
         area.scope.defaultAction = { ctx, event -> if (handle(ctx, event)) ctx.consume() }
     }
     public override fun onUnmount() {
-        owner.finish = {}
+        detachPane()
     }
     public override fun update(): UiInvalidation {
         if (owner !== pane || epoch != pane.epoch) {
-            owner.finish = {}
-            owner = pane
-            pane.finish = { commitDraft() }
+            if (owner !== pane) {
+                detachPane()
+                owner = pane
+                bindPane()
+            }
             art.clear()
             epoch = pane.epoch
             delivery = pane.delivery
@@ -134,6 +231,7 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
             palette = ""
             ribbon.reset()
             gesture = None
+            thumbnail = None
             preview = None
             focusStage = true
             focusField = false
@@ -176,8 +274,9 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
         if (scope.isMounted) scope.requestLayout()
     }
     private fun abortDrag() {
-        if (gesture?.at == None) return
+        if (gesture?.at == None && thumbnail?.origin == None) return
         gesture = None
+        thumbnail = None
         preview = None
         repaint()
     }
@@ -217,7 +316,7 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
         if (field == "shape") {
             val item = doc.shape ?: return
             if (value == item.text) return
-            val next = fitLabel(scope.defaultFonts, editedLabel(item, value), originalSize)
+            val next = fitLabel(scope.defaultFonts, pptxEditLabel(item, value), originalSize)
             doc.updateShape(next)
             if (next.font.size != item.font.size) refreshStyle = true
         }
@@ -266,7 +365,7 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
             doc.current.notes
         else {
             val item = doc.shape ?: return
-            if (!canEditLabel(item)) return
+            if (!pptxCanEditLabel(item)) return
             originalSize = item.font.size
             if (kind == "size") item.font.size.toString() else item.text
         }
@@ -490,6 +589,7 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
         return true
     }
     private fun press(view: DeckViewport, p: Point, times: Int, extend: Boolean) {
+        abortDrag()
         area.requestFocus()
         focusStage = false
         if (doc.playing) {
@@ -516,7 +616,9 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
                 reveal = false
             } else {
                 doc.go(row.page)
-                reveal = true
+                if (doc.editable && view.thumb(row.page).contains(p))
+                    thumbnail = Some(ThumbnailDrag(doc, p))
+                reveal = thumbnail?.origin == None
             }
         } else if (view.notes.contains(p))
             begin("notes")
@@ -547,6 +649,15 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
         repaint()
     }
     private fun motion(view: DeckViewport, p: Point) {
+        when (thumbnail) {
+            case Some(val drag) -> {
+                drag.move(p)
+                repaint()
+                return
+            }
+
+            case None -> Unit
+        }
         when (gesture) {
             case Some(val drag) -> {
                 val dx = p.x - drag.at.x
@@ -648,6 +759,10 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
     }
     private fun keyDown(key: KeyEvent): Boolean {
         if (key.state != ElementState.Pressed || key.synthetic) return false
+        if (thumbnail?.origin != None) {
+            abortDrag()
+            if (key.logicalKey == LogicalKey.Named(NamedKey.Escape)) return true
+        }
         val mod = key.modifiers.superKey || key.modifiers.control
         val shift = key.modifiers.shift
         val delta = if (shift) 10.0 else 1.0
@@ -727,9 +842,17 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
             case Pointer(
                 InputPointerEvent.Button(val ptr, MouseButton.Left, val state, val count)
             ) -> {
-                if (state == ElementState.Released)
-                    endDrag()
-                else
+                if (state == ElementState.Released) {
+                    when (thumbnail) {
+                        case Some(val drag) -> {
+                            thumbnail = None
+                            drag.release(doc, view, ctx.localPosition)
+                            reveal = true
+                        }
+
+                        case None -> endDrag()
+                    }
+                } else
                     press(
                         view,
                         ctx.localPosition ?: return false,
@@ -742,7 +865,7 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
 
             case Pointer(InputPointerEvent.Moved(_)) -> {
                 motion(view, ctx.localPosition ?: return false)
-                return gesture?.at != None
+                return gesture?.at != None || thumbnail?.origin != None
             }
 
             case Pointer(InputPointerEvent.Wheel(_, val change, _, _)) -> {
@@ -806,6 +929,29 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
         pane.scroll = view.offset
         reveal = false
         context.place(area, Rect(0.0, 0.0, view.size.width, view.size.height))
+        val insertion = when (thumbnail) {
+            case Some(val drag) -> {
+                val next = drag.scroll(doc, view)
+                if (next != view.offset)
+                    context
+                        .onFrameComplete { result ->
+                            if (scope.isMounted &&
+                                result.submission ==
+                                FrameSubmission.Accepted &&
+                                thumbnail?.origin ==
+                                Some(drag.origin)
+                            ) {
+                                pane.scroll = next
+                                repaint()
+                            }
+                        }
+                drag.insertion(doc, view)
+            }
+
+            case None -> None
+        }
+        val point = (drops?.hover ?: None)?.position
+        val drop = if (point != None && dropPoint(point!!) != None) point else None
         context
             .draw { paint ->
                 drawSlides(
@@ -817,7 +963,9 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
                     field,
                     preview,
                     hover,
-                    palette
+                    palette,
+                    insertion,
+                    drop
                 )
             }
         when (view.measured) {

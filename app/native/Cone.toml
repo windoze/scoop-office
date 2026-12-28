@@ -3,23 +3,29 @@ schema = 1
 [cone]
 group = "scoop"
 name = "scoop-office"
-version = "0.4.0"
+version = "0.5.0"
 kind = "executable"
 
 [dependencies]
-"scoop:scoop.window.asyncio" = { version = "0.1.3", when = { os = "hmos" } }
-"scoop:scoop.llm.client" = "0.1.3"
+"scoop:scoop.llm.compat" = { path = "../../app/assistant/scoop.llm.compat", version = "0.1.0" }
+"scoop:scoop.printing" = { version = "0.1.1", when = { os = "darwin" } }
+"scoop:scoop.printing.ui" = { version = "0.1.1", when = { os = "darwin" } }
+"scoop:scoop.document.editor" = { path = "../../vendor/scoop-text/src/scoop.document.editor", version = "0.1.0" }
+"scoop:scoop.office.opc" = { path = "../../vendor/scoop-text/src/scoop.office.opc", version = "0.1.0" }
+"scoop:scoop.window.asyncio" = "0.1.3"
+"scoop:scoop.http.client" = "0.1.5"
+"scoop:scoop.llm.client" = "0.1.4"
 "scoop:scoop.asyncio" = "0.1.10"
 "scoop:scoop.url" = "0.1.1"
-"scoop:scoop.office.editing" = { path = "../../vendor/scoop-text/src/scoop.office.editing", version = "0.1.1" }
-"scoop:scoop.office.xlsx" = { path = "../../vendor/scoop-text/src/scoop.office.xlsx", version = "0.1.1" }
-"scoop:scoop.office.pptx" = { path = "../../vendor/scoop-text/src/scoop.office.pptx", version = "0.1.1" }
+"scoop:scoop.office.editing" = { path = "../../vendor/scoop-text/src/scoop.office.editing", version = "0.1.2" }
+"scoop:scoop.office.xlsx" = { path = "../../vendor/scoop-text/src/scoop.office.xlsx", version = "0.1.2" }
+"scoop:scoop.office.pptx" = { path = "../../vendor/scoop-text/src/scoop.office.pptx", version = "0.1.2" }
 "scoop:scoop.math" = "0.1.5"
 "scoop:scoop.office" = { path = "../../vendor/scoop-text/src/scoop.office", version = "0.1.1" }
 "scoop:scoop.office.docx" = { path = "../../vendor/scoop-text/src/scoop.office.docx", version = "0.1.2" }
 "scoop:scoop.office.objects" = { path = "../../vendor/scoop-text/src/scoop.office.objects", version = "0.1.0" }
 "scoop:scoop.document.view" = { path = "../../vendor/scoop-text/src/scoop.document.view", version = "0.1.4" }
-"scoop:scoop.document.editing" = { path = "../../vendor/scoop-text/src/scoop.document.editing", version = "0.1.4" }
+"scoop:scoop.document.editing" = { path = "../../vendor/scoop-text/src/scoop.document.editing", version = "0.1.5" }
 "scoop:scoop.document.layout" = { path = "../../vendor/scoop-text/src/scoop.document.layout", version = "0.1.1" }
 "scoop:scoop.json" = "0.1.4"
 "scoop:scoop.core" = "0.1.0"
@@ -33,7 +39,7 @@ kind = "executable"
 "scoop:scoop.ui.style" = "0.1.4"
 "scoop:scoop.ui.style.macos" = { version = "0.1.4", when = { os = "darwin" } }
 "scoop:scoop.ui.style.fluent" = { version = "0.1.4", when = { os = ["windows", "linux", "hmos"] } }
-"scoop:scoop.window" = "0.1.11"
+"scoop:scoop.window" = "0.1.12"
 "scoop:scoop.text" = { path = "../../vendor/scoop-text/src/scoop.text", version = "0.1.2" }
 "scoop:scoop.text.layout" = { path = "../../vendor/scoop-text/src/scoop.text.layout", version = "0.1.2" }
 "scoop:scoop.text.layout.skia" = { path = "../../vendor/scoop-text/src/scoop.text.layout.skia", version = "0.1.3" }
@@ -69,15 +75,6 @@ path = "platform/raster"
 when = { os = ["windows", "linux"] }
 
 [[native.sources]]
-path = "platform/darwin/print.m"
-when = { os = "darwin" }
-
-[[native.libraries]]
-name = "PDFKit"
-kind = "framework"
-when = { os = "darwin" }
-
-[[native.sources]]
 path = "platform/windows/print.c"
 when = { os = "windows" }
 
@@ -92,3 +89,12 @@ when = { os = "linux" }
 [[native.include]]
 path = "headers/gtk"
 when = { os = "linux" }
+
+[[native.sources]]
+path = "platform/civil_time.c"
+
+# The PDF reader must use exactly the same text types as the local editor.
+[overrides]
+"scoop:scoop.text" = { path = "../../vendor/scoop-text/src/scoop.text" }
+"scoop:scoop.text.layout" = { path = "../../vendor/scoop-text/src/scoop.text.layout" }
+"scoop:scoop.text.layout.skia" = { path = "../../vendor/scoop-text/src/scoop.text.layout.skia" }

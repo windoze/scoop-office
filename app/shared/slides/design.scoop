@@ -1,0 +1,188 @@
+package scoop.office.app
+
+import scoop.office.pptx.*
+import scoop.office.editing.pptxRestyleLabel
+import scoop.office.editing.pptxCanEditLabel
+
+internal val officeSlideThemes = ["Scoop", "海岸", "夜幕", "暖纸"]
+
+internal val officeSlideLayouts = ["title", "obj", "twoObj", "titleOnly", "blank"]
+
+internal fun officeTheme(name: String): PptxTheme = when (name) {
+    case "海岸" ->
+        PptxTheme(
+            name,
+            "Georgia",
+            "Arial",
+            [
+                "143345",
+                "F3FAFA",
+                "245569",
+                "D7EEEE",
+                "087F89",
+                "F18751",
+                "2476AD",
+                "72AC9D",
+                "9472C0",
+                "DCAF52",
+                "006EC2",
+                "603BA3"
+            ]
+        )
+    case "夜幕" ->
+        PptxTheme(
+            name,
+            "Arial",
+            "Arial",
+            [
+                "F4F6FF",
+                "18213B",
+                "D6DCF8",
+                "283558",
+                "80B9FF",
+                "EE9C70",
+                "4FCFBB",
+                "F2CE83",
+                "CFAEFF",
+                "F69FAE",
+                "89D7FF",
+                "F1AEFF"
+            ]
+        )
+    case "暖纸" ->
+        PptxTheme(
+            name,
+            "Georgia",
+            "Georgia",
+            [
+                "472A20",
+                "FFF7ED",
+                "804024",
+                "F4EAD8",
+                "BA4728",
+                "366D60",
+                "DEA749",
+                "8B938A",
+                "906E96",
+                "DE8246",
+                "225A83",
+                "813965"
+            ]
+        )
+    else -> PptxTheme()
+}
+
+internal fun officeSlideDesign(deck: PptxPresentation, name: String): PptxPresentation {
+    val theme = officeTheme(name)
+    val before = deck.theme
+    val slides = Array<PptxSlide>(deck.slides.size) { i ->
+        val p = deck.slides[i]
+        val items = Array<PptxShape>(p.shapes.size) { j ->
+            val s = p.shapes[j]
+            val heading = s.placeholder ==
+                "title" ||
+                s.placeholder ==
+                "ctrTitle" ||
+                s.font.size >=
+                30.0
+            val styled = if (!pptxCanEditLabel(s))
+                s
+            else
+                pptxRestyleLabel(s) { f ->
+                    f.{
+                        family: if (heading) theme.heading else theme.body,
+                        color: if (s.fill != "")
+                            "FFFFFF"
+                        else if (heading) theme.colors[2L] else theme.colors[0L]
+                    }
+                }
+            var accent = 4L + j % 6L
+            for (k in 0L..<before.colors.size)
+                if (s.fill == before.colors[k]) accent = k
+            styled.{
+                fill: if (s.fill == "") "" else theme.colors[accent],
+                stroke: if (s.stroke == "") "" else theme.colors[4L]
+            }
+        }
+        p.{background: theme.colors[1L], shapes: items}
+    }
+    return deck.{theme: theme, slides: slides}
+}
+
+internal fun officeSlideLayoutName(kind: String): String = when (kind) {
+    case "title" -> "标题幻灯片"
+    case "obj" -> "标题和内容"
+    case "twoObj" -> "两栏内容"
+    case "titleOnly" -> "仅标题"
+    else -> "空白"
+}
+
+internal fun officeSlideLayout(
+    deck: PptxPresentation,
+    page: Long,
+    kind: String,
+    allocateShape: () -> Long
+): PptxSlide {
+    val current = deck.slides[page]
+    val slots = when (kind) {
+        case "blank" -> 0L
+        case "twoObj" -> 3L
+        case "titleOnly" -> 1L
+        else -> 2L
+    }
+    val items = ArrayList<PptxShape>()
+    val title = kind == "title"
+    val two = kind == "twoObj"
+    var index = 0L
+    fun place(s: PptxShape, k: Long): PptxShape {
+        val heading = k == 0L
+        val role = if (heading)
+            (if (title) "ctrTitle" else "title")
+        else if (title) "subTitle" else "body"
+        val x = if (two && k == 2L) 0.52 else 0.07
+        val y = if (title) (if (heading) 0.31 else 0.54) else if (heading) 0.07 else 0.27
+        val w = if (two && !heading) 0.41 else 0.86
+        val h = if (heading) 0.17 else if (title) 0.19 else 0.63
+        return s.{
+            placeholder: role,
+            placeholderIndex: k,
+            x: x * deck.width,
+            y: y * deck.height,
+            width: w * deck.width,
+            height: h * deck.height,
+            align: if (title) "center" else "left",
+            paragraphs: Array<PptxParagraph>(s.paragraphs.size) { j ->
+                s.paragraphs[j].{align: if (title) "center" else "left"}
+            }
+        }
+    }
+    for (s in current.shapes) {
+        if (index < slots && s.kind == "text") {
+            items.add(place(s, index));
+            index += 1L
+        } else
+            items.add(s.{placeholder: "", placeholderIndex: 0L})
+    }
+    while (index < slots) {
+        val first = index == 0L
+        val font = PptxFont(
+            if (first) 36.0 else 22.0,
+            if (first) deck.theme.heading else deck.theme.body,
+            deck.theme.colors[0L],
+            first
+        )
+        items
+            .add(
+                place(
+                    PptxShape(
+                        if (first) "标题" else if (title) "副标题" else "内容",
+                        id = allocateShape(),
+                        font = font
+                    ),
+                    index
+                )
+            )
+        index += 1L
+    }
+    return current.{layout: kind, layoutName: officeSlideLayoutName(kind), shapes: items.toArray()}
+}

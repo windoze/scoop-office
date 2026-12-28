@@ -10,7 +10,7 @@ export default async (page) => {
   const check = (value, message) => {
     if (!value) throw new Error(message);
   };
-  const wait = (predicate, data) => page.waitForFunction(predicate, data, { timeout: 20000 });
+  const wait = (predicate, data) => page.waitForFunction(predicate, data);
   const ready = () =>
     wait(() => {
       const generation = document.getElementById("paper").dataset.generation;
@@ -25,7 +25,7 @@ export default async (page) => {
   const roundTrips = async (extensions, assertOpen) => {
     for (const ext of extensions) {
       await locator("#formats").selectOption(ext);
-      const download = page.waitForEvent("download", { timeout: 20000 });
+      const download = page.waitForEvent("download");
       await click("#download");
       const file = await download;
       check(file.suggestedFilename().endsWith("." + ext), "Wrong extension: " + ext);

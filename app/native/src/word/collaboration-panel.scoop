@@ -1,5 +1,6 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
+import scoop.document.editor.*
 import scoop.graphics.*
 import scoop.graphics.text.textStyle
 import scoop.math.*
@@ -299,10 +300,12 @@ internal class CollaborationCanvas(private val ui: CollaborationUi) {
             else -> history(c, w, h)
         }
         c.drawRect(Rect(1.0, h - 49.0, w - 1.0, 49.0), Paint(Color.White))
-        val help = if (ui.page == "preview" && !ui.previewPlain)
+        val help = if (ui.page == "preview" && ui.format != "wordlite")
+            "正在预览历史版本。返回后可继续编辑当前稿。"
+        else if (ui.page == "preview" && !ui.previewPlain)
             "此处仅预览文字。恢复版本时会同时还原文档对象。"
         else
-            "用 .wordlite 保留版本历史。"
+            "用 ." + ui.format + " 保留版本历史。"
         val text = if (ui.notice == "") help else ui.notice
         val wrap = ((w - 32.0) / 12.2).toLong()
         val inkColor = if (ui.warning) revisionWarning else revisionMuted
@@ -342,7 +345,7 @@ internal class CollaborationCanvas(private val ui: CollaborationUi) {
                 c, "cue", "预览引用", Rect(w - 91.0, 142.0, 75.0, 35.0),
                 enabled = ui.reference.committedText.trim() != ""
             )
-        val part = (w - 44.0) / 3.0
+        val part = if (ai == 0L && ui.format != "wordlite") (w - 38.0) / 2.0 else (w - 44.0) / 3.0
         buttons
             .button(
                 c, "commit", "提交我的", Rect(16.0, 188.0, part, 32.0), primary = true,
@@ -351,25 +354,38 @@ internal class CollaborationCanvas(private val ui: CollaborationUi) {
         val middle = Rect(22.0 + part, 188.0, part, 32.0)
         if (ai > 0L)
             buttons.button(c, "commit", "提交 AI", middle, on = true, id = "ai")
-        else
-            buttons.button(c, "partner", "AI 协作", middle, on = true)
+        else if (ui.format == "wordlite") buttons.button(c, "partner", "AI 协作", middle, on = true)
         buttons
             .button(
                 c, "all", "提交整稿", Rect(w - part - 16.0, 188.0, part, 32.0),
                 on = true, enabled = total > 0L
             )
-        val summary = ui.state.aiString("division")
-        buttons
-            .label(
-                c, if (summary == "") "当前段落分工" else summary,
-                16.0, 236.0, w - 166.0, revisionMuted, 12.0
-            )
-        buttons.button(c, "take", "我来写", Rect(w - 148.0, 230.0, 68.0, 29.0))
-        buttons
-            .button(
-                c, "return", "交回", Rect(w - 74.0, 230.0, 58.0, 29.0),
-                enabled = ui.state.aiLong("taken") > 0L
-            )
+        if (ui.format != "wordlite") {
+            val recent = ui.state.aiString("summary")
+            buttons
+                .label(
+                    c,
+                    if (recent == "") "提交后可预览、引用或恢复版本" else recent,
+                    16.0,
+                    236.0,
+                    w - 32.0,
+                    revisionMuted,
+                    12.0
+                )
+        } else {
+            val summary = ui.state.aiString("division")
+            buttons
+                .label(
+                    c, if (summary == "") "当前段落分工" else summary,
+                    16.0, 236.0, w - 166.0, revisionMuted, 12.0
+                )
+            buttons.button(c, "take", "我来写", Rect(w - 148.0, 230.0, 68.0, 29.0))
+            buttons
+                .button(
+                    c, "return", "交回", Rect(w - 74.0, 230.0, 58.0, 29.0),
+                    enabled = ui.state.aiLong("taken") > 0L
+                )
+        }
         val head = ui.state.aiString("head")
         buttons.label(c, "版本记录", 16.0, y + 10.0, 88.0, ink, 13.5, true)
         buttons.label(c, "最新  " + head, 104.0, y + 11.0, w - 120.0, wordBlue, 12.0, true)

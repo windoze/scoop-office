@@ -1,7 +1,9 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
+import scoop.document.editor.*
 import scoop.document.editing.SaveHistory
 import scoop.document.view.PrintDocument
+import scoop.graphics.Point
 import scoop.graphics.text.FontCollection
 import scoop.office.OfficeFile
 import scoop.platform.fs.Path
@@ -11,6 +13,7 @@ import scoop.ui.ViewKey
 /** One pane keeps its document alive when another workspace owns the window. */
 internal interface OfficePane {
     public val history: SaveHistory
+    public val position: OfficePosition
     public fun view(): View
     public fun snapshot(): OfficeFile
     public fun printDocument(fonts: FontCollection): PrintDocument
@@ -37,6 +40,16 @@ internal class OfficeBridge(
     var commitDraft: () -> Unit = {}
     var exportFile: (String, String, (Path) -> Unit) -> Unit = { _, _, _ -> Unit }
     var saveWorkingCopy: () -> Unit = {}
+    var recordRevision: (String, String, OfficeFile, OfficePosition) -> Unit = { _, _, _, _ ->
+        Unit
+    }
+    var restoreRevision: (OfficeFile, OfficePosition) -> Boolean = { _, _ -> false }
+    var canDrop: () -> Boolean = { false }
+    var canDropAt: (Point) -> Boolean = { _ -> true }
+    var openDrop: (Path) -> Boolean = { _ -> false }
+    var loadDropImage: (Path, (Array<Byte>) -> Unit) -> Unit = { _, _ -> Unit }
+    var dropText: (Point, String) -> Boolean = { _, _ -> false }
+    var dropImage: (Point, Array<Byte>) -> Boolean = { _, _ -> false }
     fun changed() {
         modified()
     }

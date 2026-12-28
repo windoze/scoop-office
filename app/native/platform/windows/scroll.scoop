@@ -1,4 +1,4 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
 import scoop.ui.style.Theme
 import scoop.ui.style.fluent.fluentTheme

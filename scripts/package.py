@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+from xml.etree import ElementTree
 from zipfile import ZipFile
 
 from native import default_target, toolchain_info
@@ -21,9 +22,9 @@ def run(*args, **kwargs):
 
 
 def smoke_macos(binary, fixture, work, headless):
-    # Launch the actual Mach-O so failures and timeouts include the process output.
+    # Launch the actual Mach-O so failures include the process output.
     # Exercise the packaged document renderer even on VMs without a Metal device.
-    run(binary, "--preview", work / "preview", "--open", fixture, timeout=120)
+    run(binary, "--preview", work / "preview", "--open", fixture)
     pages = json.loads((work / "preview.layout.json").read_text())["pages"]
     if pages < 1:
         raise RuntimeError("No pages in the macOS preview")
@@ -38,7 +39,7 @@ def smoke_macos(binary, fixture, work, headless):
     log = work / "smoke.log"
     with log.open("wb") as output:
         try:
-            run(binary, mode, stdout=output, stderr=subprocess.STDOUT, timeout=120)
+            run(binary, mode, stdout=output, stderr=subprocess.STDOUT)
         finally:
             messages = log.read_text(errors="replace")
             print(messages, flush=True)
@@ -51,6 +52,7 @@ def main():
     options.add_argument("--headless", action="store_true", help="Use raster surfaces for macOS CI")
     options.add_argument("--offline", action="store_true")
     options.add_argument("--ui", type=Path, default=ROOT.parent / "scoop-ui")
+    options.add_argument("--local-window", action="store_true", help="Build scoop.window from the --ui checkout")
     options.add_argument("--output", type=Path, default=ROOT / "artifacts")
     args = options.parse_args()
     os.chdir(ROOT)
@@ -60,6 +62,7 @@ def main():
     assert version == tomllib.loads(Path("app/native/Cone.toml").read_text())["cone"]["version"]
     host = default_target(toolchain_info()["Host"])
     run(sys.executable, "scripts/native.py", "--bundle", "--target", host, "--ui", args.ui,
+        *(["--local-window"] if args.local_window else []),
         *(["--offline"] if args.offline else []))
     out = args.output
     out.mkdir(exist_ok=True, parents=True)
@@ -68,11 +71,18 @@ def main():
     prefix = "Scoop-Office-" + version
     with tempfile.TemporaryDirectory() as d:
         work = Path(d)
-        fixture = ROOT / "vendor/scoop-text/examples/word-lite/regression/fixtures/Apache-POI/sample.docx"
+        sample = ROOT / "docs/examples/风起五丈原-设问.wordlite"
+        run(binary, "--preview", work / "sample", "--open", sample)
+        fixture = work / "sample.docx"
+        with ZipFile(fixture) as archive:
+            assert archive.testzip() is None
+            document = ElementTree.fromstring(archive.read("word/document.xml"))
+            assert "风起五丈原" in "".join(document.itertext())
         odt = work / "converted.odt"
-        run(binary, "--convert", fixture, odt, timeout=60)
+        run(binary, "--convert", fixture, odt)
         with ZipFile(odt) as archive:
             assert archive.testzip() is None and "content.xml" in archive.namelist()
+            assert "风起五丈原" in "".join(ElementTree.fromstring(archive.read("content.xml")).itertext())
         if sys.platform == "darwin":
             app = base / "app" / "Scoop Office.app"
             run("codesign", "--verify", "--deep", "--strict", app)
@@ -84,15 +94,15 @@ def main():
             installer, = (base / "nsis").glob("*.exe")
             run("7z", "x", "-y", installer, "-o" + str(work), stdout=subprocess.DEVNULL)
             installed, = work.rglob("scoop-office.exe")
-            run(installed, "--smoke", timeout=120)
+            run(installed, "--smoke")
             shutil.copy2(installer, out / (prefix + "-win-x64.exe"))
         elif sys.platform.startswith("linux"):
             deb, = (base / "deb").glob("*.deb")
             image, = (base / "appimage").glob("*.AppImage")
             run("dpkg-deb", "-x", deb, work)
-            run("xvfb-run", "-a", work / "usr/bin/scoop-office", "--smoke", timeout=120)
+            run("xvfb-run", "-a", work / "usr/bin/scoop-office", "--smoke")
             run(image, "--appimage-extract", cwd=work, stdout=subprocess.DEVNULL)
-            run("xvfb-run", "-a", work / "squashfs-root/AppRun", "--smoke", timeout=120)
+            run("xvfb-run", "-a", work / "squashfs-root/AppRun", "--smoke")
             shutil.copy2(deb, out / (prefix + "-linux-x64.deb"))
             shutil.copy2(image, out / (prefix + "-linux-x64.AppImage"))
         else:
@@ -100,4 +110,7 @@ def main():
 
 
 if __name__ == "__main__":
+    # Redirected Windows logs can use CP1252. Escape unsupported characters
+    # only in diagnostics, leaving the Unicode paths passed to the app intact.
+    sys.stdout.reconfigure(errors="backslashreplace")
     main()

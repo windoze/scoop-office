@@ -1,0 +1,90 @@
+package scoop.office.app
+
+import scoop.json.*
+
+/** One shared slice of the current OOXML payload. An unchanged embedded
+ * image is often most of a presentation. No historical frame depends on
+ * another historical frame. Both sides of the splice are kept byte-exact. */
+internal struct SharedSlice(val at: Long, val from: Long, val length: Long) {
+    fun describe(size: Long): JsonValue = jsonObject {
+        add("size", aiNumber(size))
+        add("at", aiNumber(this @SharedSlice.at))
+        add("from", aiNumber(this @SharedSlice.from))
+        add("length", aiNumber(this @SharedSlice.length))
+    }
+
+    fun residual(value: Array<Byte>): Array<Byte> = Array<Byte>(value.size - length) { i ->
+        if (i < at) value[i] else value[i + length]
+    }
+
+    fun restore(base: Array<Byte>, rest: Array<Byte>): Array<Byte> {
+        // Check each bound before adding attacker-controlled lengths.
+        if (at <
+            0L ||
+            at >
+            rest.size ||
+            from <
+            0L ||
+            from >
+            base.size ||
+            length <=
+            0L ||
+            length >
+            base.size -
+            from ||
+            length >
+            officeImportLimit -
+            rest.size
+        )
+            throw IllegalArgumentException(Some("invalid revision slice"))
+        if (length == base.size && rest.size == 0L) return base
+        return Array<Byte>(length + rest.size) { i ->
+            if (i < at)
+                rest[i]
+            else if (i - at < length) base[from + (i - at)] else rest[i - length]
+        }
+    }
+}
+
+// Skip short files unless the entire frame repeats. For larger ones, sample
+// a single window in the current package, then expand an exact match in both
+// directions. Bounded work, no ZIP internals, hash collisions or delta chains.
+internal fun sharedSlice(base: Array<Byte>, value: Array<Byte>): SharedSlice? {
+    if (samePayload(base, value)) return Some(SharedSlice(0L, 0L, base.size))
+    if (base.size < 32768L || value.size < 32768L) return None
+    val center = base.size / 2L
+    // Prefer a nearby match when a repeated pattern occurs at many offsets.
+    val middle = value.size / 2L
+    var distance = 0L
+    while (distance <= value.size) {
+        val i = if (distance % 2L == 0L) middle + distance / 2L else middle - (distance + 1L) / 2L
+        distance += 1L
+        if (i < 0L || i > value.size - 32L) continue
+        if (value[i] == base[center] && value[i + 31L] == base[center + 31L]) {
+            var right = 1L
+            while (right < 32L && value[i + right] == base[center + right])
+                right += 1L
+            if (right == 32L) {
+                var left = 0L
+                while (
+                    left < i && left < center && value[i - left - 1L] == base[center - left - 1L]
+                )
+                    left += 1L
+                while (
+                    i +
+                        right <
+                        value.size &&
+                        center +
+                        right <
+                        base.size &&
+                        value[i + right] ==
+                        base[center + right]
+                )
+                    right += 1L
+                if (left + right < 4096L) return None
+                return Some(SharedSlice(i - left, center - left, left + right))
+            }
+        }
+    }
+    return None
+}

@@ -1,14 +1,15 @@
 import { workbookConnections } from "./workbook-sources.mjs";
+import { workbookLocalMillis } from "./calculate.mjs";
 import { SlideSources } from "./presentation.mjs";
 import { exportFile } from "./home.mjs";
 import { mountSheet, sheetExample } from "./sheet.mjs";
-import { mountSlides, slideExample } from "./slides.mjs";
+import { mountSlides, slideExample, slideSummary } from "./slides.mjs";
 
 const $ = name => document.getElementById(name);
 const families = {
   text: { formats: ["docx", "doc", "odt", "wps"], label: "文档" },
-  sheet: { formats: ["xlsx", "xls", "ods", "et"], label: "工作簿", mount: mountSheet, example: sheetExample, title: "河岸街区 · 建设清单" },
-  slide: { formats: ["pptx", "ppt", "odp", "dps"], label: "演示文稿", mount: mountSlides, example: slideExample, title: "河岸街区 · 提案" }
+  sheet: { formats: ["xlsx", "xls", "ods", "et", "sheetlite"], native: "sheetlite", label: "工作簿", mount: mountSheet, example: sheetExample, title: "河岸街区 · 建设清单" },
+  slide: { formats: ["pptx", "ppt", "odp", "dps", "slidelite"], native: "slidelite", label: "演示文稿", mount: mountSlides, example: slideExample, title: "河岸街区 · 提案" }
 };
 const templates = new Map([["wpt", "wps"], ["ett", "et"], ["dpt", "dps"]]);
 export const documentFormat = ext => templates.get(ext) ?? ext;
@@ -16,16 +17,110 @@ export const documentName = (file, ext) =>
   file.name.slice(0, file.name.lastIndexOf(".")) + (templates.has(ext) ? " - 副本" : "");
 export const familyOf = ext => Object.keys(families).find(k => families[k].formats.includes(documentFormat(ext)));
 
-export function createWorkspace({ notify, call, status, focus, reading, wordChanged, wordHistory, onSwitch }) {
+export function createWorkspace({ notify, call, status, focus, reading, wordChanged, wordHistory, onRevision, onSwitch }) {
   const host = $("surface"), toolbar = $("panel-tools");
   const documents = { text: { name: $("name").value, sample: true } };
   let current = "text", view, busy = false;
-  const dirty = (k) =>
-    k === "text"
-      ? wordChanged()
-      : k === "slide"
-        ? !!documents.slide?.sources?.dirty
-        : documents[k]?.point !== documents[k]?.savedPoint;
+  const dirty = k => {
+    if (k === "text") return wordChanged();
+    const doc = documents[k];
+    if (!doc) return false;
+    if (doc.format === families[k].native && doc.meta !== doc.savedMeta) return true;
+    return k === "slide" ? !!doc.sources?.dirty || doc.basis !== doc.savedBasis : doc.point !== doc.savedPoint;
+  };
+  const position = doc => {
+    if (doc !== documents[current]) return doc.position || { page: doc.model.active || 0 };
+    if (doc.family === "sheet") return { page: doc.model.active, ...view?.position() };
+    return { page: view?.position() ?? 0 };
+  };
+  const sheetStamp = doc => ({
+    sheetSession: doc.sheetSession ??= crypto.randomUUID(),
+    sheetRevision: doc.revision ?? 0,
+    localMillis: doc.localMillis ??= workbookLocalMillis(),
+  });
+  const content = doc => ({
+    ...doc.model, basis: doc.basis, position: position(doc),
+    ...(doc.family === "sheet" ? sheetStamp(doc) : {}),
+  });
+  // The worker serializes all commands in issue order. Capture the model here,
+  // before another edit (or a switch to a different file) can change it.
+  function publish(doc, action, args) {
+    const body = JSON.stringify({ ...args, format: families[doc.family].native });
+    call("panelHistory", action, [], body).catch(error => {
+      doc.historyError = error;
+      if (doc === documents[current]) notify("无法记录版本。" + error.message);
+    });
+  }
+  function record(doc, actor, summary) {
+    doc.meta = Symbol();
+    publish(doc, "record", { actor, summary, model: content(doc), position: position(doc) });
+    if (doc === documents[current]) onRevision();
+  }
+  function capture(doc) {
+    return { model: doc.model, media: doc.media, basis: doc.basis, sources: doc.sources,
+      position: position(doc), point: doc.point };
+  }
+  function swap(doc, target) {
+    doc.sources?.revoke();
+    doc.workbook?.close();
+    delete doc.workbook;
+    Object.assign(doc, target);
+    bump(doc, { structure: true });
+    redraw();
+  }
+  async function historyCommand(action, data, allowed) {
+    const doc = documents[current], format = families[current].native;
+    const mutating = !["state", "show", "cue"].includes(action);
+    if (mutating && (busy || reading() || view?.playing || !allowed())) throw Error("当前无法修改工作稿");
+    if (mutating) { busy = true; status(); }
+    try {
+      const args = JSON.parse(data);
+      const response = await call("panelHistory", action, [], JSON.stringify({ ...args, format }),
+        () => !doc.historyError && doc === documents[current]);
+      if (doc.historyError) throw doc.historyError;
+      const result = JSON.parse(response.source);
+      if (doc !== documents[current] || result.code === "Busy") throw Error("当前文档已切换");
+      if (result.model && !mutating) {
+        return { source: JSON.stringify(result.state), previewModel: result.model, media: response.media };
+      }
+      if (result.model) {
+        const previous = capture(doc);
+        const { savedPosition, ...model } = result.model;
+        const next = { model, position: savedPosition, media: response.media, sources: undefined,
+          basis: Number(args.value.slice(1)), point: Symbol() };
+        swap(doc, next);
+        next.sources = doc.sources;
+        doc.undo.push({ restore: true, scope: { structure: true }, before: previous.point,
+          after: next.point, previous, next });
+        if (doc.undo.length > 80) doc.undo.shift();
+        doc.redo.length = 0;
+        doc.sample = false;
+        result.state.message = "已恢复为新编辑，可撤销";
+        response.source = JSON.stringify(result.state);
+        refresh();
+      }
+      if (mutating && (result.state || result).ok) doc.meta = Symbol();
+      return response;
+    } finally {
+      if (mutating) { busy = false; status(); }
+    }
+  }
+  // A separate renderer keeps selection, editing state and ports untouched.
+  // Never recalculate volatile cells or offer mutations in a pinned revision.
+  function preview(host, { previewModel, media }) {
+    const { savedPosition, ...model } = previewModel;
+    const pane = families[current].mount({
+      host, toolbar: document.createElement("div"), model, media, historical: true,
+      reading: true, change: () => {}, notify,
+    });
+    if (savedPosition) pane.goTo(current === "sheet" ? savedPosition : savedPosition.page);
+    return () => { pane.destroy?.(); host.replaceChildren(); };
+  }
+  function canDropAt(x, y) {
+    return current !== "text" && !reading() && !busy && !view?.playing &&
+      !document.querySelector("dialog[open]") && host.contains(document.elementFromPoint(x, y)) &&
+      !!view?.canDropAt(x, y);
+  }
   function refresh() {
     const doc = documents[current];
     if (current !== "text") {
@@ -40,9 +135,16 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
       (receipt,ticket,fromWorkspace) => {
         const before=doc.point;
         doc.point = Symbol();
+        if (!ticket && !fromWorkspace) {
+          // A whole-file swap must never undo later work from another port.
+          for (const branch of [doc.undo, doc.redo]) {
+            const stale = branch.findLastIndex(item => item.restore);
+            if (stale >= 0) branch.splice(0, stale + 1);
+          }
+        }
         if(ticket&&!fromWorkspace){
           if(receipt.intent==="accept"){
-            doc.undo.push({ticket,before,after:doc.point});
+            doc.undo.push({ ticket, before, after: doc.point, scope: { summary: slideSummary(receipt, doc.model) } });
             if(doc.undo.length>80)doc.undo.shift();
             doc.redo.length=0;
           }else{
@@ -52,6 +154,7 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
           }
         }
         doc.sample = false;
+        if (!fromWorkspace) record(doc, receipt.author?.actor ?? receipt.source.actor, slideSummary(receipt, doc.model));
         if (current === "slide") {
           view?.remote?.(receipt);
           refresh();
@@ -61,17 +164,18 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
     ));
   }
   const calculate=input=>call("sheetCalc","",[],input).then(v=>JSON.parse(v.source));
-  function bump(doc,scope){
+  function bump(doc,scope,localMillis){
+    if (doc.family === "sheet") doc.localMillis = localMillis ?? workbookLocalMillis();
     doc.revision=(doc.revision??0)+1;
     if(scope?.structure)doc.structure=(doc.structure??0)+1;
   }
-  function publishBatch(doc,{areas,apply,undo},accepted){
+  function publishBatch(doc,{areas,maxStyle,location,apply,undo},accepted,actor,localMillis){
     const before=doc.point;
     apply();
     doc.point=Symbol();
-    bump(doc);
+    bump(doc,undefined,localMillis);
     doc.sample=false;
-    const scope={areas};
+    const scope={areas,summary:(accepted?"接受工作簿建议":"更新单元格")+" · "+location};
     if(accepted){
       doc.undo.push({apply,undo,before,after:doc.point,scope});
       if(doc.undo.length>80)doc.undo.shift();
@@ -79,7 +183,7 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
     }else{
       // A direct commit is outside the user's undo stack. Keep only entries
       // whose inverse cannot touch those cells. Re-key old save points too.
-      const clashes=item=>item.scope?.structure||item.scope?.styleTable||
+      const clashes=item=>item.scope?.structure||maxStyle>=item.scope?.styleLimit||
         item.scope?.areas?.some(a=>areas.some(b=>a.page===b.page&&[...a.ids].some(id=>b.ids.has(id))));
       for(const branch of [doc.undo,doc.redo]){
         const index=branch.findLastIndex(clashes);
@@ -93,6 +197,7 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
         }
       }
     }
+    record(doc, actor, scope.summary);
     if(current==="sheet"){
        view.refresh();
        refresh();
@@ -115,11 +220,13 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
       } else {apply();bump(doc,scope);}
       const before = doc.point;
       doc.point = Symbol();
-      doc.undo.push({ apply, undo, event, scope, before, after: doc.point });
+      doc.undo.push(event ? { event, scope, before, after: doc.point } :
+        { apply, undo, scope, before, after: doc.point });
       if (doc.undo.length > 80) doc.undo.shift();
       doc.redo.length = 0;
       doc.sample = false;
       view?.refresh();
+      record(doc, "local", event ? slideSummary(event, doc.model) : scope?.summary || "修改工作表");
       refresh();
     };
     view = families[current].mount({
@@ -128,21 +235,25 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
       model: doc.model,
       media: doc.media,
       calculate,
+      sheetStamp: () => sheetStamp(doc),
       reading: reading(),
       change,
       notify,
     });
+    if (doc.position) view.goTo(current === "sheet" ? doc.position : doc.position.page);
     refresh();
   }
   function history(redo) {
-    if (reading() || busy || view?.playing) return;
+    if (reading() || busy || view?.playing || document.querySelector("dialog[open]")) return;
     if (current === "text") return wordHistory(redo);
     const doc = documents[current];
     const from = redo ? doc.redo : doc.undo,
       to = redo ? doc.undo : doc.redo;
     const item = from.pop();
     if (!item) return;
-    if(item.ticket){
+    if (item.restore) {
+      swap(doc, redo ? item.next : item.previous);
+    } else if(item.ticket){
       if(!item.ticket.run(redo)){
          from.push(item);
          notify("此建议之后有冲突修改，无法安全撤销或重做。");
@@ -150,7 +261,7 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
       }
     }else if (current === "slide") {
       const event = doc.sources.local(
-        redo ? item.apply : item.undo,
+        undefined,
         redo ? "redo" : "undo",
         item.event,
         item.scope
@@ -161,17 +272,21 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
         return;
       }
       item.event = event;
+      view.followSelection();
     } else if (redo) item.apply();
     else item.undo();
-    if(current==="sheet")bump(doc,item.scope);
+    if(current==="sheet" && !item.restore)bump(doc,item.scope);
     to.push(item);
     doc.point = redo ? item.after : item.before;
     view.refresh();
+    record(doc, "local", item.event ? slideSummary(item.event, doc.model) :
+      (redo ? "重做" : "撤销") + (item.restore ? "恢复版本" : item.scope?.summary || "编辑"));
     refresh();
   }
   function show(k, replacement) {
     if (busy && !replacement) return;
     documents[current].name = $("name").value;
+    if (current !== "text") documents[current].position = position(documents[current]);
     if (replacement) {
       documents[k]?.sources?.close();
       documents[k]?.workbook?.close();
@@ -189,6 +304,13 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
     for (const button of $("switches").children) button.setAttribute("aria-pressed", k === button.dataset.app);
     $("fileMenu").hidden = true;
     $("find").hidden = true;
+    if (k !== "text" && !doc.family) {
+      doc.family = k;
+      doc.position = doc.model.savedPosition;
+      delete doc.model.savedPosition;
+      publish(doc, "init", { repo: "r" + crypto.randomUUID(), opened: !!doc.format,
+        model: doc.format ? undefined : doc.model, position: doc.position || { page: doc.model.active || 0 } });
+    }
     redraw();
     status();
     onSwitch(k);
@@ -207,26 +329,29 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
       const value = await call("panelOpen", ext, [], new Uint8Array(await file.arrayBuffer()));
       const model = JSON.parse(value.source);
       show(k, { name: documentName(file, ext), format: documentFormat(ext), model, media: value.media, undo: [], redo: [] });
+      return true;
     } catch (error) { notify("无法打开文件。" + error.message); return false; }
     finally { busy = false; status(); }
   }
-  function serialize() {
-    const { model } = documents[current];
-    return JSON.stringify(current === "sheet"
-      ? { ...model, localMillis: Date.now() - new Date().getTimezoneOffset() * 60000 }
-      : model);
-  }
-  async function download() {
+  const serialize = () => JSON.stringify(content(documents[current]));
+  async function download(preferred) {
     if (busy) return;
-    const doc = documents[current], ext = $("formats").value, point = doc.point;
+    const doc = documents[current], ext = preferred || $("formats").value, point = doc.point;
+    const native = ext === families[current].native;
     busy = true;
     status();
     try {
-      const { bytes } = await call("panelSave", ext, [], serialize());
+      const { bytes } = await call("panelSave", ext, [], serialize(), () => !native || !doc.historyError);
+      if (native && doc.historyError) throw doc.historyError;
       if (!bytes?.length) throw new Error("没有可下载的内容");
       const name = ($("name").value.trim() || "Scoop Office") + "." + ext;
       const saved = await exportFile(name, new Blob([bytes], { type:"application/octet-stream" }), notify);
-      if (saved) { doc.savedPoint = point; doc.sources?.markSaved(); }
+      if (saved) {
+        doc.savedPoint = point;
+        doc.savedBasis = doc.basis;
+        if (native) doc.savedMeta = doc.meta;
+        doc.sources?.markSaved();
+      }
     } catch (error) { notify("保存失败。" + error.message); }
     finally { busy = false; status(); }
   }
@@ -243,7 +368,7 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
     if (current !== button.dataset.app && !busy) show(button.dataset.app);
   };
   document.addEventListener("keydown", event => {
-    if (current === "text" || event.isComposing || !(event.metaKey || event.ctrlKey)) return;
+    if (current === "text" || event.isComposing || document.querySelector("dialog[open]") || !(event.metaKey || event.ctrlKey)) return;
     if (["INPUT", "TEXTAREA"].includes(event.target.tagName) || event.target.isContentEditable) return;
     const key = event.key.toLowerCase();
     if (key !== "z" && key !== "y") return;
@@ -251,9 +376,12 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
     history(key === "y" || event.shiftKey);
   });
   return {
-    get current() { return current; }, get busy() { return busy; },
+    get current() { return current; }, get busy() { return busy; }, get playing() { return !!view?.playing; },
     dirty: () => dirty(current), anyDirty: () => Object.keys(documents).some(dirty),
-    open, show, download, redraw, history,
+    open, show, download, redraw, history, historyCommand, preview, canDropAt,
+    dropText: (text, x, y) => canDropAt(x, y) && view.dropText(text, x, y),
+    dropImage: (file, x, y) => canDropAt(x, y) && view.dropImage(file, x, y),
+    nativeFormat: () => families[current].native || "wordlite",
     pdf: () => call("pdf", current, [], current === "text" ? "" : serialize()),
     revoke(){
       documents.slide?.sources?.revoke();
@@ -263,7 +391,9 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
     connectWorkbook(source,access){
       const doc=documents.sheet;
       if(!doc)throw Error("请先打开工作簿");
-      doc.workbook??=workbookConnections(doc,calculate,()=>doc!==documents.sheet||busy||reading()||current!=="sheet",(change,accepted)=>publishBatch(doc,change,accepted));
+      sheetStamp(doc);
+      doc.workbook??=workbookConnections(doc,calculate,()=>doc!==documents.sheet||busy||reading()||current!=="sheet",
+        (change,accepted,actor,localMillis)=>publishBatch(doc,change,accepted,actor,localMillis));
       return doc.workbook.connect(source,access);
     },
     connectPresentation(source,access){

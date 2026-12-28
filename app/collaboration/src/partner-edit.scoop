@@ -1,5 +1,6 @@
-package scoop.examples.wordlite
+package scoop.office.app
 
+import scoop.document.editor.*
 import scoop.collections.*
 import scoop.document.editing.*
 import scoop.json.*
@@ -55,19 +56,50 @@ private fun addParagraphs(e: Editor, at: Long, before: Boolean, text: String) {
     }
 }
 
-// Each batch has the same Word Lite editor and command dispatch as a person,
-// but its own selection, review author and undo stack. Only a successful batch
-// is published. A rejected command cannot leave half of a rewrite behind.
+/** A preview only needs primitive splices and the touched formatting.
+ * It has no document history of its own and cannot create an AI session. */
+private class DraftChanges(private var before: Story) : EditorObserver {
+    val splices = ArrayList<TextSplice>()
+    val formats = ContributionInk()
+    var rich = false
+    var position = 0L
+
+    public override fun onCommit(
+        doc: Story,
+        steps: Array<TextSplice>,
+        kind: String,
+        author: String,
+        span: ByteRange?
+    ) {
+        if (richChange(before, doc, kind, steps)) rich = true
+        before = doc
+        for (step in steps) {
+            splices.add(step)
+            formats.move(step)
+            position = step.result.end
+        }
+    }
+
+    public override fun onReplace(doc: Story) {
+        throw IllegalArgumentException(Some("编辑批次不能切换文档"))
+    }
+}
+
+// Only the final publication updates the shared document, author and undo stack.
 internal class PartnerBatch(
     val draft: Editor,
     private val engine: LayoutEngine?
 ) {
     private val actions = Actions(draft, engine)
-    private val deltas = ArrayList<TextSplice>()
-    val steps: Array<TextSplice> get() = deltas.toArray()
-    var rich = false
-    val formats = ContributionInk()
-    var position = 0L
+    private val changes = DraftChanges(draft.doc)
+    val steps: Array<TextSplice> get() = changes.splices.toArray()
+    val rich: Boolean get() = changes.rich
+    val formats: ContributionInk get() = changes.formats
+    val position: Long get() = changes.position
+
+    init {
+        draft.observer = Some(changes)
+    }
 
     fun apply(op: JsonValue, log: WordLog) {
         op
@@ -115,7 +147,9 @@ internal class PartnerBatch(
         )
         requireWork(name != "replace_text" || quote != "", "仅改原句请提供 quote，改整段用 replace")
         val target = selectedWords(e, block, quote)
-        val previous = e.contributions.line.revision
+        val previous = e.documentVersion
+        val oldCount = changes.splices.size
+        changes.position = target.end
         e.select(target)
         val action = when (name) {
             case "copy" -> "move"
@@ -220,21 +254,10 @@ internal class PartnerBatch(
             case "restore" -> e.useRevision(log.versionStory(text))
             else -> throw IllegalArgumentException(Some("找不到编辑动作，请按 doc_edit 的 op 枚举重试"))
         }
-        val events = e.contributions.line.since(previous) ?:
-            throw IllegalArgumentException(Some("此操作过大，请拆分"))
-        position = target.end
-        val oldCount = deltas.size
-        for (event in events) {
-            if (event.opaque) rich = true
-            for (p in event.patches) {
-                deltas.add(p.splice)
-                formats.move(p.splice)
-                position = p.splice.result.end
-            }
-        }
-        position = e.doc.input.index.snap(Position(minSize(position, e.doc.length))).offset
-        if (deltas.size == oldCount && events.size > 0L) formats.add(target)
+        val cursor = Position(minSize(changes.position, e.doc.length))
+        changes.position = e.doc.input.index.snap(cursor).offset
+        if (changes.splices.size == oldCount && e.documentVersion != previous) formats.add(target)
         if (name != "replace" && name != "replace_text" && name != "insert" && name != "delete")
-            rich = true
+            changes.rich = true
     }
 }

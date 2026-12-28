@@ -1,0 +1,28 @@
+package scoop.office.app
+
+import scoop.window.asyncio.currentApplicationScope
+
+internal interface OfficeTasks {
+    fun start(work: suspend CoroutineScope.() -> Unit, done: () -> Unit): () -> Unit
+}
+
+/** Both window hosts bind the network jobs to the application scope.
+ * The parent owns shutdown. A UI callback must never join the loop it runs on. */
+internal class WindowTasks : OfficeTasks {
+    public override fun start(
+        work: suspend CoroutineScope.() -> Unit,
+        done: () -> Unit
+    ): () -> Unit {
+        val _ = currentApplicationScope()
+            .launch {
+                try {
+                    work(this)
+                } catch (_: Throwable) {
+                    // Raw transport errors may contain private request data.
+                } finally {
+                    done()
+                }
+            }
+        return {}
+    }
+}

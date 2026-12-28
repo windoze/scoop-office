@@ -1,7 +1,7 @@
 import { commandHint } from "./shortcuts.mjs";
 import { fileTarget, destination, deliver } from "./file-access.mjs";
 import { showWordForm } from "./word-forms.mjs";
-import { showContextMenu } from "./context-menu.mjs";
+import { showContextMenu, watchMenuScroll } from "./context-menu.mjs";
 import { clipboardAction } from "./clipboard.mjs";
 import { fontPicker, syncFont } from "./type-controls.mjs";
 import { createHome, exportFile } from "./home.mjs";
@@ -895,10 +895,13 @@ paper.addEventListener("contextmenu", async event => {
   if (!valid()) return;
 
   // A late worker response must not reopen a menu after the next interaction.
+  // composedPath() is cleared as soon as synchronous event dispatch ends.
+  const path = event.composedPath();
   const pending = new AbortController();
   const cancel = () => pending.abort();
-  for (const name of ["keydown","pointerdown","scroll"])
+  for (const name of ["keydown","pointerdown"])
     document.addEventListener(name, cancel, {capture:true, signal:pending.signal});
+  watchMenuScroll(path, cancel, pending.signal);
   window.addEventListener("blur", cancel, {signal:pending.signal});
   try {
     // Selection commands are ordered, but the geometry worker is independent.
@@ -941,7 +944,7 @@ paper.addEventListener("contextmenu", async event => {
     };
     showContextMenu(event, target.items.map(item => item && {
       label:item.label, command:item.action, enabled:item.enabled, action:() => run(item.action)
-    }));
+    }), path);
   } catch (error) {
     if (!pending.signal.aborted && valid()) notify(error.message);
   } finally {

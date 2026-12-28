@@ -6,9 +6,17 @@ export function closeContextMenu(restore = true) {
   openMenu?.(restore);
 }
 
+// Only scrolling the original target or its ancestors moves the menu anchor.
+// The hidden input, for example, can scroll as the browser moves its caret.
+export function watchMenuScroll(path, dismiss, signal) {
+  document.addEventListener("scroll", event => {
+    if (path.includes(event.target)) dismiss();
+  }, {capture:true, signal});
+}
+
 // Item actions belong to the editor that supplied them. A menu never forwards
 // an event or an item index to whichever document happens to be active later.
-export function showContextMenu(event, entries) {
+export function showContextMenu(event, entries, path = event.composedPath()) {
   const items = entries.filter(item => item?.label);
   if (!items.length) return false;
   event.preventDefault();
@@ -74,7 +82,7 @@ export function showContextMenu(event, entries) {
   const outside = e => { if (!menu.contains(e.target)) close(false); };
   for (const event of ["pointerdown","focusin"])
     document.addEventListener(event, outside, {capture:true, signal});
-  document.addEventListener("scroll", outside, {capture:true, signal});
+  watchMenuScroll(path, () => close(false), signal);
   for (const event of ["resize","blur"])
     window.addEventListener(event, () => close(false), {signal});
   menu.oncontextmenu = e => { e.preventDefault(); e.stopPropagation(); };

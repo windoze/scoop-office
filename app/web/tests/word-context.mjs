@@ -4,6 +4,9 @@ import { readFile } from "node:fs/promises";
 export async function wordContext(page, url) {
   await page.goto(url);
   await page.click('[data-new="text"]');
+  // The example behind the start screen may finish rendering before "new".
+  await page.locator("#home").waitFor({state:"hidden"});
+  assert.equal(await page.inputValue("#name"), "未命名文档");
   await page.context().grantPermissions(["clipboard-read","clipboard-write"]);
   const root = page.locator("#paper"), sheet = root.locator(".sheet").first();
   const menu = page.locator('.office-context-menu[role="menu"]');
@@ -64,6 +67,11 @@ export async function wordContext(page, url) {
   await page.focus("#ime");
   await edit(() => page.keyboard.insertText(text));
   await select();
+  await openAt(await inside());
+  await page.locator("#ime").dispatchEvent("scroll");
+  assert(await menu.isVisible(), "Input scrolling should leave the document menu open");
+  await page.locator("#viewport").dispatchEvent("scroll");
+  assert.equal(await menu.count(), 0, "Scrolling the document should close its menu");
   await openAt(await inside());
   assert.match(await item("复制").locator("kbd").innerText(), /^(⌘|Ctrl\+)C$/);
   assert(await item("复制").isEnabled());

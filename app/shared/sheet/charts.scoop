@@ -174,7 +174,11 @@ internal fun sheetChart(
         val pie = chart.kind == "pie" || chart.kind == "doughnut"
         val horizontal = chart.kind == "bar"
         val base = data[0L]
-        val top = b.y + (if (chart.title == "") 14.0 else 38.0)
+        var dual = false
+        if (chartHasAxes(chart.kind))
+            for (s in data)
+                if (s.secondary) dual = true
+        val top = b.y + (if (chart.title == "") (if (dual && horizontal) 26.0 else 14.0) else 38.0)
         val bottom = b.y +
             b.height -
             (if (chart.legend) 51.0 else 31.0) -
@@ -182,8 +186,9 @@ internal fun sheetChart(
         if (chart.xTitle != "") label(Rect(b.x, bottom + 18.0, b.width, 16.0), chart.xTitle, false)
         if (chart.yTitle != "") label(Rect(b.x, top - 15.0, 84.0, 16.0), chart.yTitle, false)
         val left = b.x + (if (horizontal) 89.0 else 67.0)
-        val width = b.x + b.width - left - 16.0
+        val width = b.x + b.width - left - (if (dual && !horizontal) 64.0 else 16.0)
         val height = bottom - top
+        if (width <= 0.0 || height <= 0.0) return
         label(Rect(b.x + 5.0, b.y + 5.0, b.width - 10.0, 27.0), chart.title, true)
         val categories = base.labels
         if (chart.legend) {
@@ -291,20 +296,8 @@ internal fun sheetChart(
         val stacked = chart.grouping == "stacked" && (chart.kind == "column" || horizontal)
         val positive = MutableArray<Double>(if (stacked) count else 0L) { _ -> 0.0 }
         val negative = MutableArray<Double>(if (stacked) count else 0L) { _ -> 0.0 }
-        if (stacked) {
-            for (series in data)
-                for (i in 0L..<series.values.size) {
-                    val v = pointValue(series, i) ?: continue
-                    val totals = if (v >= 0.0) positive else negative
-                    totals[i] = totals[i] + v
-                    hi = max(hi, totals[i]);
-                    lo = min(lo, totals[i])
-                }
-            for (i in 0L..<count) {
-                positive[i] = 0.0;
-                negative[i] = 0.0
-            }
-        }
+        val up = MutableArray<Double>(if (stacked && dual) count else 0L) { _ -> 0.0 }
+        val down = MutableArray<Double>(if (stacked && dual) count else 0L) { _ -> 0.0 }
         val scatter = chart.kind == "scatter"
         fun xAt(s: XlsxSeries, i: Long): Double = if (i < s.labels.size)
             s.labels[i].toDoubleOrNone() ?: (i + 1L).toDouble()
@@ -319,15 +312,43 @@ internal fun sheetChart(
                     minX = min(minX, x);
                     maxX = max(maxX, x)
                 }
-        val rough = (hi - lo) / 4.0
-        if (!rough.isFinite() || rough <= 0.0) return
-        val unit = pow(10.0, floor(log10(rough)))
-        if (unit == 0.0) return
-        val step = ceil(rough / unit) * unit
-        lo = floor(lo / step) * step
-        hi = ceil(hi / step) * step
-        val scale = (if (horizontal) width else height) / (hi - lo)
-        val zero = if (horizontal) left - lo * scale else top + hi * scale
+        val mainAxis = xlsxChartScale(chart, false)
+        lo = mainAxis.low
+        hi = mainAxis.high
+        val step = mainAxis.step
+        val extent = if (horizontal) width else height
+        val mainScale = extent / (hi - lo)
+        val mainZero = if (horizontal) left - lo * mainScale else top + hi * mainScale
+        val alt = if (dual) xlsxChartScale(chart, true) else mainAxis
+        val altScale = extent / (alt.high - alt.low)
+        val altZero = if (horizontal) left - alt.low * altScale else top + alt.high * altScale
+        if (dual) {
+            val stroke = Paint(Color(0.42, 0.47, 0.55))
+            c
+                .drawRect(
+                    if (horizontal)
+                        Rect(left, top, width, 1.0)
+                    else
+                        Rect(left + width, top, 1.0, height),
+                    stroke
+                )
+            for (i in 0L..6L) {
+                val v = alt.low + i.toDouble() * alt.step
+                if (v > alt.high + alt.step * 0.01) break
+                val text = xlsxFormatNumber(
+                    v.toString(),
+                    if (abs(v) >= 1000000.0) "0.#E+00" else "#,##0.##"
+                )
+                if (horizontal)
+                    label(Rect(altZero + v * altScale - 31.0, top - 21.0, 62.0, 19.0), text, false)
+                else
+                    label(
+                        Rect(left + width, altZero - v * altScale - 10.0, 64.0, 20.0),
+                        text,
+                        false
+                    )
+            }
+        }
         val delta = (if (horizontal) height else width) / count.toDouble()
         val band = delta *
             0.68 /
@@ -344,11 +365,11 @@ internal fun sheetChart(
                 if (abs(v) >= 1000000.0) "0.#E+00" else "#,##0.##"
             )
             if (horizontal) {
-                val x = zero + v * scale
+                val x = mainZero + v * mainScale
                 c.drawRect(Rect(x, top, 1.0, height), rule)
                 label(Rect(x - 32.0, bottom + 2.0, 64.0, 19.0), text, false)
             } else {
-                val y = zero - v * scale
+                val y = mainZero - v * mainScale
                 c.drawRect(Rect(left, y, width, 1.0), rule)
                 label(Rect(b.x, y - 10.0, left - b.x, 20.0), text, false)
             }
@@ -380,6 +401,8 @@ internal fun sheetChart(
         }
         for (j in 0L..<data.size) {
             val s = data[j]
+            val scale = if (s.secondary) altScale else mainScale
+            val zero = if (s.secondary) altZero else mainZero
             val tint = seriesColor(j, s.color)
             val curve = chart.kind ==
                 "line" ||
@@ -432,7 +455,9 @@ internal fun sheetChart(
                 val pos = (i.toDouble() + 0.16) *
                     delta +
                     (if (stacked) 0.0 else j.toDouble() * band)
-                val totals = if (v >= 0.0) positive else negative
+                val totals = if (s.secondary)
+                    (if (v >= 0.0) up else down)
+                else if (v >= 0.0) positive else negative
                 val start = if (stacked) totals[i] else 0.0
                 val axis = zero + (if (horizontal) start else -start)
                 if (stacked) totals[i] = start + v
@@ -458,6 +483,52 @@ internal fun sheetChart(
                     )
                 }
                 i += 1L + count / 1600L
+            }
+        }
+        if (stacked) return
+        c.clipRect(Rect(left, top, width, height))
+        for (j in 0L..<data.size) {
+            val s = data[j]
+            if (s.trendline == "") continue
+            val scale = if (s.secondary) altScale else mainScale
+            val zero = if (s.secondary) altZero else mainZero
+            val points = xlsxTrend(s, scatter)
+            val paint = Paint(seriesColor(j, s.color), PaintingStyle.Stroke, 2.0)
+            var last: Point? = None
+            var phase = 0.0
+            for (point in points) {
+                val u = if (scatter)
+                    (point.x - minX) * width / (if (maxX == minX) 1.0 else maxX - minX)
+                else
+                    (point.x - 0.5) * delta
+                val p = if (horizontal)
+                    Point(zero + point.y * scale, top + u)
+                else
+                    Point(left + u, zero - point.y * scale)
+                if (last != None) {
+                    val a = last!!
+                    val dx = p.x - a.x
+                    val dy = p.y - a.y
+                    val length = sqrt(dx * dx + dy * dy)
+                    if (length > 0.0 && length.isFinite()) {
+                        val cycle = max(8.0, length / (width + height))
+                        var pos = -phase
+                        while (pos < length) {
+                            val start = max(0.0, pos) / length
+                            val stop = min(length, pos + cycle * 0.625) / length
+                            if (stop > start)
+                                c
+                                    .drawLine(
+                                        Point(a.x + dx * start, a.y + dy * start),
+                                        Point(a.x + dx * stop, a.y + dy * stop),
+                                        paint
+                                    )
+                            pos += cycle
+                        }
+                        phase = cycle - (pos - length)
+                    }
+                }
+                last = Some(p)
             }
         }
     } finally {

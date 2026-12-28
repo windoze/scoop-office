@@ -8,6 +8,28 @@ import scoop.office.pptx.*
 import scoop.office.editing.pptxRestyleLabel
 import scoop.text.*
 
+// Deterministic tile order keeps the dissolve stable across redraws and pauses.
+private fun dissolveClip(frame: Canvas, rect: Rect, progress: Double) {
+    val w = rect.width / 32.0
+    val h = rect.height / 18.0
+    val count = (progress * 576.0).toLong()
+    path {
+        // Fifth powers modulo 577 visit every nonzero residue once.
+        for (i in 1L..count) {
+            val cell = (i * i * i * i * i) % 577L - 1L
+            addRect(
+                Rect(
+                    rect.x + (cell % 32L).toDouble() * w,
+                    rect.y + (cell / 32L).toDouble() * h,
+                    w,
+                    h
+                )
+            )
+        }
+    }
+        .use { mask -> frame.clipPath(mask) }
+}
+
 /** Measure the new text in document coordinates. Preserve the original font
  * when shortening again within the same editing session. */
 internal fun fitLabel(fonts: FontCollection, shape: PptxShape, original: Double): PptxShape {
@@ -67,7 +89,12 @@ internal fun slidePicture(deck: PptxPresentation, bytes: Array<Byte>): PptxShape
         }
 }
 
-private struct SlideRecording(val slide: PptxSlide, val bounds: Rect, val drawing: Drawing)
+private struct SlideRecording(
+    val slide: PptxSlide,
+    val bounds: Rect,
+    val drawing: Drawing,
+    val templates: Array<PptxTemplate>
+)
 
 /** Reuse one recording for the large page and its visible thumbnail. Cache only
  * visited pages. Gesture previews never mutate a retained page or the model. */
@@ -80,21 +107,47 @@ internal class SlideArtwork(private val fonts: FontCollection) : Closeable {
     public override fun close() {
         clear()
     }
+    fun paintTemplate(c: Canvas, deck: PptxPresentation, t: PptxTemplate, rect: Rect) {
+        val parent = pptxTemplate(deck, t.parent)
+        val page = PptxSlide(
+            t.shapes,
+            background = if (t.background == "") parent?.background ?: "FFFFFF" else t.background,
+            layoutId = t.parent,
+            showMaster = t.showMaster,
+            picture = t.picture,
+            inheritBackground = t.background == "" && t.picture.bytes.size == 0L
+        )
+        c
+            .withState { canvas ->
+                canvas.translate(rect.x, rect.y)
+                canvas.scale(rect.width / deck.width, rect.height / deck.height)
+                renderSlide(
+                    fonts,
+                    deck,
+                    canvas,
+                    page,
+                    Rect(0.0, 0.0, deck.width, deck.height),
+                    -1L,
+                    None
+                )
+            }
+    }
     fun present(c: Canvas, doc: DeckSession, rect: Rect) {
         val show = doc.show
         val page = doc.current
         val t = show.transition
         val progress = show.progress
-        val dx = if (t.direction == "r")
+        val dx = if (t.direction.startsWith("r"))
             -rect.width
-        else if (t.direction == "l") rect.width else 0.0
-        val dy = if (t.direction == "d")
+        else if (t.direction.startsWith("l")) rect.width else 0.0
+        val dy = if (t.direction.endsWith("d"))
             -rect.height
-        else if (t.direction == "u") rect.height else 0.0
+        else if (t.direction.endsWith("u")) rect.height else 0.0
+        val hasPrevious = show.previous >= 0L && show.previous < doc.count
         c
             .withState { frame ->
                 frame.clipRect(rect)
-                if (progress < 1.0 && show.previous >= 0L && show.previous < doc.count) {
+                if (progress < 1.0 && hasPrevious && t.effect != "pull") {
                     val shift = if (t.effect == "push") progress else 0.0
                     paint(
                         frame,
@@ -105,6 +158,7 @@ internal class SlideArtwork(private val fonts: FontCollection) : Closeable {
                 }
                 val fading = progress < 1.0 && t.effect == "fade"
                 if (fading) frame.saveLayer(progress)
+                if (progress < 1.0 && t.effect == "dissolve") dissolveClip(frame, rect, progress)
                 if (t.effect == "wipe" && progress < 1.0) {
                     val width = if (dx == 0.0) rect.width else rect.width * progress
                     val height = if (dy == 0.0) rect.height else rect.height * progress
@@ -123,7 +177,7 @@ internal class SlideArtwork(private val fonts: FontCollection) : Closeable {
                 frame.scale(rect.width / doc.deck.width, rect.height / doc.deck.height)
                 val bounds = Rect(0.0, 0.0, doc.deck.width, doc.deck.height)
                 frame.clipRect(bounds)
-                frame.drawRect(bounds, Paint(deckColor(page.background, Color.White)))
+                slideBackground(fonts, frame, doc.deck, page, bounds)
                 for (item in page.shapes) {
                     val effect = show.effect(item.id)
                     val f = effect.progress
@@ -160,6 +214,17 @@ internal class SlideArtwork(private val fonts: FontCollection) : Closeable {
                 if (fading) frame.restore()
                 Unit
             }
+        if (t.effect == "pull" && progress < 1.0) {
+            val old = Rect(rect.x - dx * progress, rect.y - dy * progress, rect.width, rect.height)
+            c
+                .withState { frame ->
+                    frame.clipRect(rect)
+                    if (hasPrevious)
+                        paint(frame, doc.deck, show.previous, old)
+                    else
+                        frame.drawRect(old, Paint(Color.Black))
+                }
+        }
     }
     fun paint(
         c: Canvas,
@@ -178,7 +243,7 @@ internal class SlideArtwork(private val fonts: FontCollection) : Closeable {
                 canvas.translate(rect.x, rect.y)
                 canvas.scale(rect.width / deck.width, rect.height / deck.height)
                 when (preview) {
-                    case Some(_) -> renderSlide(fonts, canvas, slide, bounds, active, preview)
+                    case Some(_) -> renderSlide(fonts, deck, canvas, slide, bounds, active, preview)
 
                     case None -> {
                         val old = drawings.remove(page)
@@ -186,6 +251,16 @@ internal class SlideArtwork(private val fonts: FontCollection) : Closeable {
                             case Some(val item) -> {
                                 if (item.bounds ==
                                     bounds &&
+                                    item.templates ===
+                                    deck.templates &&
+                                    item.slide.layoutId ==
+                                    slide.layoutId &&
+                                    item.slide.showMaster ==
+                                    slide.showMaster &&
+                                    item.slide.inheritBackground ==
+                                    slide.inheritBackground &&
+                                    item.slide.picture.bytes ===
+                                    slide.picture.bytes &&
                                     item.slide.shapes ===
                                     slide.shapes &&
                                     item.slide.background ==
@@ -195,19 +270,19 @@ internal class SlideArtwork(private val fonts: FontCollection) : Closeable {
                                 else {
                                     item.drawing.close()
                                     recordDrawing(bounds) { recorder ->
-                                        renderSlide(fonts, recorder, slide, bounds, -1L, None)
+                                        renderSlide(fonts, deck, recorder, slide, bounds, -1L, None)
                                     }
                                 }
                             }
 
                             case None ->
                                 recordDrawing(bounds) { recorder ->
-                                    renderSlide(fonts, recorder, slide, bounds, -1L, None)
+                                    renderSlide(fonts, deck, recorder, slide, bounds, -1L, None)
                                 }
                         }
                         if (drawings.size >= 12L)
                             drawings.remove(drawings.keys.iterator().next()!!)?.drawing?.close()
-                        drawings.put(page, SlideRecording(slide, bounds, drawing))
+                        drawings.put(page, SlideRecording(slide, bounds, drawing, deck.templates))
                         canvas.drawDrawing(drawing)
                     }
                 }

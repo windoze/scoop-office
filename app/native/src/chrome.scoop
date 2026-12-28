@@ -3,7 +3,9 @@ package scoop.office.app
 import scoop.document.editor.*
 import scoop.graphics.*
 import scoop.surface.*
+import scoop.text.*
 import scoop.ui.*
+import scoop.ui.component.*
 import scoop.window.*
 
 private struct OfficeFrame(val suite: Suite, val version: Long, val page: Long, val full: Boolean)
@@ -19,29 +21,70 @@ internal class SuiteRoot(private val suite: Suite, scope: ComponentScope) : Comp
     }
     public override fun render(): View {
         suite.printFonts = Some(scope.defaultFonts)
-        val children: Array<View> = when (suite.tab) {
+        val workspace = when (suite.tab) {
             case Some(val tab) -> {
                 val desk = (tab.preview ?: tab.pane).view()
-                val panel = tab.panel
-                if (!suite.playing && panel?.open == Some(true)) {
-                    val ui = panel!!
-                    [
-                        desk,
-                        element(
-                            { mount -> CollaborationPanel(ui, mount) },
-                            key = ViewKey.Number(-tab.id)
+                when (tab.panel) {
+                    case Some(val panel) ->
+                        Some(
+                            officeWorkspace(
+                                desk,
+                                panel,
+                                assistant = tab.assistant,
+                                enabled = !suite.playing,
+                                key = ViewKey.Number(-tab.id)
+                            )
                         )
-                    ]
-                } else
-                    [desk]
+                    case None -> Some(desk)
+                }
             }
 
-            case None -> []
+            case None -> None
         }
-        return element(
+        val model = suite
+        val confirm = binding({ model.prompt != "" }, { open -> if (!open) model.answer(false) })
+        val prompt = alertDialog(confirm, empty()) {
+            this.theme = Some(officeTheme)
+            this.key = ViewKey.Text("confirm")
+            this.title(model.dialogTitle)
+            this.description(model.prompt)
+            if (model.information)
+                this.cancel("好")
+            else {
+                this.cancel("取消")
+                this
+                    .action("放弃更改", { model.answer(true) }) {
+                        this.theme = Some(officeTheme)
+                        this.variant = ButtonVariant.Destructive
+                    }
+            }
+        }
+        val notices = toaster(suite.notifications) {
+            this.key = ViewKey.Text("notices")
+            this.theme = Some(officeTheme)
+            this.position = ToastPosition.BottomCenter
+            this.offset = statusHeight + 12.0
+            this.width = 324.0
+            this.visibleCount = 1L
+        }
+        val views = when (workspace) {
+            case Some(val desk) -> [desk, notices, prompt]
+            case None -> [notices, prompt]
+        }
+        val frame = element(
             OfficeFrame(suite, pulse, suite.show, suite.playing),
-            { props, mount -> SuiteChrome(props, mount) }, children
+            { props, mount -> SuiteChrome(props, mount) }, views
         )
+        return suite
+            .desktop
+            .menu(
+                frame,
+                OfficeMenuState(
+                    suite.show >= 0L, !suite.busy && suite.prompt == "" && !suite.playing,
+                    suite.tab?.bridge?.reading == Some(false), suite.tab?.previewing == Some(true),
+                    { id -> model.command(id) }
+                )
+            )
     }
 }
 
@@ -67,7 +110,7 @@ private val shortNames = ["文字", "表格", "演示"]
 
 private val examples = ["河岸街区观察笔记", "河岸街区建设清单", "沿河而行"]
 
-private struct ActionRect(val id: String, val box: Rect)
+private struct ActionRect(val id: String, val box: Rect, val title: String = "")
 
 private class SuiteChrome(private val props: Props<OfficeFrame>, scope: ComponentScope) :
     Element<Unit>(scope) {
@@ -81,7 +124,6 @@ private class SuiteChrome(private val props: Props<OfficeFrame>, scope: Componen
             case Some(_) -> true
             case None -> false
         }
-    private val headerHeight: Double get() = if (integrated) 48.0 else 54.0
     private var leading = 0.0
     private var trailing = 0.0
     private var hot = ""
@@ -162,14 +204,12 @@ private class SuiteChrome(private val props: Props<OfficeFrame>, scope: Componen
         if (props.value.page >= 0L) {
             val top = if (props.value.full) 0.0 else headerHeight
             val remaining = if (size.height > top) size.height - top else 0.0
-            val panel = !props.value.full && app.tab?.versionsOpen == Some(true)
-            val split = assistantSplit(size.width, panel)
-            val _ = context.measureChild(0L, Constraints.tight(Size(split.document, remaining)))
+            val _ = context.measureChild(0L, Constraints.tight(Size(size.width, remaining)))
             context.placeChild(0L, Point(0.0, top))
-            if (panel) {
-                val _ = context.measureChild(1L, Constraints.tight(Size(split.panel, remaining)))
-                context.placeChild(1L, Point(split.left, top))
-            }
+        }
+        for (i in context.childCount - 2L..<context.childCount) {
+            val _ = context.measureChild(i, Constraints())
+            context.placeChild(i, Point(0.0, 0.0))
         }
         return LayoutResult(LayoutMetrics(size), Unit)
     }
@@ -180,6 +220,22 @@ private class SuiteChrome(private val props: Props<OfficeFrame>, scope: Componen
         context.place(area, Rect(0.0, 0.0, context.size.width, input))
         context.draw { frame -> paint(frame.canvas, frame.size) }
         context.children()
+        if (hot != "" && app.prompt == "" && !props.value.full && props.value.page >= 0L)
+            context
+                .draw { frame ->
+                    for (button in actions) {
+                        if (button.id != hot || button.title == "") continue
+                        val text = commandHint(button.title)
+                        val width = studio.labelFragment(text, 12.0).size.width + 22.0
+                        val center = button.box.x + button.box.width / 2.0
+                        val x = if (center > frame.size.width - width / 2.0 - 6.0)
+                            frame.size.width - width - 6.0
+                        else if (center < width / 2.0 + 6.0) 6.0 else center - width / 2.0
+                        val box = Rect(x, headerHeight - 2.0, width, 26.0)
+                        frame.canvas.drawRoundRect(box, 5.0, 5.0, Paint(slate))
+                        boxLabel(frame.canvas, studio, box, text, 12.0, Color.White)
+                    }
+                }
         if ((fileDrops?.hover ?: None)?.position != None && !props.value.full) {
             context
                 .draw { frame ->
@@ -201,14 +257,6 @@ private class SuiteChrome(private val props: Props<OfficeFrame>, scope: Componen
         val w = size.width
         val h = size.height
         if (props.value.page < 0L) home(c, w, h) else header(c, w)
-        if (app.prompt != "") {
-            actions.clear()
-            val edge = w - trailing
-            c.drawRect(Rect(0.0, 0.0, w, headerHeight), Paint(Color(1.0, 0.958, 0.88)))
-            caption(c, app.prompt, leading + 18.0, 14.0, edge - leading - 250.0, 14.0, slate, true)
-            button(c, "no", "取消", Rect(edge - 211.0, 7.0, 80.0, 34.0))
-            button(c, "yes", "放弃更改", Rect(edge - 121.0, 7.0, 102.0, 34.0), true, suiteRed)
-        }
     }
     private fun caption(
         c: Canvas,
@@ -227,39 +275,6 @@ private class SuiteChrome(private val props: Props<OfficeFrame>, scope: Componen
                 studio.label(g, value, x, y, sz, color, bold)
             }
     }
-    private fun button(
-        c: Canvas,
-        id: String,
-        text: String,
-        r: Rect,
-        main: Boolean = false,
-        tone: Color = suiteBlue
-    ) {
-        actions.add(ActionRect(id, r))
-        c
-            .drawRoundRect(
-                r,
-                7.0,
-                7.0,
-                Paint(
-                    if (main)
-                        (if (id == hot) slate else tone)
-                    else
-                        (if (id == hot) pastel[0L] else snow)
-                )
-            )
-        val width = text.charLength.toDouble() * 13.0
-        studio
-            .label(
-                c,
-                text,
-                r.x + (r.width - width) * 0.5,
-                r.y + (r.height - 17.0) * 0.5,
-                13.0,
-                if (main) Color.White else slate,
-                true
-            )
-    }
     private fun mark(c: Canvas, x: Double, y: Double) {
         for (n in 0L..2L) {
             val q = n.toDouble()
@@ -272,215 +287,133 @@ private class SuiteChrome(private val props: Props<OfficeFrame>, scope: Componen
                 )
         }
     }
-    private fun compactButton(
+    private fun commandButton(
         c: Canvas,
         id: String,
         title: String,
         x: Double,
-        w: Double,
+        width: Double,
         tone: Color,
-        main: Boolean = false
+        active: Boolean = false
     ) {
-        val r = Rect(x, 8.0, w, 32.0)
-        actions.add(ActionRect(id, r))
-        val color = if (main) Color.White else if (id == hot) tone else slate
-        if (main || id == hot)
-            c
-                .drawRoundRect(
-                    r,
-                    6.0,
-                    6.0,
-                    Paint(if (main) (if (id == hot) slate else tone) else Color.White)
+        val r = Rect(x, 5.0, width, headerHeight - 10.0)
+        actions.add(ActionRect(id, r, if (title == "AI") "AI 助手" else title))
+        val color = if (active || id == hot || id == "save") tone else slate
+        if (active || id == hot)
+            c.drawRoundRect(r, 4.0, 4.0, Paint(if (active) Color.White else snow))
+        val icon = lucidePath(title) != ""
+        val text = width >= 40.0 || !icon
+        if (icon)
+            icons
+                .draw(
+                    c,
+                    title,
+                    x + (if (text) 13.0 else width * 0.5),
+                    headerHeight * 0.5,
+                    15.0,
+                    color
                 )
-        val label = w >= 60.0
-        icons.draw(c, title, x + (if (label) 17.0 else w * 0.5), 24.0, 16.5, color)
-        if (label) studio.label(c, title, x + 31.0, 15.5, 12.5, color, true)
+        if (text)
+            boxLabel(
+                c, studio, if (icon) r.{x: x + 17.0, width: width - 17.0} else r,
+                title, 12.0, color, active
+            )
     }
-    private fun integratedHeader(c: Canvas, w: Double) {
+
+    private fun header(c: Canvas, w: Double) {
         val k = props.value.page
         val current = app.at(k) ?: return
         val reader = current.bridge.reading
         val space = w - leading - trailing
-        val roomy = space >= 930.0
-        val wide = space >= 715.0
+        val wide = space >= 720.0
         val tone = colors[k]
-        c.drawRect(Rect(0.0, 0.0, w, 48.0), Paint(barBase))
-        var x = leading + 8.0
-        val homeWidth = if (roomy) 68.0 else 35.0
-        compactButton(c, "home", "首页", x, homeWidth, tone)
-        x += homeWidth + 9.0
-        c.drawRect(Rect(x, 14.0, 1.0, 20.0), Paint(paleLine))
-        x += 9.0
-        val width = if (roomy) 72.0 else if (wide) 59.0 else 35.0
-        for (i in 0L..2L) {
-            val r = Rect(x, 7.0, width, 34.0)
-            actions.add(ActionRect(ids[i], r))
-            val name = shortNames[i]
-            val col = if (i == k || hot == ids[i]) colors[i] else faint
-            if (i == k || hot == ids[i])
-                c.drawRoundRect(r, 7.0, 7.0, Paint(if (i == k) Color.White else pastel[i]))
-            if (roomy || !wide) icons.draw(c, name, x + 17.0, 24.0, 17.0, col)
-            if (wide)
-                studio.label(c, name, x + (if (roomy) 32.0 else 16.0), 15.0, 13.0, col, i == k)
-            if (app.at(i)?.dirty == Some(true))
-                c.drawCircle(Point(x + width - 6.0, 12.0), 2.6, Paint(colors[i]))
-            x += width + 3.0
-        }
-        var right = w - trailing - 12.0
-        val mode = if (reader) "返回编辑" else "只读"
-        val mw = if (!wide) 35.0 else if (reader) 96.0 else 66.0
-        right -= mw
+        c.drawRect(Rect(0.0, 0.0, w, headerHeight), Paint(barBase))
+        var x = leading + 6.0
+        commandButton(c, "home", "首页", x, 28.0, tone)
+        x += 34.0
+        c.drawRect(Rect(x, 10.0, 1.0, 16.0), Paint(paleLine))
+        x += 6.0
+        var right = w - trailing - 8.0
         if (current.previewing) {
-            button(c, "live", "返回当前稿", Rect(w - trailing - 125.0, 7.0, 110.0, 34.0), true, tone)
-            caption(c, "版本预览  ·  只读", x + 14.0, 14.0, w - trailing - x - 150.0, 14.0, tone, true)
-            return
-        }
-        compactButton(c, "read", mode, right, mw, tone, reader)
-        if (k != 0L && !reader && right - x > 78.0) {
-            right -= 66.0
-            button(
-                c,
-                "versions",
-                "协作",
-                Rect(right, 8.0, 58.0, 32.0),
-                current.panel?.open == Some(true),
-                tone
-            )
-        }
-        for (id in ["output", "copy", "save", "open", "new"]) {
-            if (reader && id == "save") continue
-            val label = when (id) {
-                case "output" -> "打印"
-                case "copy" -> "另存为"
-                case "save" -> "保存"
-                case "open" -> "打开"
-                else -> "新建"
-            }
-            val span = if (roomy) (if (id == "copy") 81.0 else 67.0) else 36.0
-            if (right - span < x + (if (id == "output") 4.0 else 35.0)) continue
-            right -= span + 4.0
-            compactButton(c, id, label, right, span, tone, id == "save")
-        }
-        val available = right - x - 26.0
-        if (available > 28.0) {
-            val msg = if (app.message != "")
-                app.message
-            else if (current.dirty) "未保存" else if (current.path != None) "已保存" else "本地文档"
-            val status = available >= 256.0
-            val origin = x + 13.0
-            caption(
-                c,
-                current.name,
-                origin,
-                if (status) 5.0 else 14.0,
-                available,
-                14.0,
-                slate,
-                true
-            )
-            if (status) {
-                c
-                    .drawCircle(
-                        Point(origin + 3.5, 34.5),
-                        3.0,
-                        Paint(if (current.dirty) tone else Color(0.48, 0.57, 0.66))
-                    )
-                caption(
+            right -= 86.0
+            commandButton(c, "live", "返回当前稿", right, 86.0, tone, true)
+        } else {
+            val mw = if (!wide) 28.0 else if (reader) 78.0 else 56.0
+            right -= mw
+            commandButton(c, "read", if (reader) "返回编辑" else "只读", right, mw, tone, reader)
+            if (k != 0L && !reader && right - x > 115.0) {
+                val aiWidth = if (right - x > 440.0) 68.0 else 34.0
+                right -= aiWidth
+                val label = if (aiWidth < 40.0)
+                    "AI"
+                else if (current.assistant?.open == Some(true)) "收起 AI" else "AI 助手"
+                commandButton(
                     c,
-                    msg,
-                    origin + 12.0,
-                    26.0,
-                    available - 12.0,
-                    11.5,
-                    if (current.dirty) tone else faint
+                    "assistant",
+                    label,
+                    right,
+                    aiWidth - 2.0,
+                    tone,
+                    current.assistant?.open == Some(true)
                 )
+                right -= 45.0
+                commandButton(c, "versions", "协作", right, 42.0, tone, current.versionsOpen)
+            }
+            right -= 6.0
+            c.drawRect(Rect(right, 10.0, 1.0, 16.0), Paint(paleLine))
+            right -= 6.0
+            for (id in ["output", "copy", "save", "open", "new"]) {
+                if (reader && id == "save") continue
+                val label = when (id) {
+                    case "output" -> "打印"
+                    case "copy" -> "另存为"
+                    case "save" -> "保存"
+                    case "open" -> "打开"
+                    else -> "新建"
+                }
+                val span = if (wide && id == "save") 56.0 else 28.0
+                val reserve = if (!reader && (id == "output" || id == "copy")) 34.0 else 0.0
+                if (right - span < x + 4.0 + reserve) continue
+                right -= span + 2.0
+                commandButton(c, id, label, right, span, tone)
             }
         }
-    }
-    private fun header(c: Canvas, w: Double) {
-        if (integrated) {
-            integratedHeader(c, w)
-            return
-        }
-        val k = props.value.page
-        val tab = app.at(k) ?: return
-        c.drawRect(Rect(0.0, 0.0, w, 54.0), Paint(Color.White))
-        c.drawRect(Rect(0.0, 53.0, w, 1.0), Paint(paleLine))
-        mark(c, 18.0, 17.0)
-        actions.add(ActionRect("home", Rect(4.0, 2.0, 86.0, 50.0)))
-        studio.label(c, "首页", 47.0, 18.0, 13.0, if (hot == "home") suiteBlue else slate, true)
-        for (i in 0L..2L) {
-            val x = 94.0 + 62.0 * i.toDouble()
-            val r = Rect(x, 11.0, 59.0, 32.0)
-            actions.add(ActionRect(ids[i], r))
-            if (i == k || hot == ids[i]) c.drawRoundRect(r, 7.0, 7.0, Paint(pastel[i]))
-            studio
-                .label(
-                    c,
-                    shortNames[i],
-                    x + 16.0,
-                    18.0,
-                    13.0,
-                    if (i == k) colors[k] else faint,
-                    true
-                )
-            if (app.at(i)?.dirty == Some(true))
-                c.drawCircle(Point(x + 50.0, 17.0), 2.7, Paint(colors[i]))
-        }
-        val right = w - 18.0
-        val reader = tab.bridge.reading
-        if (tab.previewing) {
-            button(c, "live", "返回当前稿", Rect(right - 110.0, 10.0, 110.0, 34.0), true, colors[k])
-            caption(c, "版本预览  ·  只读", 310.0, 16.0, w - 460.0, 14.0, colors[k], true)
-            return
-        }
-        button(
-            c,
-            "read",
-            if (reader) "返回编辑" else "只读",
-            Rect(right - 84.0, 10.0, 84.0, 34.0),
-            reader,
-            colors[k]
-        )
-        val versions = k != 0L && !reader && w >= 460.0
-        val space = if (versions) 72.0 else 0.0
-        if (versions)
-            button(
-                c,
-                "versions",
-                "协作",
-                Rect(right - 156.0, 10.0, 64.0, 34.0),
-                tab.panel?.open == Some(true),
-                colors[k]
+        val available = right - x - 12.0
+        if (available < 30.0) return
+        val note = if (current.previewing)
+            "版本预览 · 只读"
+        else if (app.saving)
+            "正在保存…"
+        else if (current.dirty) "未保存" else if (current.path != None) "已保存" else ""
+        val status = if (note != "" && available >= 152.0)
+            studio.labelFragment(note, 11.5).size.width + 18.0
+        else
+            0.0
+        val title = current.name
+        val dot = title.lastIndexOf('.')
+        val omitExtension = dot >
+            0L &&
+            studio.labelFragment(title, 13.0, true).size.width >
+            available -
+            status
+        val name = if (omitExtension) title.substring(0L, dot) else title
+        val natural = studio.labelFragment(name, 13.0, true).size.width + 8.0
+        val nameWidth = if (natural < available - status) natural else available - status
+        val total = nameWidth + status
+        val center = (w - total) * 0.5
+        val left = if (center < x + 6.0)
+            x + 6.0
+        else if (center + total > right - 6.0) right - 6.0 - total else center
+        val box = Rect(left, 0.0, nameWidth, headerHeight)
+        boxLabel(c, studio, box, name, 13.0, slate, true)
+        if (status > 0.0) {
+            c.drawRect(Rect(left + nameWidth + 5.0, 12.0, 1.0, 12.0), Paint(paleLine))
+            boxLabel(
+                c, studio, Rect(left + nameWidth + 10.0, 0.0, status - 10.0, headerHeight),
+                note, 11.5, if (current.dirty) tone else faint
             )
-        val tools = right - space
-        if (w >= 460.0 + space) button(c, "output", "打印", Rect(tools - 156.0, 10.0, 64.0, 34.0))
-        if (w >= 540.0 + space) button(c, "copy", "另存为", Rect(tools - 238.0, 10.0, 74.0, 34.0))
-        if (!reader && w >= 616.0 + space)
-            button(c, "save", "保存", Rect(tools - 310.0, 10.0, 64.0, 34.0), true, colors[k])
-        if (w >= 688.0 + space) button(c, "open", "打开", Rect(tools - 382.0, 10.0, 64.0, 34.0))
-        if (w >= 760.0 + space) button(c, "new", "新建", Rect(tools - 454.0, 10.0, 64.0, 34.0))
-        val px = 310.0
-        val available = w - px - (if (versions) 564.0 else 492.0)
-        if (available > 0.0) {
-            val note = if (app.message != "")
-                app.message
-            else if (tab.dirty) "未保存" else if (tab.path != None) "已保存" else "本地文档"
-            caption(
-                c,
-                tab.name,
-                px,
-                if (available > 112.0) 8.0 else 17.0,
-                available,
-                14.0,
-                ink,
-                true
-            )
-            if (available > 112.0)
-                caption(c, note, px, 28.0, available, 11.5, if (tab.dirty) colors[k] else faint)
         }
     }
-
     private fun thumbnail(c: Canvas, x: Double, y: Double, w: Double, k: Long) {
         val color = colors[k]
         val pw = if (k == 0L) 81.0 else 145.0
@@ -564,7 +497,6 @@ private class SuiteChrome(private val props: Props<OfficeFrame>, scope: Componen
         mark(c, start, 23.0)
         if (end - start > 330.0)
             studio.label(c, "Scoop Office", start + 34.0, 19.0, 20.0, slate, true)
-        caption(c, app.message, start + 205.0, 25.0, end - start - 350.0, 13.0, faint)
         val open = Rect(end - 128.0, 14.0, 128.0, 38.0)
         actions.add(ActionRect("open", open))
         c.drawRoundRect(open, 8.0, 8.0, Paint(if (hot == "open") slate else suiteBlue))

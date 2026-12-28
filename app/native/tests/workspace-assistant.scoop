@@ -1,0 +1,144 @@
+package scoop.office.app
+
+import scoop.document.editing.*
+import scoop.json.*
+import scoop.office.*
+import scoop.test.*
+import scoop.text.*
+
+private class AssistantTrial(
+    format: String,
+    initial: OfficeFile,
+    private val publish: (WorkspaceChange, String) -> Boolean
+) {
+    private val position = OfficePosition()
+    private val history = WorkspaceHistory(
+        SnapshotHistory(WorkspaceFrame(position, Some(initial)), "desk"),
+        "我"
+    )
+    val log = WorkspaceRevisions(format, history, { _, _ -> Unit }, { _, _ -> false })
+    private val partner = WorkspacePartner(log)
+    val start = request("start", jsonObject { add("input", aiText("补充说明")) })
+    private val turn = start.aiLong("turn")
+    fun request(action: String, input: JsonValue): JsonValue = partner
+        .request(action, input, position, workClock(), publish)
+    fun call(id: String, tool: String, args: JsonValue): JsonValue {
+        val serial = turn
+        return request(
+            "call",
+            jsonObject {
+                add("turn", aiNumber(serial))
+                add("id", aiText(id))
+                add("name", aiText(tool))
+                add("args", args)
+            }
+        )
+    }
+    fun edit(id: String, version: Long, operations: String, preview: Boolean = false): JsonValue =
+        call(
+            id,
+            "doc_edit",
+            jsonObject {
+                add("version", aiNumber(version))
+                add("summary", aiText("更新说明"))
+                add("operations", Json.parse(operations))
+                add("preview", aiFlag(preview))
+            }
+        )
+    fun stop() {
+        val serial = turn
+        assertTrue(request("stop", jsonObject { add("turn", aiNumber(serial)) }).aiBool("ok"))
+    }
+    fun author(): String = log.command("state")["commits"]!![0L].aiString("name")
+}
+
+@Test
+private class WorkspaceAssistantTests {
+    @Test fun sheetEditProtectsNewInputAndCanUndoOneWholeBatch() {
+        val book = SheetBook(sheetExample(true))
+        book.edit("手填的标题")
+        val trial = AssistantTrial(workbookSuffix, OfficeFile.Workbook(book.snapshot())) {
+            change,
+            note
+            ->
+            book.publishEdit(change.cells, note, change.time)
+        }
+        book.onRevision = Some(
+            { actor, note, model ->
+                trial.log.record(actor, note, OfficeFile.Workbook(model), OfficePosition())
+            }
+        )
+        assertFalse(Json.stringify(trial.start).contains("手填的标题"))
+        val read = trial.call("a", "doc_read", Json.parse("{}"))
+        assertTrue(Json.stringify(read).contains("手填的标题"))
+        val batch =
+            "[{\"op\":\"number\",\"cell\":\"A2\",\"value\":\"21\"},{\"op\":\"formula\",\"cell\":\"B2\",\"value\":\"=A2*2\"}]"
+        val preview = trial.edit("p", read.aiLong("version"), batch, true)
+        assertTrue(preview.aiBool("ok"))
+        assertFalse(preview.aiBool("applied"))
+        assertEquals(0L, trial.log.version)
+        book.edit("刚刚修订的标题")
+        assertFalse(trial.edit("b", read.aiLong("version"), batch).aiBool("ok"))
+        val next = trial.call("c", "doc_read", Json.parse("{}")).aiLong("version")
+        val invalid =
+            "[{\"op\":\"text\",\"cell\":\"A1\",\"value\":\"替换\"},{\"op\":\"blank\",\"cell\":\"A0\"}]"
+        assertFalse(trial.edit("d", next, invalid).aiBool("ok"))
+        assertEquals("刚刚修订的标题", book.page.cell(0L, 0L)!!.value)
+        val receipt = trial.edit("e", next, batch)
+        assertTrue(receipt.aiBool("committed"))
+        assertEquals("AI 助手", trial.author())
+        assertEquals("42", book.page.cell(1L, 1L)!!.value)
+        assertEquals(Json.stringify(receipt), Json.stringify(trial.edit("e", next, batch)))
+        assertEquals(receipt.aiLong("version"), trial.log.version)
+        book.undo()
+        assertTrue(book.page.cell(1L, 0L)?.value == None)
+        assertTrue(book.page.cell(1L, 1L)?.value == None)
+        assertEquals("刚刚修订的标题", book.page.cell(0L, 0L)!!.value)
+        book.redo()
+        assertEquals("42", book.page.cell(1L, 1L)!!.value)
+        trial.stop()
+        assertFalse(trial.edit("f", trial.log.version, batch).aiBool("ok"))
+    }
+
+    @Test fun slideContributionIsAttributedAndReversible() {
+        val session = DeckSession(slidesExample(true))
+        val trial = AssistantTrial(presentationSuffix, OfficeFile.Presentation(session.deck)) {
+            change,
+            note
+            ->
+            when (change.model) {
+                case Presentation(val deck) -> session.publishEdit(deck, note)
+                else -> false
+            }
+        }
+        session.onRevision = Some(
+            { actor, note, frame ->
+                trial
+                    .log
+                    .record(
+                        actor,
+                        note,
+                        OfficeFile.Presentation(frame.deck),
+                        OfficePosition(frame.page)
+                    )
+            }
+        )
+        val batch =
+            "[{\"op\":\"add\",\"slide\":1,\"text\":\"我的图文\",\"x\":20,\"y\":50},{\"op\":\"notes\",\"slide\":1,\"text\":\"下一节\"}]"
+        val version = trial.call("a", "doc_read", Json.parse("{}")).aiLong("version")
+        val reply = trial.edit("b", version, batch)
+        assertTrue(reply.aiBool("committed"))
+        assertEquals("C1", reply.aiString("head"))
+        assertEquals("AI 助手", trial.author())
+        assertEquals("我的图文", session.deck.slides[0L].shapes[0L].text)
+        assertEquals("下一节", session.deck.slides[0L].notes)
+        session.undo()
+        assertEquals(0L, session.deck.slides[0L].shapes.size)
+        assertEquals("", session.deck.slides[0L].notes)
+        session.redo()
+        assertEquals("下一节", session.deck.slides[0L].notes)
+        trial.stop()
+        assertFalse(trial.edit("c", trial.log.version, batch).aiBool("ok"))
+        assertEquals(1L, session.deck.slides[0L].shapes.size)
+    }
+}

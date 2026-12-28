@@ -24,42 +24,8 @@ private fun drawSlideTool(c: Canvas, studio: Studio, b: SlideButton, hover: Stri
                 Paint(if (primary) deckAccent else if (b.active) deckSoft else stageGray)
             )
     }
-    if (b.command == "size") c.drawRoundRect(r, 5.0, 5.0, Paint(deckEdge, PaintingStyle.Stroke))
-    if (b.color != "" || b.command == "fill") {
-        val square = Rect(r.x + 6.0, r.y + 9.0, 12.0, 12.0)
-        c.drawRoundRect(square, 2.0, 2.0, Paint(deckColor(b.color, Color.White)))
-        c.drawRoundRect(square, 2.0, 2.0, Paint(deckEdge, PaintingStyle.Stroke, 0.8))
-        if (b.color == "")
-            c
-                .drawLine(
-                    Point(square.x, square.y + 12.0),
-                    Point(square.x + 12.0, square.y),
-                    Paint(deckAccent)
-                )
-        studio.label(c, b.label, r.x + 24.0, r.y + 6.0, 13.0, shade)
-        return
-    }
-    val title = b.label
     val arrow = b.command == "prev" || b.command == "next"
-    val large = b.command == "larger" || b.command == "smaller"
-    val size = if (arrow) 21.0 else if (large) 18.0 else 13.0
-    val approx = if (title.byteLength <= 1L || arrow || large)
-        size * 0.58
-    else if (b.command == "size" && title != "字号")
-        title.byteLength.toDouble() * 6.8
-    else
-        title.byteLength.toDouble() / 3.0 * size
-    val x = r.x + (r.width - approx) / 2.0
-    val y = r.y + (r.height - size * 1.32) / 2.0
-    if (b.command == "italic") {
-        c
-            .withState { child ->
-                child.translate(x + 2.0, y)
-                child.concat(Transform(c = -0.20))
-                studio.label(child, title, 0.0, 0.0, size, shade, true)
-            }
-    } else
-        studio.label(c, title, x, y, size, shade, primary || b.command == "bold" || b.active)
+    boxLabel(c, studio, r, b.label, if (arrow) 19.0 else 12.0, shade, primary || b.active)
 }
 
 private fun drawRail(
@@ -73,19 +39,15 @@ private fun drawRail(
     if (view.rail <= 0.0 || view.footer <= view.top) return
     c.drawRect(Rect(0.0, view.top, view.rail, view.footer - view.top), Paint(thumbGray))
     val heading = doc.current.section.name
-    studio
-        .label(
-            c,
-            if (heading == "")
-                "幻灯片"
-            else if (heading.charLength > 7L) heading.slice(0L, 6L) + "…" else heading,
-            16.0,
-            view.top + 13.0,
-            13.0,
-            deckInk,
-            true
-        )
-    studio.label(c, doc.count.toString(), view.rail - 43.0, view.top + 13.0, 12.0, deckMuted, true)
+    val band = view.strip.y - view.top
+    boxLabel(
+        c, studio, Rect(9.0, view.top, view.rail - 54.0, band),
+        if (heading == "") "幻灯片" else heading, 13.0, deckInk, true, true
+    )
+    boxLabel(
+        c, studio, Rect(view.rail - 44.0, view.top, 36.0, band),
+        doc.count.toString(), 12.0, deckMuted, true
+    )
     c
         .withState { list ->
             list.clipRect(view.strip)
@@ -234,9 +196,15 @@ internal fun drawSlides(
                 }
                 if (doc.playing)
                     art.present(stage, doc, page)
-                else
+                else if (view.templateView) {
+                    art.paintTemplate(stage, doc.deck, doc.inspector.template!!, page)
+                    when (doc.inspector.slot) {
+                        case Some(val item) -> selectionFrame(stage, view, item)
+                        case None -> Unit
+                    }
+                } else
                     art.paint(stage, doc.deck, doc.page, page, doc.selected, drag)
-                if (doc.editable && doc.selected >= 0L && field != "shape")
+                if (!view.templateView && doc.editable && doc.selected >= 0L && field != "shape")
                     for (i in 0L..<doc.current.shapes.size) {
                         val target = doc.current.shapes[i]
                         if (i == doc.selected)
@@ -294,7 +262,7 @@ internal fun drawSlides(
         return
     }
     c.drawRect(Rect(0.0, 0.0, size.width, view.top), Paint(Color.White))
-    c.drawRect(Rect(0.0, view.footer, size.width, 36.0), Paint(Color.White))
+    c.drawRect(Rect(0.0, view.footer, size.width, statusHeight), Paint(Color.White))
     drawRail(c, studio, art, view, doc, insertion)
     if (view.notesHeight > 0.0 && view.notes.width > 28.0) {
         val box = view.notes
@@ -333,16 +301,10 @@ internal fun drawSlides(
         right = b.rect.x + b.rect.width
     }
     val pos = if (doc.count == 0L) 0L else doc.page + 1L
-    studio
-        .label(
-            c,
-            pos.toString() + " / " + doc.count.toString(),
-            47.0,
-            view.footer + 9.0,
-            12.5,
-            deckInk,
-            true
-        )
+    boxLabel(
+        c, studio, Rect(37.0, view.footer, 86.0, statusHeight),
+        pos.toString() + " / " + doc.count.toString(), 12.0, deckInk, true
+    )
     if (size.width > 575.0) {
         val help = if (doc.reading)
             "只读浏览"
@@ -353,22 +315,22 @@ internal fun drawSlides(
                 case "size" -> "输入 1 到 400 磅，按回车确认"
                 case "hex" -> "选择色块，或输入六位色值"
                 case "section" -> "输入节名称，按回车确认"
+                case "property" -> doc.inspector.hint
+                case "data" -> doc.inspector.hint
                 else ->
                     if (doc.current.animations.size > 0L)
                         "动画 " + doc.current.animations.size.toString() + " 项 · F5 放映"
                     else
                         "双击编辑文字，拖动调整位置"
             }
-        studio.label(c, help, view.rail + 40.0, view.footer + 9.0, 12.0, deckMuted)
-        studio
-            .label(
-                c,
-                (view.scale * 100.0 + 0.5).toLong().toString() + "%",
-                size.width - 135.0,
-                view.footer + 9.0,
-                12.5,
-                deckMuted
-            )
+        boxLabel(
+            c, studio, Rect(158.0, view.footer, size.width - 312.0, statusHeight),
+            help, 12.0, deckMuted, left = true
+        )
+        boxLabel(
+            c, studio, Rect(size.width - 140.0, view.footer, 64.0, statusHeight),
+            (view.scale * 100.0 + 0.5).toLong().toString() + "%", 12.0, deckMuted
+        )
     }
     if (field != "" && field != "hex") {
         val box = view.inputBox

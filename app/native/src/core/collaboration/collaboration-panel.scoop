@@ -39,7 +39,7 @@ internal class CollaborationLayout : Closeable {
     fun place(context: SceneContext) {
         for (item in inputs) {
             val r = item.rect
-            val color = if (item.field.area.isFocusActive) wordBlue else rule
+            val color = if (item.field.area.isFocusActive) collaborationBlue else rule
             context
                 .draw { frame ->
                     frame.canvas.drawRoundRect(r, 7.0, 7.0, Paint(Color.White))
@@ -73,7 +73,7 @@ internal class CollaborationPanel(private val ui: CollaborationUi, scope: Compon
             fontSize = 13.0;
             color = faint
         },
-        caretColor = wordBlue
+        caretColor = collaborationBlue
     )
     private val area = scope
         .createArea(focusable = true) { ctx, event ->
@@ -215,7 +215,7 @@ internal class CollaborationPanel(private val ui: CollaborationUi, scope: Compon
     public override fun measure(context: MeasureContext, constraints: Constraints): LayoutResult<
         CollaborationLayout
     > {
-        val size = constraints.constrain(Size(360.0, 720.0))
+        val size = constraints.workspaceSize(360.0, 720.0)
         val layout = CollaborationLayout()
         val w = size.width - 32.0
         val h = size.height
@@ -388,7 +388,7 @@ internal class CollaborationCanvas(private val ui: CollaborationUi) {
         }
         val head = ui.state.aiString("head")
         buttons.label(c, "版本记录", 16.0, y + 10.0, 88.0, ink, 13.5, true)
-        buttons.label(c, "最新  " + head, 104.0, y + 11.0, w - 120.0, wordBlue, 12.0, true)
+        buttons.label(c, "最新  " + head, 104.0, y + 11.0, w - 120.0, collaborationBlue, 12.0, true)
         timeline(c, Rect(1.0, y + 37.0, w - 1.0, h - 49.0 - y - 37.0))
     }
     private fun timeline(c: Canvas, clip: Rect) {
@@ -416,7 +416,7 @@ internal class CollaborationCanvas(private val ui: CollaborationUi) {
                     val caption = if (note != "")
                         note
                     else if (item.aiString("parent") == "") "初始文档" else "未填写说明"
-                    val tone = if (i == 0L) wordBlue else revisionMuted
+                    val tone = if (i == 0L) collaborationBlue else revisionMuted
                     layer.drawCircle(Point(18.0, top + 18.0), 4.2, Paint(tone))
                     layer
                         .drawRoundRect(
@@ -479,7 +479,7 @@ internal class CollaborationCanvas(private val ui: CollaborationUi) {
         val meta = if (ref != ui.targetRef)
             "将引用选中的文字"
         else if (ui.previewDate == "") "只读  ·  可选取文字复制" else "只读  ·  " + ui.previewDate
-        buttons.label(c, meta, 16.0, 87.0, w - 32.0, wordBlue, 12.0, true)
+        buttons.label(c, meta, 16.0, 87.0, w - 32.0, collaborationBlue, 12.0, true)
         val at = h - 92.0
         if (ui.confirmingRestore) {
             buttons.label(c, "用此版替换当前稿，作为新编辑", 16.0, at - 24.0, w - 32.0, revisionWarning)

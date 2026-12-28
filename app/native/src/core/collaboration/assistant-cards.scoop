@@ -5,6 +5,8 @@ import scoop.graphics.*
 import scoop.graphics.text.*
 import scoop.math.*
 
+internal val collaborationBlue = Color(0.125, 0.345, 0.700)
+
 internal val assistantTint = Color(0.895, 0.935, 1.0)
 
 private val aiAfter = Color(0.025, 0.38, 0.255)
@@ -59,26 +61,13 @@ internal class AssistantControls(private val studio: Studio) {
         val fill = if (!enabled)
             aiPaper
         else if (primary) {
-            if (hover) ink else wordBlue
+            if (hover) ink else collaborationBlue
         } else if (hover || on) assistantTint else aiPaper
         c.drawRoundRect(box, 6.0, 6.0, Paint(fill))
         val color = if (!enabled)
             Color(0.58, 0.62, 0.68)
-        else if (primary) Color.White else if (hover || on) wordBlue else ink
-        var width = 0.0
-        for (ch in title)
-            width += if (ch.code > 255) 12.5 else 6.5
-        val inset = max(2.0, (box.width - width) / 2.0)
-        label(
-            c,
-            title,
-            box.x + inset,
-            box.y + (box.height - 17.0) / 2.0,
-            box.width - inset,
-            color,
-            12.5,
-            on || primary
-        )
+        else if (primary) Color.White else if (hover || on) collaborationBlue else ink
+        boxLabel(c, studio, box, title, if (kind == "close") 15.0 else 12.5, color, on || primary)
     }
 }
 
@@ -113,7 +102,7 @@ private class AssistantBubble(val row: AssistantRow, val width: Double, fonts: F
                 left + 13.0,
                 y + 10.0,
                 w - 105.0,
-                if (receipt) aiAfter else wordBlue,
+                if (receipt) aiAfter else collaborationBlue,
                 12.0,
                 true
             )

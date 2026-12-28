@@ -12,8 +12,8 @@ export function workbookProjection(book) {
     date1904: !!book.date1904,
     active: book.active,
     styles: book.styles ?? [{}],
-    sheets: book.sheets.map(({ uid, name, cells, merges, rules, rows, pivots }) =>
-      ({ uid, name, cells, merges, rules, rows, pivots })),
+    sheets: book.sheets.map(({ uid, name, cells, merges, rules, rows, autoFilter, filters, pivots, validations }) =>
+      ({ uid, name, cells, merges, rules, rows, autoFilter, filters, pivots, validations })),
   };
 }
 

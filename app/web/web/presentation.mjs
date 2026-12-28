@@ -41,23 +41,45 @@ const dispose = new FinalizationRegistry(session => run({ action:"dispose", sess
 
 function projection(doc, page) {
   return {
-    width: doc.width, height: doc.height, theme: doc.theme,
+    width: doc.width, height: doc.height, theme: doc.theme, templates:page ? [] : doc.templates, firstNumber:doc.firstNumber,
     slides: (page ? [page] : doc.slides).map(({ shapes, ...slide }) => ({
-      ...slide, shapes: shapes.map(({ image, insertedImage, media, label, ...shape }) => shape),
+      ...slide, shapes: shapes.map(({ image, insertedImage, media, label, sourceSlide, ...shape }) => shape),
     })),
   };
+}
+
+export function withImportedMedia(next, before = []) {
+  const existing = new Map(before.map(s => [s.uid,s]));
+  return next.map(s => {
+    const source = existing.get(s.uid);
+    if (!source) return s;
+    const result = {...s};
+    for (const name of [...importFields, "clearPicture"])
+      if (name in source && !(name in result)) result[name] = source[name];
+    if (s.children) result.children = withImportedMedia(s.children,source.children);
+    if (s.shapes) result.shapes = withImportedMedia(s.shapes,source.shapes);
+    return result;
+  });
 }
 
 export function prepareDeck(doc) {
   if (initialized.has(doc)) return doc;
   const ready = run({ action:"prepare", model: projection(doc) });
   doc.theme ??= ready.theme;
+  doc.templates ??= ready.templates;
+  doc.firstNumber ??= ready.firstNumber;
   doc.width ??= ready.width;
   doc.height ??= ready.height;
   for (const [i, page] of doc.slides.entries()) {
     const { shapes, ...props } = ready.slides[i];
+    if (props.notesPage && page.notesPage)
+      props.notesPage = withImportedMedia([props.notesPage],[page.notesPage])[0];
     Object.assign(page, props);
-    for (const [j, item] of page.shapes.entries()) Object.assign(item, shapes[j]);
+    for (const [j, item] of page.shapes.entries()) {
+      const { children, ...attributes } = shapes[j];
+      Object.assign(item, attributes);
+      if (children) item.children = withImportedMedia(children,item.children);
+    }
   }
   initialized.add(doc);
   return doc;
@@ -87,6 +109,11 @@ const metadata = [
   "animations",
   "layout",
   "layoutName",
+  "layoutId",
+  "showMaster",
+  "notesPage",
+  "inheritBackground",
+  "clearPicture",
 ];
 const editable = [
   "text",
@@ -110,18 +137,64 @@ const editable = [
   "flipX",
   "flipY",
   "bullet",
+  "hidden",
+  "inherited",
+  "table",
+  "chart",
+  "chartText",
+  "children",
+  "viewport",
+  "paragraphs",
 ];
 // Check wire types and browser-only import restrictions here. PresentationEdits
 // validates colors, section continuity, timing and references on the final deck.
 const timing = n => Number.isInteger(n) && n >= 0 && n <= 600000;
-function wellFormed(key, v) {
+const publicKinds = ["text","shape","rectangle","ellipse","line","table","roundRect","rect","group","chart"];
+const importFields = ["image","insertedImage","media","label","sourceMember","sourceSlide","sourceTemplate","backgroundMedia","id"];
+const sameImport = (k, next, before) => importFields.includes(k) && before && same(next[k],before[k]);
+function validShape(s, before, depth = 0) {
+  if (!s || depth > 64 || !Number.isSafeInteger(s.uid) || s.uid < 2 || s.uid > 0xfffffffe ||
+    !(publicKinds.includes(s.kind) || s.kind && s.kind === before?.kind) ||
+    (s.kind === "group" && !(s.viewport && Array.isArray(s.children))) ||
+    (s.kind === "chart" && !s.chart && before?.kind !== "chart") ||
+    (s.name !== undefined && typeof s.name !== "string") ||
+    (s.bullets !== undefined && typeof s.bullets !== "boolean")) return false;
+  return Object.keys(s).every(k => ["uid","kind","name","bullets"].includes(k) ||
+      (editable.includes(k) && wellFormed(k,s[k],before?.[k],depth)) || sameImport(k,s,before)) &&
+    ["x","y","width","height"].every(k => wellFormed(k,s[k]) || (s[k] === 0 && before?.[k] === 0));
+}
+function validTemplate(t, before) {
+  if (!t || !Number.isSafeInteger(t.uid) || !["master","layout","notesMaster","notes"].includes(t.kind) ||
+    typeof t.name !== "string" || !wellFormed("children",t.shapes,before?.shapes)) return false;
+  return Object.keys(t).every(k => ["uid","kind","name","parent","layout","background","showMaster","showNumber","shapes","clearPicture"].includes(k) ||
+    sameImport(k,t,before));
+}
+function wellFormed(key, v, before, depth = 0) {
   switch (key) {
+    case "templates": case "children": {
+      if (!Array.isArray(v)) return false;
+      const byId = new Map((before || []).map(t => [t.uid,t]));
+      return v.every(t => key === "templates" ?
+        t?.kind !== "notes" && validTemplate(t,byId.get(t?.uid)) :
+        validShape(t,byId.get(t?.uid),depth+1));
+    }
+    case "paragraphs": return Array.isArray(v) && v.every(p => Array.isArray(p?.runs) &&
+      p.runs.every(r => typeof r?.text === "string" && r.style && typeof r.style === "object"));
+    case "table": return Array.isArray(v?.cells) && Array.isArray(v.widths) && Array.isArray(v.heights) &&
+      v.widths.length * v.heights.length === v.cells.length && v.cells.length > 0 &&
+      v.cells.every(c => c && typeof c === "object" && (!c.paragraphs || wellFormed("paragraphs",c.paragraphs)));
+    case "chart": return Array.isArray(v?.series) && v.series.length > 0 && typeof v.kind === "string" &&
+      typeof v.title === "string" && v.series.every(s => Array.isArray(s?.values) && s.values.every(n=>typeof n==="string") &&
+        Array.isArray(s.labels) && s.labels.every(n=>typeof n==="string"));
+    case "notesPage": return v?.kind === "notes" && validTemplate(v,before);
+    case "viewport": return !!v && ["x","y","width","height"].every(k=>Number.isFinite(v[k])) &&
+      v.width >= 0 && v.height >= 0;
     case "theme":
       return v && ["name","heading","body"].every(k => typeof v[k] === "string") &&
         Array.isArray(v.colors) && v.colors.length === 12 && v.colors.every(c => typeof c === "string");
     case "transition":
-      return v && typeof v.effect === "string" && v.effect !== "pull" &&
-        ["l","r","u","d"].includes(v.direction) && timing(v.duration) &&
+      return v && typeof v.effect === "string" &&
+        ["l","r","u","d","lu","ru","ld","rd"].includes(v.direction) && timing(v.duration) &&
         (v.advance === -1 || timing(v.advance)) && typeof v.click === "boolean";
     case "animations":
       return Array.isArray(v) && v.every(f => f && Number.isSafeInteger(f.target) &&
@@ -131,10 +204,11 @@ function wellFormed(key, v) {
       return Number.isFinite(v);
     case "size": case "width": case "height":
       return Number.isFinite(v) && v > 0;
+    case "inheritBackground": case "inherited": case "clearPicture": case "showMaster":
     case "hidden": case "bold": case "italic": case "underline":
     case "formatted": case "flipX": case "flipY":
       return typeof v === "boolean";
-    case "placeholderIndex":
+    case "layoutId": case "placeholderIndex":
       return Number.isSafeInteger(v);
     default:
       return typeof v === "string";
@@ -152,6 +226,7 @@ function fields(doc, scope) {
   const values = new Map([
     ["order", ids(doc.slides)],
     ["theme", doc.theme],
+    ["templates", doc.templates],
   ]);
   for (const p of doc.slides) {
     const key = "slide/" + p.uid + "/";
@@ -183,19 +258,7 @@ function structuralField(doc, op, page) {
     return;
   const items = shape ? page.shapes : doc.slides;
   const at = items.findIndex((v) => v.uid === uid);
-  const checkShape = (s) =>
-    s &&
-    Number.isSafeInteger(s.uid) &&
-    s.uid >= 2 &&
-    s.uid <= 0xfffffffe &&
-    ["text", "shape", "rectangle", "ellipse", "line", "table", "roundRect", "rect"].includes(s.kind) &&
-    (s.name === undefined || typeof s.name === "string") &&
-    (s.bullets === undefined || typeof s.bullets === "boolean") &&
-    Object.keys(s).every(
-      (k) => ["uid", "kind", "name", "flipX", "flipY", "bullets"].includes(k) || editable.includes(k)
-    ) &&
-    editable.every((k) => s[k] === undefined || wellFormed(k, s[k])) &&
-    ["x", "y", "width", "height"].every((k) => wellFormed(k, s[k]));
+  const checkShape = s => validShape(s);
   return {
     get: () => items.find((v) => v.uid === uid) ?? null,
     check(v) {
@@ -243,14 +306,16 @@ function locate(doc, op) {
       },
     };
   }
-  if (!(s ? editable : p ? metadata : ["theme"]).includes(field)) return;
-  if (s && field === "text" && ["picture", "object", "line"].includes(s.kind)) return;
+  if (!(s ? editable : p ? metadata : ["theme","templates"]).includes(field)) return;
+  if (s && field === "text" && ["picture", "object", "line","group","chart"].includes(s.kind)) return;
   const target = s || p || doc;
   return {
     get: () => target[field],
-    check: (v) => wellFormed(field, v),
+    check: (v) => wellFormed(field, v, target[field]),
     set: (v) => {
       target[field] = copy(v);
+      if (s?.inherited && ["x","y","width","height","rotation","flipX","flipY"].includes(field))
+        s.inherited = false;
     },
   };
 }
@@ -292,6 +357,35 @@ function objects(doc) {
   return result;
 }
 
+// Derived data (range boundaries, chart TSV, resolved cells and inherited
+// positions) comes from the same committed model that drives undo and save.
+function applyDerived(doc, committed, ops) {
+  if (!committed) return;
+  const templates = ops.some(op => op.field === "templates");
+  if (templates) doc.templates = withImportedMedia(committed.templates,doc.templates);
+  const pages = new Map(committed.slides.map(p=>[p.uid,p]));
+  for (const page of doc.slides) {
+    const next = pages.get(page.uid);
+    if (!next) continue;
+    const edits = ops.filter(op=>op.slide === page.uid);
+    if (!templates && !edits.length) continue;
+    if (templates || edits.some(o=>o.field === "layoutId")) {
+      for (const key of ["layout","layoutName","background"]) page[key] = next[key];
+    }
+    const shapes = new Map(next.shapes.map(s=>[s.uid,s]));
+    for (const s of page.shapes) {
+      const value = shapes.get(s.uid);
+      if (!value) continue;
+      if (templates && s.inherited)
+        for (const k of ["x","y","width","height","rotation","flipX","flipY"]) s[k] = value[k];
+      if (!edits.some(e=>e.shape === s.uid || e.field === "slide")) continue;
+      if (value.children) s.children = withImportedMedia(value.children,s.children);
+      for (const k of ["chartText","paragraphs","table"])
+        if (value[k]) s[k] = value[k];
+    }
+  }
+}
+
 // Reconcile the committed inverse by stable id without replacing objects held
 // by a selection or a text field. Optional wire properties stay optional.
 function adopt(doc, merged, previous, detached) {
@@ -306,6 +400,8 @@ function adopt(doc, merged, previous, detached) {
     }
   }
   sync(doc, merged, "", ["theme"]);
+  const templates = keys.get("templates");
+  if (templates) doc.templates = copy(templates.before ?? []);
   const pages = merged.slides.map(page => {
     const p = live.get(page.uid);
     if (!p) return detached.get(page.uid);
@@ -315,7 +411,9 @@ function adopt(doc, merged, previous, detached) {
       const id = p.uid + "/" + shape.uid;
       const item = live.get(id);
       if (!item) return detached.get(id);
-      sync(item, shape, key + "shape/" + shape.uid + "/", editable);
+      const prefix = key + "shape/" + shape.uid + "/";
+      sync(item, shape, prefix, editable);
+      if (keys.has(prefix+"children")) item.children = copy(keys.get(prefix+"children").before);
       return item;
     });
     p.shapes.splice(0, p.shapes.length, ...shapes);
@@ -332,12 +430,13 @@ function rollback(doc, scope) {
     const prior = Object.fromEntries(keys.map(k => [k, target[k]]));
     return () => Object.assign(target, prior);
   }
-  const pages = doc.slides.slice(), theme = doc.theme;
+  const pages = doc.slides.slice(), theme = doc.theme, templates = doc.templates;
   const entries = pages.map(page => ({
     page, values:{...page}, shapes:page.shapes.slice(), items:page.shapes.map(item => ({...item}))
   }));
   return () => {
     doc.theme = theme;
+    doc.templates = templates;
     doc.slides.splice(0, doc.slides.length, ...pages);
     for (const {page, values, shapes, items} of entries) {
       Object.assign(page, values);
@@ -635,6 +734,9 @@ export class SlideSources {
           return fail("InvalidRange");
         request.mismatch = !!mismatch;
         request.model = candidate;
+        request.echo = ops.some(op => ["shape","slide","templates","children","layoutId","chart","table","paragraphs"].includes(op.field) ||
+          op.field === "text" && model.slides.find(p=>p.uid===op.slide)?.shapes.some(s=>
+            s.uid===op.shape && (s.paragraphs || s.kind==="table")));
       }
       let result;
       try {
@@ -671,6 +773,7 @@ export class SlideSources {
       if (replay) this.#replay(result);
       else {
         for (const op of ops) locate(model, op).set(op.value);
+        applyDerived(model, result.model, ops);
         if (ops.some(structural)) {
           // Newly inserted pages may omit optional metadata.
           for (const p of model.slides) {

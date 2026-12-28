@@ -35,6 +35,8 @@ internal fun slideSummary(
     val place = if (pages.size == 0L) "" else " · 第 " + (page + 1L).toString() + " 页"
     if (action != "") return intent + action + place
     val label = when (target[0L]) {
+        case "templates" -> "编辑母版与版式"
+        case "notesSettings" -> "设置备注页码"
         case "theme" -> "更换主题"
         case "size" -> "调整幻灯片尺寸"
 
@@ -47,6 +49,7 @@ internal fun slideSummary(
         else ->
             when (target[2L]) {
                 case "name" -> "重命名幻灯片"
+                case "notesPage" -> "编辑备注页"
                 case "notes" -> "编辑演讲者备注"
                 case "hidden" -> "更改幻灯片可见性"
                 case "background" -> "更改背景"

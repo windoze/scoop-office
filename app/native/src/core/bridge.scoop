@@ -43,6 +43,9 @@ internal class OfficeBridge(
     var recordRevision: (String, String, OfficeFile, OfficePosition) -> Unit = { _, _, _, _ ->
         Unit
     }
+    var acceptingEdits: () -> Boolean = { false }
+    var publishEdit: (WorkspaceChange, String) -> Boolean = { _, _ -> false }
+    var activePosition: () -> OfficePosition = { OfficePosition() }
     var restoreRevision: (OfficeFile, OfficePosition) -> Boolean = { _, _ -> false }
     var canDrop: () -> Boolean = { false }
     var canDropAt: (Point) -> Boolean = { _ -> true }

@@ -1,0 +1,87 @@
+package scoop.office.app
+
+import scoop.document.editor.*
+import scoop.graphics.*
+import scoop.text.*
+import scoop.ui.*
+import scoop.ui.text.TextEditorState
+
+/** Only structured, host-issued rows can carry an actionable id. */
+internal struct AssistantRow(val role: String, val text: String, val id: String = "")
+
+internal class AssistantUi(
+    val studio: Studio,
+    val host: AssistantHost,
+    private val available: () -> Boolean,
+    private val resize: () -> Unit,
+    val family: Long = 0L,
+    val location: () -> String = { "当前文档" }
+) {
+    val draft = TextEditorState()
+    var open = false
+    var presenting: () -> Unit = {}
+    var viewVersion: (String) -> Unit = { _ -> }
+    var canDismiss: () -> Boolean = { !draft.isComposing }
+    var focusEditor: () -> Unit = {}
+    var repaintEditor: () -> Unit = {}
+    var repaintPanel: () -> Unit = {}
+    var focusDraft = false
+    var notice = ""
+    val ready: Boolean get() = !host.composing && available()
+    val range: ByteRange get() = host.editor?.range ?: ByteRange(0L, 0L)
+    val revision: Long get() = host.editor?.journal?.revision ?: 0L
+    val selected: Boolean get() = ready && range.start < range.end
+    val heading: String
+        get() = when (family) {
+            case 1L -> "表格助手"
+            case 2L -> "演示助手"
+            else -> "写作助手"
+        }
+    val examples: Array<String>
+        get() = when (family) {
+            case 1L -> ["检查当前表的计算公式", "为当前表增加一行合计公式", "找出空白或异常的数据"]
+            case 2L -> ["梳理这份演示的结构", "精简当前页的文字", "为当前页撰写演讲备注"]
+            else -> ["按题目写一份大纲，放到正文里", "通读全文，在有歧义的句子上加批注", "整理标题层级，统一正文格式和行距"]
+        }
+    val canAct: Boolean get() = ready && !draft.isComposing
+    fun refresh() {
+        repaintPanel()
+        repaintEditor()
+    }
+    fun toggle() {
+        if (open) hide() else show()
+    }
+    fun show() {
+        if (!ready) return
+        presenting()
+        val wasOpen = open
+        open = true
+        focusDraft = true
+        if (wasOpen) refresh() else resize()
+    }
+    fun hide() {
+        if (!open) return
+        notice = ""
+        focusDraft = false
+        open = false
+        focusEditor()
+        resize()
+    }
+    fun revoke() {
+        open = false
+        focusDraft = false
+        notice = ""
+        host.stop()
+    }
+    fun stopAll() {
+        notice = ""
+        host.stop()
+        refresh()
+    }
+    fun send() {
+        if (!canAct) return
+        notice = ""
+        if (host.send(draft.committedText.trim())) draft.replaceAll("")
+        refresh()
+    }
+}

@@ -20,13 +20,13 @@ internal val officeAssistantSettings = AssistantSettings(
 )
 
 internal class AssistantSettings(private val file: Path? = None) {
-    private val documents = ArrayList<WordAssistantHost>()
+    private val documents = ArrayList<AssistantHost>()
     private var saved = AssistantProfile()
     val profile: AssistantProfile get() = saved
     val persistent: Boolean get() = file != None
     var warning = ""
 
-    fun attach(host: WordAssistantHost) {
+    fun attach(host: AssistantHost) {
         if (documents.size == 0L && persistent) {
             warning = ""
             saved = try {
@@ -39,7 +39,7 @@ internal class AssistantSettings(private val file: Path? = None) {
         documents.add(host)
     }
 
-    fun detach(host: WordAssistantHost) {
+    fun detach(host: AssistantHost) {
         for (i in 0L..<documents.size) {
             if (documents[i] === host) {
                 documents.removeAt(i)

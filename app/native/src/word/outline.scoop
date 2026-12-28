@@ -1,0 +1,297 @@
+package scoop.office.app
+
+import scoop.document.editor.*
+import scoop.graphics.*
+import scoop.ui.*
+import scoop.ui.component.*
+import scoop.ui.component.tabs as navigationTabs
+import scoop.ui.style.Insets
+import scoop.ui.style.read
+
+/** Preserve document order. A skipped level still belongs to the nearest shallower heading. */
+internal fun headingTree(headings: Array<WordHeading>): TreeData<WordHeading> = TreeData(
+    HeadingBuilder(headings).group(0L)
+)
+
+private class HeadingBuilder(private val headings: Array<WordHeading>) {
+    private var next = 0L
+    fun group(parent: Long): Array<TreeNode<WordHeading>> {
+        val nodes = ArrayList<TreeNode<WordHeading>>()
+        while (next < headings.size && headings[next].level > parent) {
+            val item = headings[next]
+            val key = ViewKey.Number(next)
+            next += 1L
+            val nested = group(item.level)
+            val children: TreeChildren<WordHeading> = if (nested.size > 0L)
+                TreeChildren.Known(nested)
+            else
+                TreeChildren.Leaf
+            nodes.add(TreeNode(key, item, item.text, children))
+        }
+        return nodes.toArray()
+    }
+}
+
+private class ThumbnailProps(val navigation: WordNavigation, val index: Long, val active: Boolean)
+
+/** The list owns selection, scrolling, lazy row creation and accessibility. Only paint the page. */
+private class PagePreview(private val props: Props<ThumbnailProps>, scope: ComponentScope) :
+    Element<Unit>(scope) {
+    public override fun measure(context: MeasureContext, constraints: Constraints): LayoutResult<
+        Unit
+    > = LayoutResult(
+        LayoutMetrics(
+            constraints
+                .constrain(
+                    Size(
+                        constraints.maxWidth ?: 0.0, constraints.maxHeight ?: 0.0
+                    )
+                )
+        ),
+        Unit
+    )
+    public override fun scene(context: SceneContext, layout: Unit) {
+        val row = props.value
+        context
+            .draw { frame ->
+                row.navigation.preview(frame.canvas, frame.size, row.index, row.active)
+            }
+    }
+}
+
+internal class WordOutline(initial: Story) : Closeable {
+    val open = state(true)
+    private var source = initial
+    private var headings = wordHeadings(initial)
+    private val entries = TreeState(headingTree(headings), initialExpandAll = true)
+    private val pages = CollectionState(CollectionValue(CollectionData<Long>([])))
+    private val selected = state<Int?>(Some(if (headings.size == 0L) 1 else 0))
+    private val extent = state(0.0)
+    private val thumbnails = VirtualListHandle()
+    private val treeHandle = TreeHandle()
+    private var lastPage = -1L
+    private var lastSection = -1L
+    private var lastTab: Int? = None
+    private var book: Book? by state<Book?>(None)
+    var jump: (Long) -> Unit = { _ -> Unit }
+    var go: (Long) -> Unit = { _ -> Unit }
+    var allowMoves: Boolean by state(false)
+    var reorder: (Story, Long, Long, ChapterPosition) -> Boolean = { _, _, _, _ -> false }
+    private val drag = TreeDrag<WordHeading>(
+        { move ->
+            val place = when (move.position) {
+                case Before -> ChapterPosition.Before
+                case After -> ChapterPosition.After
+                case Inside -> ChapterPosition.Inside
+            }
+            reorder(source, move.source.value.range.start, move.target.value.range.start, place)
+        }
+    )
+
+    private fun refresh(doc: Story) {
+        if (source.input === doc.input && source.formats === doc.formats) return
+        source = doc
+        val current = wordHeadings(doc)
+        if (current.size == headings.size) {
+            var same = true
+            for (i in 0L..<current.size)
+                if (current[i] != headings[i]) {
+                    same = false
+                    break
+                }
+            if (same) return
+        }
+        val old = entries.data
+        val expanded = ArrayList<ViewKey>()
+        val data = headingTree(current)
+        for (i in 0L..<current.size) {
+            val key = ViewKey.Number(i)
+            if (data.node(key)?.expandable ==
+                Some(true) &&
+                (old.node(key)?.expandable != Some(true) || entries.isExpanded(key))
+            )
+                expanded.add(key)
+        }
+        entries.replaceData(data)
+        val _ = entries.setExpanded(expanded.toArray())
+        headings = current
+        lastSection = -1L
+    }
+
+    /** Publish geometry only after submission. A partial book may grow without changing its story. */
+    fun present(view: Frame, height: Double, cursor: Long?) {
+        val input = view.book
+        refresh(input.story)
+        if (extent.value != height) extent.value = height
+        val tab = selected.value
+        if (book?.count == None || book!! !== input) book = Some(input)
+        if (tab == Some(1)) {
+            val count = view.viewport.count
+            if (pages.value.value.data.count != count) {
+                val _ = pages
+                    .replaceData(
+                        CollectionData(
+                            Array<CollectionItem<Long>>(count) { i ->
+                                CollectionItem(ViewKey.Number(i), f"第 ${i + 1L} 页", i)
+                            }
+                        )
+                    )
+            }
+            if (lastPage != view.page || lastTab != tab) {
+                val key = ViewKey.Number(view.page)
+                val _ = pages.setSelected(key, true)
+                if (thumbnails.scrollToItem(key)) lastPage = view.page
+            }
+        } else if (headings.size > 0L && !input.waiting) {
+            var position = cursor
+            if (position == None && input.contains(view.page)) {
+                for (index in input.layout.page(view.page).pieces) {
+                    val piece = input.pieces[index]
+                    if (!piece.repeated &&
+                        piece.y +
+                        view.viewport.top(view.page) /
+                        view.scale >=
+                        0.0
+                    ) {
+                        position = Some(piece.start)
+                        break
+                    }
+                }
+            }
+            if (position != None) {
+                var lo = 0L
+                var hi = headings.size
+                while (lo < hi) {
+                    val mid = (lo + hi) / 2L
+                    if (headings[mid].range.start <= position!!) lo = mid + 1L else hi = mid
+                }
+                val active = lo - 1L
+                if (active != lastSection || tab != lastTab) {
+                    val key = ViewKey.Number(active)
+                    val _ = entries.setSelected(if (active >= 0L) [key] else [])
+                    if (active >= 0L) {
+                        val _ = treeHandle.scrollToItem(key)
+                    }
+                    lastSection = active
+                }
+            }
+        }
+        lastTab = tab
+    }
+
+    fun panel(navigation: WordNavigation, density: Double): View {
+        val room = if (extent.value > 48.0) extent.value - 48.0 else 0.0
+        val model = this
+        val outline = if (entries.data.count > 0L)
+            tree(entries) {
+                this.theme = Some(officeTheme)
+                this.handle = Some(model.treeHandle)
+                if (model.allowMoves) this.drag = Some(model.drag)
+                this.fullRow = true
+                this.indent = 13.0
+                this.itemExtent = ItemExtent.Fixed(29.0)
+                this.height = Some(room)
+                this.semantics = ComponentSemantics(name = Some("文档标题"))
+                this.onActivate = { event -> model.jump(event.node.value.range.start) }
+            }
+        else
+            column {
+                this.padding = Insets.all(15.0)
+                this.spacing = 8.0
+                this.label("还没有标题") { this.theme = Some(officeTheme) }
+                this.label("在“开始”中应用标题样式，即可在这里按章节跳转。") { this.theme = Some(officeTheme) }
+            }
+        val previews = if (book?.count == None || selected.value != Some(1))
+            empty()
+        else
+            listView(pages) {
+                this.theme = Some(officeTheme)
+                this.height = Some(room)
+                this.handle = Some(model.thumbnails)
+                this.itemHeight = 172.0
+                this.itemClickEnabled = true
+                this.semantics = ComponentSemantics(name = Some("页面缩略图"))
+                this.onItemInvoked = { item -> model.go(item.value) }
+                this.itemContent = Some { item, active ->
+                    element(
+                        ThumbnailProps(navigation, item.value, active),
+                        { value, mount -> PagePreview(value, mount) }
+                    )
+                }
+            }
+        val tabs = navigationTabs(selected.binding()) {
+            this.theme = Some(officeTheme)
+            this.item(Choice(ViewKey.Text("outline"), 0, "目录"), outline)
+            this.item(Choice(ViewKey.Text("pages"), 1, "缩略图"), previews)
+            this.variant = TabsVariant.Line
+            this.spacing = 5.0
+            this.semantics = ComponentSemantics(name = Some("文档导航"))
+        }
+        val content = stack {
+            this.alignment = Alignment(AxisAlignment.End, AxisAlignment.Start)
+            this.add(tabs)
+            this
+                .row {
+                    this.padding = Insets(top = 6.0, right = 9.0)
+                    this
+                        .sidebarTrigger(model.open.binding()) {
+                            this.theme = Some(officeTheme)
+                            this.semantics = ComponentSemantics(name = Some("收起导航窗格"))
+                        }
+                }
+        }
+        return sidebar(open.binding(), content) {
+            this.theme = Some(officeTheme)
+            // Sidebar scales this value with the theme. The desk uses logical points.
+            this.width = navigationWidth / density
+            this.layout = SidebarLayout.Desktop
+            this.shortcut = None
+            this.transition(None)
+            this.rail = true
+            this.railSemantics = ComponentSemantics(name = Some("收起导航窗格"))
+        }
+    }
+    public override fun close() {
+        entries.close()
+        jump = { _ -> Unit }
+        go = { _ -> Unit }
+        reorder = { _, _, _, _ -> false }
+    }
+}
+
+private class NavigationPanel(private val props: Props<WordNavigation>, scope: ComponentScope) :
+    Component(scope) {
+    public override fun render(): View {
+        val density = officeTheme.read(scope).tokens.typography.body.fontSize / 14.0
+        return props.value.outline.panel(props.value, density)
+    }
+}
+
+/** The desk retains one IME and full-width ribbon. Inline objects remain its own children. */
+internal fun wordWorkspace(desk: View, navigation: WordNavigation): View = element(
+    navigation, { props, mount -> WordWorkspaceLayout(props, mount) },
+    [component(navigation, { current, mount -> NavigationPanel(current, mount) }), desk]
+)
+
+private class WordWorkspaceLayout(private val props: Props<WordNavigation>, scope: ComponentScope) :
+    Element<Unit>(scope) {
+    public override fun measure(context: MeasureContext, constraints: Constraints): LayoutResult<
+        Unit
+    > {
+        val navigation = props.value
+        val size = constraints.workspaceSize(970.0, 930.0)
+        val _ = context.measureChild(1L, Constraints.tight(size))
+        context.placeChild(1L, Point(0.0, 0.0))
+        val width = navigation.rail(size.width)
+        val height = size.height - navigation.top - statusHeight
+        if (width > 0.0 && height > 0.0) {
+            val _ = context.measureChild(0L, Constraints.tight(Size(width, height)))
+            context.placeChild(0L, Point(0.0, navigation.top))
+        } else
+            context.skipChild(0L)
+        return LayoutResult(LayoutMetrics(size), Unit)
+    }
+    public override fun scene(context: SceneContext, layout: Unit) {
+        context.children()
+    }
+}

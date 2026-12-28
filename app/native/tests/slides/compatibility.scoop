@@ -1,0 +1,140 @@
+package scoop.office.app
+
+import scoop.graphics.*
+import scoop.graphics.text.FontCollection
+import scoop.office.pptx.*
+import scoop.test.*
+
+@Test private class SlideCompatibility {
+    @Test fun emptyDeckAcceptsSystemClipboard() {
+        val doc = DeckSession(slidesExample(true))
+        val menu = slideMenuCommands(doc, false)
+        assertTrue(menu.paste && !menu.selectAll && !menu.copy && !menu.undo)
+        FontCollection()
+            .use { fonts ->
+                assertFalse(doc.pasteExternal(fonts, ""))
+                assertTrue(doc.pasteExternal(fonts, "第一行\n第二行"))
+                assertEquals("第一行\n第二行", doc.shape!!.text)
+                assertTrue(slideMenuCommands(doc, false).selectAll)
+                doc.copy()
+                assertEquals("第一行\n第二行", doc.copiedText())
+                doc.paste()
+                assertEquals(2L, doc.current.shapes.size)
+                doc.undo()
+                doc.undo()
+                assertFalse(doc.history.isDirty)
+                RasterSurface(32, 16)
+                    .use { surface ->
+                        surface.draw { canvas -> canvas.clear(deckAccent) }
+                        val data = surface.snapshot().use { image -> image.encodePng() }
+                        assertTrue(doc.pasteExternal(fonts, "", Some(data)))
+                        assertEquals("picture", doc.shape!!.kind)
+                        assertEquals(464.0, doc.shape!!.x)
+                        assertEquals(262.0, doc.shape!!.y)
+                    }
+                doc.undo()
+                assertFalse(doc.history.isDirty)
+                doc.reading = true
+                assertFalse(doc.pasteExternal(fonts, "只读"))
+            }
+    }
+
+    @Test fun canvasMenuFollowsClipboardSelectionAndHistory() {
+        val doc = DeckSession(PptxPresentation([PptxSlide([PptxShape("对象")])]))
+        assertTrue(slideMenuCommands(doc, false).selectAll)
+        assertTrue(slideMenuCommands(doc, false).paste)
+        doc.selectAll()
+        val selected = slideMenuCommands(doc, false)
+        assertTrue(selected.copy && selected.cut && selected.deleteSelection)
+        doc.copy()
+        doc.remove()
+        val empty = slideMenuCommands(doc, false)
+        assertTrue(empty.paste && empty.undo && !empty.selectAll && !empty.copy)
+        doc.undo()
+        assertTrue(slideMenuCommands(doc, false).redo)
+        assertFalse(slideMenuCommands(doc, true).paste)
+        doc.reading = true
+        val reading = slideMenuCommands(doc, false)
+        assertFalse(
+            reading.cut || reading.paste || reading.selectAll || reading.undo || reading.redo
+        )
+    }
+
+    @Test fun templateOperationsAreUndoable() {
+        val doc = DeckSession(
+            PptxPresentation([PptxSlide([PptxShape("标题", placeholder = "title")])])
+        )
+        val panel = doc.inspector
+        panel.execute("master")
+        assertTrue(doc.history.isDirty)
+        val view = DeckViewport(Size(1200.0, 800.0), doc, true, 0.0, false, "", "", 10L)
+        assertTrue(view.templateView)
+        assertTrue(view.dropPoint(Point(view.page.x + 20.0, view.page.y + 20.0)) == None)
+        panel.execute("slot.addText")
+        panel.execute("slot.text", "工作草稿")
+        panel.execute("next")
+        panel.execute("rename", "月报")
+        panel.execute("apply")
+        assertEquals("月报", doc.current.layoutName)
+        assertEquals("工作草稿", pptxDecorations(doc.deck, doc.current)[0L].text)
+        panel.execute("pageGraphics")
+        assertEquals(0L, pptxDecorations(doc.deck, doc.current).size)
+        doc.undo()
+        assertEquals("工作草稿", pptxDecorations(doc.deck, doc.current)[0L].text)
+        panel.execute("slot.x", "75")
+        assertEquals(75.0, doc.shape?.x ?: doc.current.shapes[0L].x)
+        doc.undo()
+        assertEquals(0.0, doc.current.shapes[0L].x)
+        doc.redo()
+        val read = readPptx(writePptx(doc.deck))
+        assertEquals(75.0, read.slides[0L].shapes[0L].x)
+        assertEquals("月报", read.slides[0L].layoutName)
+        assertEquals("工作草稿", pptxDecorations(read, read.slides[0L])[0L].text)
+    }
+    @Test fun chartTableAndNotesEditing() {
+        val doc = DeckSession(PptxPresentation([PptxSlide([], notes = "说明")]))
+        val panel = doc.inspector
+        doc.insert("table")
+        panel.execute("cell.merge", "1x2")
+        panel.execute("cell.bandRow")
+        panel.execute("cell.fill", "DDDDEE")
+        assertEquals(3L, pptxTableBoxes(doc.shape!!).size)
+        doc.undo()
+        assertEquals("auto", doc.shape!!.table!!.cells[0L].fill)
+        doc.redo()
+        panel.execute("chart")
+        panel.execute("chart.title", "销售")
+        panel.execute("chart.data", "区域\t金额\n甲\t5\n乙\t8")
+        panel.execute("number.x", "63")
+        panel.execute("number.size", "14")
+        panel.execute("toggleNumber")
+        val read = readPptx(writePptx(doc.deck)).slides[0L]
+        assertEquals("DDDDEE", read.shapes[0L].table!!.cells[0L].fill)
+        assertTrue(read.shapes[0L].table!!.bandRow)
+        assertEquals("8", read.shapes[1L].chart!!.series[0L].values[1L])
+        val num = read.notesPage!!.shapes[2L]
+        assertEquals(14.0, num.font.size)
+        assertEquals(63.0, num.x)
+        assertTrue(num.hidden)
+        doc.reading = true
+        panel.execute("chart.title", "不应更改")
+        assertEquals("销售", doc.shape!!.chart!!.title)
+    }
+    @Test fun editGroupedDrawing() {
+        val group = PptxShape(
+            kind = "group",
+            viewport = PptxViewport(width = 500.0, height = 400.0),
+            children = [PptxShape("旧标题"), pptxNewChart()]
+        )
+        val doc = DeckSession(PptxPresentation([PptxSlide([group])]))
+        doc.select(0L)
+        doc.inspector.execute("child.text", "新标题")
+        doc.inspector.execute("child.rotation", "15")
+        doc.inspector.execute("nextMember")
+        doc.inspector.execute("chart.title", "内容")
+        val loaded = readPptx(writePptx(doc.deck)).slides[0L].shapes[0L]
+        assertEquals("新标题", loaded.children[0L].text)
+        assertEquals(15.0, loaded.children[0L].rotation)
+        assertEquals("内容", loaded.children[1L].chart!!.title)
+    }
+}

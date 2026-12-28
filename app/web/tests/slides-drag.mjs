@@ -39,7 +39,7 @@ export async function slidesDrag(page, url) {
   await thumb(0).click();
 
   const drop = (kind, x, y) => page.evaluate(async ({kind, x, y}) => {
-    const board = document.querySelector(".sl-frame .sl-canvas");
+    const board = document.querySelector(".sl-frame .sl-canvas:not(.sl-template-preview)");
     const box = board.getBoundingClientRect();
     const dataTransfer = new DataTransfer();
     if (kind === "image") {

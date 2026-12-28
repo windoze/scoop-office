@@ -2,9 +2,164 @@ package scoop.office.app
 
 import scoop.office.xlsx.*
 import scoop.test.*
+import scoop.text.*
 
 @Test
 private class SheetFeatureTest {
+    @Test fun stopValidationRollsBackInputPasteAndFillTogether() {
+        val b = SheetBook(sheetExample(true))
+        val p = b.page
+        b.paste("20\n3\n4")
+        assertTrue(p.go("A2:A3"))
+        b.editValidation("whole", "1, 10")
+        b.editValidation("prompt", "数量 | 请输入整数")
+        b.editValidation("error", "请检查 | 最多十个")
+        assertTrue(p.validationHint().contains("提示标题「数量」"))
+        assertTrue(p.validationHint().contains("错误标题「请检查」"))
+        assertTrue(p.validationHint().contains("最多十个"))
+        assertTrue(p.go("A2"))
+        b.edit("5")
+        assertFailsWith<IllegalArgumentException> { b.edit("20") }
+        assertFailsWith<IllegalArgumentException> { b.paste("6\n12") }
+        assertTrue(p.go("A1:A3"))
+        assertFailsWith<IllegalArgumentException> { b.fillDown(true) }
+        assertEquals("5", p.cell(1L, 0L)!!.value)
+        assertEquals("4", p.cell(2L, 0L)!!.value)
+        b.undo()
+        assertEquals("3", p.cell(1L, 0L)!!.value)
+        b.redo()
+        assertEquals("5", p.cell(1L, 0L)!!.value)
+        assertTrue(p.go("A2"))
+        b.setValidation(None)
+        b.edit("25")
+        b.undo()
+        b.undo()
+        assertFailsWith<IllegalArgumentException> { b.edit("25") }
+    }
+
+    @Test fun pivotDesignAndSlicerChangesAreReversible() {
+        val b = SheetBook(sheetExample(true))
+        b.paste("地区\t店铺\t金额\t件数\n东\t甲\t10\t4\n西\t乙\t20\t6\n东\t丙\t25\t10")
+        assertTrue(b.page.go("A1:D4"))
+        b.designPivot("1,2 | | 3:求和,4:平均")
+        assertEquals(2L, b.page.info.pivots[0L].rows.size)
+        assertEquals(2L, b.page.info.pivots[0L].measures.size)
+        b.slicePivot("1=东")
+        val spec = b.page.info.pivots[0L]
+        val end = spec.location!!.lastRow
+        assertEquals("35", b.page.cell(end, 2L)!!.value)
+        assertEquals("7", b.page.cell(end, 3L)!!.value)
+        b.toggleSlicer("slice:0:all", "")
+        assertEquals("55", b.page.cell(end + 1L, 2L)!!.value)
+        b.undo()
+        assertEquals("东", b.page.info.pivots[0L].slicers[0L].selected[0L])
+        b.redo()
+        assertEquals(0L, b.page.info.pivots[0L].slicers[0L].selected.size)
+    }
+
+    @Test fun notesOnBlankCellsAndValidationHints() {
+        val source = XlsxSheet(
+            "Data",
+            notes = [XlsxNote(1L, 0L, "甲", "原始内容")],
+            validations = [
+                XlsxValidation([XlsxMerge(1L, 2L, 4L, 2L)], "whole", "1", "500", allowBlank = true)
+            ]
+        )
+        val b = SheetBook(XlsxWorkbook([source]))
+        val p = b.page
+        assertTrue(p.go("A2"))
+        assertEquals("批注 · 甲 · 原始内容", p.summary())
+        b.setNote("已复核")
+        assertEquals(Some(XlsxNote(1L, 0L, "甲", "已复核")), p.selectedNote)
+        assertEquals(None, p.selected?.value)
+        b.setNote("")
+        assertEquals(None, p.selectedNote)
+        b.undo()
+        assertEquals(Some("已复核"), p.selectedNote?.text)
+        b.undo()
+        assertEquals(Some("原始内容"), p.selectedNote?.text)
+        assertTrue(p.go("C5"))
+        assertEquals("验证条件 · 整数 1 至 500 · 允许空白", p.validationHint())
+        assertEquals(p.validationHint(), p.summary())
+        b.setNote("检查数量")
+        val note = XlsxNote(4L, 2L, "我", "检查数量")
+        assertEquals(Some(note), p.selectedNote)
+        assertEquals(note, readXlsx(writeXlsx(b.snapshot())).sheets[0L].notes[1L])
+        b.reading = true
+        b.setNote("")
+        assertEquals(Some(note), p.selectedNote)
+        assertTrue(p.go("C6"))
+        assertEquals("", p.validationHint())
+    }
+
+    @Test fun filterRowVisibilityAndHistory() {
+        val b = SheetBook(sheetExample(true))
+        b.paste("地区\t数量\nEast\t2\nWest\t3\nEast\t4\n\t=SUBTOTAL(9,B2:B4)")
+        val p = b.page
+        assertTrue(p.go("A1:B4"))
+        b.filterRows(Some("East"))
+        assertEquals("A1:B4", p.info.autoFilter)
+        assertEquals("6", p.cell(4L, 1L)!!.value)
+        assertEquals(0.0, p.y.length(2L))
+        assertTrue(p.y.length(0L) > 0.0 && p.y.length(1L) > 0.0)
+        b.undo()
+        assertEquals("9", p.cell(4L, 1L)!!.value)
+        assertTrue(p.y.length(2L) > 0.0)
+        b.redo()
+        val reopened = SheetBook(readXlsx(writeXlsx(b.snapshot())))
+        assertEquals("East", reopened.page.info.filters[0L].values[0L])
+        assertEquals(0.0, reopened.page.y.length(2L))
+        reopened.reading = true
+        reopened.filterRows(None)
+        assertEquals("6", reopened.page.cell(4L, 1L)!!.value)
+        reopened.reading = false
+        reopened.filterRows(None)
+        assertEquals("", reopened.page.info.autoFilter)
+        assertEquals("9", reopened.page.cell(4L, 1L)!!.value)
+        assertTrue(reopened.page.y.length(2L) > 0.0)
+    }
+
+    @Test fun conditionalFormattingAndPivotChoices() {
+        val b = SheetBook(sheetExample(true))
+        val p = b.page
+        b.paste("地区\t数量\nEast\t2\nWest\t3\nEast\t4\nEast\t无")
+        assertTrue(p.go("B2:B4"))
+        b.condition("greaterThanOrEqual", "3")
+        assertEquals(None, p.highlight(1L, 1L)?.background)
+        assertEquals(Some("FFC7CE"), p.highlight(2L, 1L)?.background)
+        b.undo()
+        b.condition("lessThanOrEqual", "3")
+        assertEquals(Some("FFC7CE"), p.highlight(2L, 1L)?.background)
+        assertEquals(None, p.highlight(3L, 1L)?.background)
+        b.undo()
+        b.condition("notBetween", "2，3")
+        assertEquals(None, p.highlight(2L, 1L)?.background)
+        assertEquals(Some("FFC7CE"), p.highlight(3L, 1L)?.background)
+        b.undo()
+        assertFailsWith<IllegalArgumentException> { b.condition("between", "5, 2") }
+        assertFailsWith<IllegalArgumentException> { b.condition("top10", "0") }
+        b.condition("bottom10", "1")
+        assertEquals(Some("FFC7CE"), p.highlight(1L, 1L)?.background)
+        assertEquals(None, p.highlight(2L, 1L)?.background)
+        b.undo()
+        assertTrue(p.go("A2:A5"))
+        b.condition("notEqual", "east")
+        assertEquals(None, p.highlight(1L, 0L)?.background)
+        assertEquals(Some("FFC7CE"), p.highlight(2L, 0L)?.background)
+        b.undo()
+        b.condition("notContainsText", "as")
+        assertEquals(None, p.highlight(1L, 0L)?.background)
+        assertEquals(Some("FFC7CE"), p.highlight(2L, 0L)?.background)
+        b.undo()
+        assertTrue(p.go("A1:B5"))
+        b.pivot("countNums")
+        assertEquals("3", b.page.cell(3L, 1L)!!.value)
+        b.undo()
+        assertTrue(p.go("A1:B5"))
+        b.pivot("product")
+        assertEquals("24", b.page.cell(3L, 1L)!!.value)
+    }
+
     @Test fun analysisGridSuppliesRowVisibility() {
         val src = XlsxSheet(
             "Plan",
@@ -120,11 +275,20 @@ private class SheetFeatureTest {
         val _ = p.go("D2:E8")
         b.chart("line")
         val i = p.chartIndex
+        b.seriesOption("next")
+        b.seriesOption("secondary")
+        b.seriesOption("linear")
+        b.undo()
+        assertEquals("", p.info.drawings[i].chart!!.series[1L].trendline)
+        b.redo()
+        assertEquals(i, p.chartIndex)
         b.chart("title", "开支")
         b.chart("bar")
         b.moveDrawing(10L, 2L)
         val d = readXlsx(writeXlsx(b.snapshot())).sheets[0L].drawings[i]
         assertEquals("开支", d.chart!!.title)
+        assertEquals(true, d.chart!!.series[1L].secondary)
+        assertEquals("linear", d.chart!!.series[1L].trendline)
         assertEquals("bar", d.chart!!.kind)
         assertEquals("20160", d.chart!!.series[1L].values[0L])
         b.reading = true

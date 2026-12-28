@@ -1,3 +1,4 @@
+import { panelEdit } from "./panel-engine.mjs";
 import { columnName, parseCell } from "./calculate.mjs";
 export const chartKinds = [
   ["column", "柱形图"],
@@ -110,10 +111,11 @@ export function chartSvg(chart, lookup, width, height) {
   const first = data[0],
     category = (i) => first.labels[i] || String(i + 1);
   const tone = (i) => palette[i % palette.length];
-  const top = chart.title ? 44 : 16,
+  const dual = !pie && kind !== "radar" && chart.series.some(s => s.secondary);
+  const top = chart.title ? 44 : dual && bar ? 28 : 16,
     bottom = h - (chart.legend ? 56 : 32) - (chart.xTitle ? 14 : 0),
     left = (bar ? 84 : 62) + (chart.yTitle ? 12 : 0),
-    right = w - 18;
+    right = w - (dual && !bar ? 60 : 18);
   if (chart.xTitle) label((left + right) / 2, bottom + 30, clip(chart.xTitle, 32), { "font-weight": 600 });
   if (chart.yTitle)
     label(13, (top + bottom) / 2, clip(chart.yTitle, 20), {
@@ -219,19 +221,7 @@ export function chartSvg(chart, lookup, width, height) {
   const stacked = chart.grouping === "stacked" && (bar || kind === "column");
   const posTotals = new Map(),
     negTotals = new Map();
-  if (stacked) {
-    for (const s of data)
-      s.values.forEach((n, i) => {
-        if (n === null) return;
-        const sums = n >= 0 ? posTotals : negTotals,
-          sum = (sums.get(i) || 0) + n;
-        sums.set(i, sum);
-        min = Math.min(min, sum);
-        max = Math.max(max, sum);
-      });
-    posTotals.clear();
-    negTotals.clear();
-  }
+  const posSecondary = new Map(), negSecondary = new Map();
   const scatter = kind === "scatter";
   const xValue = (s, i) => (Number.isFinite(Number(s.labels[i])) ? Number(s.labels[i]) : i + 1);
   let xMin = Infinity,
@@ -243,14 +233,29 @@ export function chartSvg(chart, lookup, width, height) {
         xMin = Math.min(v, xMin);
         xMax = Math.max(v, xMax);
       }
-  const rough = (max - min || 1) / 4,
-    unit = 10 ** Math.floor(Math.log10(rough)),
-    step = Math.ceil(rough / unit) * unit;
-  if (!Number.isFinite(step) || step <= 0) return svg;
-  const lo = Math.floor(min / step) * step,
-    hi = Math.ceil((max === min ? 1 : max) / step) * step;
-  const ratio = (bar ? right - left : bottom - top) / (hi - lo),
-    zero = bar ? left - lo * ratio : top + hi * ratio;
+  const plot = panelEdit("sheet", { action:"chartPlot", kind, grouping:chart.grouping,
+    series:data.map((s,i) => ({
+      ...chart.series[i], labels:s.labels.map(String), values:s.values.map(v => v === null ? "" : String(v))
+    }))
+  });
+  const [lo,hi,step] = plot.primary;
+  const scaleFor = ([low,high]) => {
+    const scale = (bar ? right - left : bottom - top) / (high - low);
+    return { ratio:scale, zero:bar ? left - low * scale : top + high * scale };
+  };
+  const main = scaleFor(plot.primary), secondary = scaleFor(plot.secondary);
+  const {ratio, zero} = main;
+  if (dual) {
+    const [low,high,tick] = plot.secondary;
+    add("line", {x1:bar ? left : right, x2:right, y1:top, y2:bar ? top : bottom,
+      stroke:"#657796","data-axis":"secondary"});
+    for (let i=0; i<=6; ++i) {
+      const v = low + tick*i;
+      if (v > high + tick*.01) break;
+      const pos = secondary.zero + (bar ? v : -v)*secondary.ratio;
+      label(bar ? pos : right+5, bar ? top-5 : pos+4, number.format(v), {"text-anchor":bar?"middle":"start"});
+    }
+  }
   const dx = (bar ? bottom - top : right - left) / count,
     widthPerSeries =
       (dx * 0.68) / (stacked ? 1 : kind === "combo" ? Math.max(1, data.length - 1) : data.length);
@@ -283,6 +288,8 @@ export function chartSvg(chart, lookup, width, height) {
     );
   }
   data.forEach((s, j) => {
+    const second = chart.series[j].secondary;
+    const {ratio,zero} = second ? secondary : main;
     const fill = s.color || tone(j),
       area = kind === "area",
       curve = area || kind === "line" || scatter || (kind === "combo" && j === data.length - 1);
@@ -307,7 +314,7 @@ export function chartSvg(chart, lookup, width, height) {
       }
       const amount = ratio * v,
         offset = (i + 0.16) * dx + widthPerSeries * (stacked ? 0 : j);
-      const bucket = v >= 0 ? posTotals : negTotals;
+      const bucket = second ? (v >= 0 ? posSecondary : negSecondary) : v >= 0 ? posTotals : negTotals;
       const base = stacked ? bucket.get(i) || 0 : 0;
       if (stacked) bucket.set(i, base + amount);
       const axis = zero + (bar ? base : -base);
@@ -339,6 +346,18 @@ export function chartSvg(chart, lookup, width, height) {
       node?.append(element("title", {}, [s.name, category(i), number.format(v)].join(" · ")));
     }
     flush();
+  });
+  plot.trends.forEach((points,j) => {
+    if (points.length < 2 || stacked) return;
+    const {ratio,zero} = chart.series[j].secondary ? secondary : main;
+    const coords = points.map(([x,y]) => {
+      const u = scatter ? (x-xMin)/(xMax-xMin || 1)*(right-left) : (x-.5)*dx;
+      return bar ? [zero+y*ratio,top+u] : [left+u,zero-y*ratio];
+    });
+    const group = add("svg", {x:left, y:top, width:right-left, height:bottom-top, overflow:"hidden"});
+    group.append(element("polyline", { points:coords.map(([x,y]) => (x-left)+","+(y-top)).join(" "),
+      fill:"none", stroke:data[j].color || tone(j), "stroke-width":2, "stroke-dasharray":"5 3",
+      "data-trend":chart.series[j].trendline }));
   });
   return svg;
 }

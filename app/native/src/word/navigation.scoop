@@ -4,53 +4,80 @@ import scoop.document.editor.*
 import scoop.document.view.*
 import scoop.graphics.*
 import scoop.text.layout.*
+import scoop.text.Position
+import scoop.ui.SceneContext
+import scoop.surface.InputArea
+import scoop.math.min
+import scoop.math.max
 
 private val pageTint = Color(0.945, 0.965, 0.995)
 
 internal val wordBlue = Color(0.125, 0.345, 0.700)
 
-private val pagerFace = Color(0.974, 0.979, 0.987)
+internal val navigationWidth = 212.0
 
 private val stageFace = Color(0.920, 0.932, 0.948)
 
 private val softShadow = Color(0.075, 0.118, 0.196, 0.075)
 
-private fun railWidth(width: Double, enabled: Boolean): Double = if (enabled && width >= 800.0)
-    148.0
-else
-    0.0
+private val tools = ["导航窗格", "整页", "−", "", "+"]
 
-private struct Thumbnail(val number: Long, val rect: Rect)
+private val edges = [244.0, 168.0, 122.0, 92.0, 38.0, 8.0]
 
-/** Enumerate only visible thumbnails, even for a partially paginated book. */
-private fun thumbnails(view: Frame, width: Double): Array<Thumbnail> {
-    val paper = view.book.story.paper
-    val fit = (width - 44.0) / paper.width
-    val maxHeight = 133.0 / paper.height
-    val scale = if (fit < maxHeight) fit else maxHeight
-    val w = scale * paper.width
-    val h = scale * paper.height
-    val stride = h + 42.0
-    val count = minSize(view.viewport.count, 1L + (view.viewport.extent / stride).toLong())
-    val first = minSize(
-        maxSize(0L, view.page - (count - 1L) / 2L), view.viewport.count - count
-    )
-    return Array<Thumbnail>(count) { i ->
-        Thumbnail(first + i, Rect((width - w) * 0.5, view.y + stride * i.toDouble(), w, h))
-    }
-}
+private fun statusBox(size: Size, i: Long): Rect = Rect(
+    size.width - edges[i], size.height - statusHeight + 3.0,
+    edges[i] - edges[i + 1L], statusHeight - 6.0
+)
+
+private fun firstTool(w: Double): Long = if (w >= 650.0) 0L else if (w >= 440.0) 1L else tools.size
 
 /** Geometry and page intent survive remounts. This is the only scroll owner in
  * both modes, including during the hand-off from a preview to a final layout. */
-internal class WordNavigation(private val studio: Studio) {
+internal class WordNavigation(private val studio: Studio, initial: Story = wordExample(true)) {
     val scroll = ScrollPosition()
-    private var showRail = true
+    val outline = WordOutline(initial)
+    init {
+        outline.go = { index -> scroll.go(index) }
+    }
+    var top = 0.0
+    var destination: Position? = None
+    private var visible: Book? = None
+    private var shared: ReadOnlyPages? = None
+    fun rail(width: Double): Double = if (outline.open.value && firstTool(width) == 0L)
+        navigationWidth
+    else
+        0.0
+
+    fun input(context: SceneContext, area: InputArea) {
+        val left = rail(context.size.width)
+        val bounds = Rect(0.0, 0.0, context.size.width, context.size.height)
+        val height = bounds.height - top - statusHeight
+        if (left <= 0.0 || height <= 0.0)
+            context.place(area, bounds)
+        else {
+            val panel = Rect(0.0, top, left, height)
+            path(FillRule.EvenOdd) {
+                addRect(bounds)
+                addRect(panel)
+            }
+                .use { shape -> context.place(area, shape) }
+        }
+    }
+
+    fun present(view: Frame, width: Double, height: Double, cursor: Long?) {
+        if (rail(width) > 0.0) outline.present(view, height - top - statusHeight, cursor)
+    }
     private var zoom = 100L
     private var thumbnailsFor: Book? = None
     private var cache: ReadOnlyPages? = None
     var page = 0L
 
     fun invalidate() {
+        shared = None
+        visible = None
+        clearPreviews()
+    }
+    private fun clearPreviews() {
         cache?.close()
         cache = None
         thumbnailsFor = None
@@ -61,19 +88,28 @@ internal class WordNavigation(private val studio: Studio) {
         size: Size,
         top: Double,
         follow: Long? = None,
-        caret: LayoutRect? = None
+        caret: LayoutRect? = None,
+        pages: ReadOnlyPages? = None
     ): Frame {
-        val rail = railWidth(size.width, showRail)
+        visible = Some(book)
+        shared = pages
+        val rail = rail(size.width)
+        this.top = top - 14.0
         val paper = book.story.paper
         val width = size.width - rail
         val maxScale = (width - 38.0) / paper.width
-        val extent = if (size.height > top + 34.0) size.height - top - 34.0 else 0.0
+        val extent = max(0.0, size.height - top - statusHeight - 5.0)
         val preferred = if (zoom == 0L) (extent - 10.0) / paper.height else zoom.toDouble() / 100.0
         val desired = if (preferred > maxScale) maxScale else preferred
         val scale = if (desired < 0.1) 0.1 else desired
+        val pending = destination
+        val piece = if (pending != None && !book.waiting) book.locate(pending!!) else None
+        val found = piece?.page != None
+        if (found || book.complete) destination = None
         val viewport = scroll
             .arrangeBook(
-                book, paper.height * scale, extent, follow, caret, scale
+                book, paper.height * scale, extent, if (found) piece?.page else follow,
+                if (found) piece!!.caret(pending!!) else caret, scale
             )
         page = viewport.current
         return Frame(book, viewport, rail + (width - paper.width * scale) / 2.0, top, scale)
@@ -87,31 +123,54 @@ internal class WordNavigation(private val studio: Studio) {
     }
 
     fun click(size: Size, view: Frame, p: Point): Boolean {
-        val width = size.width
-        if (p.y >= size.height - 29.0) {
-            if (width < 440.0 || p.x < width - 244.0) return false
-            val x = p.x - (width - 244.0)
-            val current = (view.scale * 100.0 + 0.5).toLong()
-            if (x < 70.0 && width >= 800.0)
-                showRail = !showRail
-            else if (x >= 70.0 && x < 120.0)
-                zoom = 0L
-            else if (x >= 120.0 && x < 154.0)
-                zoom = maxSize(25L, current - 10L)
-            else if (x >= 154.0 && x < 204.0)
-                zoom = 100L
-            else if (x >= 204.0) zoom = minSize(300L, current + 10L)
+        if (p.y < size.height - statusHeight) return false
+        for (i in firstTool(size.width)..<tools.size) {
+            if (!statusBox(size, i).contains(p)) continue
+            when (i) {
+                case 0L -> outline.open.value = !outline.open.value
+                case 1L -> zoom = 0L
+                case 2L -> zoomBy(view.scale, -10L)
+                case 3L -> zoomBy(view.scale, 0L)
+                else -> zoomBy(view.scale, 10L)
+            }
             return true
         }
-        val rail = railWidth(size.width, showRail)
-        if (rail == 0.0 || p.x >= rail || p.y < view.y - 15.0) return false
-        for (thumb in thumbnails(view, rail)) {
-            if (p.y >= thumb.rect.y - 5.0 && p.y < thumb.rect.y + thumb.rect.height + 24.0) {
-                scroll.go(thumb.number)
-                break
-            }
+        return false
+    }
+
+    fun preview(c: Canvas, size: Size, index: Long, active: Boolean) {
+        val current = visible ?: return
+        val source = current.backdrop ?: current
+        val paper = source.story.paper
+        val scale = min((size.width - 16.0) / paper.width, (size.height - 32.0) / paper.height)
+        if (scale <= 0.0) return
+        val w = scale * paper.width
+        val h = scale * paper.height
+        val box = Rect((size.width - w) * 0.5, (size.height - h - 20.0) * 0.5, w, h)
+        val pad = if (active) 2.0 else 1.0
+        c
+            .drawRoundRect(
+                Rect(box.x - pad, box.y - pad, w + 2.0 * pad, h + 2.0 * pad),
+                2.0, 2.0, Paint(if (active) wordBlue else rule)
+            )
+        c.drawRect(box, Paint(Color.White))
+        if (source.contains(index)) {
+            val drawing = if (source === current && shared?.retained != None)
+                shared!!
+            else
+                recorded(source)
+            c
+                .withState { mini ->
+                    mini.clipRect(box)
+                    mini.translate(box.x, box.y)
+                    mini.scale(scale, scale)
+                    drawing.draw(mini, index)
+                }
         }
-        return true
+        boxLabel(
+            c, studio, Rect(0.0, box.y + h + 3.0, size.width, 20.0),
+            (index + 1L).toString(), 11.5, if (active) wordBlue else faint, active
+        )
     }
 
     private fun recorded(book: Book): ReadOnlyPages {
@@ -119,7 +178,7 @@ internal class WordNavigation(private val studio: Studio) {
             case Some(val source) -> if (source === book) return cache!!
             case None -> Unit
         }
-        invalidate()
+        clearPreviews()
         val paper = book.story.paper
         val result = ReadOnlyPages(book.layout, Size(paper.width, paper.height), 8L) { c, i ->
             studio.sheet(c, book, i, None, None, true)
@@ -129,58 +188,11 @@ internal class WordNavigation(private val studio: Studio) {
         return result
     }
 
-    fun background(c: Canvas, size: Size, view: Frame, shared: ReadOnlyPages? = None) {
-        val rail = railWidth(size.width, showRail)
+    fun background(c: Canvas, size: Size, view: Frame) {
+        val rail = rail(size.width)
         val paper = view.book.story.paper
-        c.drawRect(Rect(0.0, 0.0, size.width, size.height), Paint(stageFace))
+        c.drawRect(Rect(rail, 0.0, size.width - rail, size.height), Paint(stageFace))
         val h = view.viewport.extent
-        if (rail > 0.0 && h > 0.0) {
-            c
-                .withState { layer ->
-                    layer.clipRect(Rect(0.0, view.y - 15.0, rail, h + 20.0))
-                    layer.drawRect(Rect(0.0, view.y - 15.0, rail, h + 20.0), Paint(pagerFace))
-                    layer.drawRect(Rect(rail - 1.0, view.y - 15.0, 1.0, h + 20.0), Paint(rule))
-                    for (thumb in thumbnails(view, rail)) {
-                        val b = thumb.rect
-                        val selected = thumb.number == view.page
-                        val pad = if (selected) 2.0 else 1.0
-                        layer
-                            .drawRoundRect(
-                                Rect(
-                                    b.x - pad,
-                                    b.y - pad,
-                                    b.width + pad * 2.0,
-                                    b.height + pad * 2.0
-                                ),
-                                2.0, 2.0, Paint(if (selected) wordBlue else rule)
-                            )
-                        layer.drawRect(b, Paint(Color.White))
-                        // Missing pages stay blank and must never trigger layout on the UI thread.
-                        val source = view.book.backdrop ?: view.book
-                        if (source.contains(thumb.number)) {
-                            val drawing = if (source === view.book && shared?.retained != None)
-                                shared!!
-                            else
-                                recorded(source)
-                            layer
-                                .withState { miniature ->
-                                    miniature.clipRect(b)
-                                    miniature.translate(b.x, b.y)
-                                    val scale = b.width / paper.width
-                                    miniature.scale(scale, scale)
-                                    drawing.draw(miniature, thumb.number)
-                                }
-                        }
-                        val label = (thumb.number + 1L).toString()
-                        studio
-                            .label(
-                                layer, label, rail * 0.5 - label.charLength.toDouble() * 3.0,
-                                b.y + b.height + 7.0, 11.0, if (selected) wordBlue else faint,
-                                selected
-                            )
-                    }
-                }
-        }
         if (h > 0.0)
             c
                 .withState { layer ->
@@ -205,39 +217,51 @@ internal class WordNavigation(private val studio: Studio) {
 
     fun footer(c: Canvas, size: Size, view: Frame, message: String, selection: Long = 0L) {
         val w = size.width
-        val y = size.height - 29.0
-        c.drawRect(Rect(0.0, y, w, 29.0), Paint(Color.White))
+        val y = size.height - statusHeight
+        c.drawRect(Rect(0.0, y, w, statusHeight), Paint(Color.White))
         c.drawRect(Rect(0.0, y, w, 1.0), Paint(rule))
         val chars = view.book.story.input.index.graphemes.size - 1L
         val pages = f"第 ${view.page + 1L} / ${view.book.pageTotal} 页"
         val info = if (selection > 0L) f"已选 ${selection} / ${chars} 个字符" else f"${chars} 个字符"
         val status = if (w < 550.0) pages else pages + "     " + info
-        val right = if (w >= 800.0) w - 244.0 else if (w >= 440.0) w - 174.0 else w
-        val start = if (selection > 0L) 316.0 else 240.0
-        c
-            .withState { layer ->
-                layer.clipRect(Rect(0.0, y, maxSize(1L, right.toLong()).toDouble(), 29.0))
-                studio.label(layer, status, 16.0, y + 6.0, 12.0, faint)
-            }
+        val first = firstTool(w)
+        val right = w - edges[first]
+        val start = min(right, studio.labelFragment(status, 12.0).size.width + 36.0)
+        boxLabel(
+            c,
+            studio,
+            Rect(9.0, y, start - 9.0, statusHeight),
+            status,
+            12.0,
+            faint,
+            left = true
+        )
         val text = if (view.book.complete) message else view.book.progress
-        if (right > start + 54.0 && text != "") {
-            c
-                .withState { layer ->
-                    layer.clipRect(Rect(start, y, right - start - 6.0, 29.0))
-                    studio.label(layer, shortLabel(text, 50L), start, y + 6.0, 12.0, wordBlue)
-                }
-        }
-        if (w >= 800.0) {
-            if (showRail)
-                c.drawRoundRect(Rect(w - 238.0, y + 3.0, 58.0, 23.0), 4.0, 4.0, Paint(pageTint))
-            studio.label(c, "缩略图", w - 227.0, y + 6.0, 12.0, if (showRail) wordBlue else faint)
-        }
-        if (w >= 440.0) {
-            studio.label(c, "整页", w - 162.0, y + 6.0, 12.0, if (zoom == 0L) wordBlue else faint)
-            studio.label(c, "−", w - 115.0, y + 4.0, 15.0, ink, true)
-            val ratio = (view.scale * 100.0 + 0.5).toInt().toString() + "%"
-            studio.label(c, ratio, w - 81.0, y + 6.0, 12.0, ink)
-            studio.label(c, "+", w - 30.0, y + 4.0, 15.0, ink, true)
+        if (right > start + 54.0 && text != "")
+            boxLabel(
+                c, studio, Rect(start, y, right - start - 6.0, statusHeight),
+                shortLabel(text, 50L), 12.0, wordBlue, left = true
+            )
+        for (i in first..<tools.size) {
+            val rect = statusBox(size, i)
+            val selected = i == 0L && outline.open.value || i == 1L && zoom == 0L
+            val label = if (i == 3L)
+                (view.scale * 100.0 + 0.5).toInt().toString() + "%"
+            else
+                tools[i]
+            val symbol = i == 2L || i == 4L
+            if (selected)
+                c
+                    .drawRoundRect(
+                        rect.{x: rect.x + 1.5, width: rect.width - 3.0},
+                        4.0,
+                        4.0,
+                        Paint(pageTint)
+                    )
+            boxLabel(
+                c, studio, rect, label, if (symbol) 15.0 else 12.0,
+                if (selected) wordBlue else if (i < 2L) faint else ink, symbol
+            )
         }
     }
 }

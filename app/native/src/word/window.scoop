@@ -211,6 +211,7 @@ internal class WordPane(private val bridge: OfficeBridge, initial: WordEdits) : 
         if (session.closed) return
         if (bridge.reading) {
             session.collaboration.open = false
+            session.formatDialog.close()
             session.assistant.revoke()
             session.editor.contributions.portCursor("", "", -1L)
             session.editor.journal.revoke()
@@ -267,6 +268,7 @@ internal class WordPane(private val bridge: OfficeBridge, initial: WordEdits) : 
         session.operation?.close()
         session.operation = None
         session.navigation.invalidate()
+        session.navigation.outline.close()
         reader?.close()
         reader = None
     }
@@ -276,7 +278,7 @@ private class WordSession(val bridge: OfficeBridge, val edits: WordEdits) {
     val studio = bridge.studio
     val background = bridge.desktop.background
     val editor = edits.editor
-    val navigation = WordNavigation(studio)
+    val navigation = WordNavigation(studio, editor.doc)
     val scroll: ScrollPosition get() = navigation.scroll
     val page: Long get() = navigation.page
     var closed = false
@@ -295,6 +297,13 @@ private class WordSession(val bridge: OfficeBridge, val edits: WordEdits) {
     }
     val actions = Actions(editor, Some(studio.layout), Vocabulary(::loadDictionary))
     val find = WordFind(actions)
+    val formatDialog = WordFormatDialog(
+        editor, { !closed && !bridge.reading && actions.pad?.input?.range == None },
+        {
+            update();
+            syncInput()
+        }
+    )
     var operation: FilePages? = None
     fun finishOperation() {
         val job = operation ?: return
@@ -382,9 +391,8 @@ private class WordSession(val bridge: OfficeBridge, val edits: WordEdits) {
     }
     val assistant: AssistantUi = AssistantUi(
         studio,
-        editor,
-        WordAssistantHost(
-            editor, bridge.desktop.wake, {
+        AssistantHost(
+            Some(editor), bridge.desktop.wake, {
                 update(true)
                 syncInput()
             }, { refreshAssistant() }, Some(studio.layout), {
@@ -473,7 +481,11 @@ private class WordRoot(private val session: WordSession, scope: ComponentScope) 
             { props, mount -> Desk(props, scope = mount) },
             binding.children
         )
-        return assistantWorkspace(desk, session.assistant, session.collaboration)
+        return officeWorkspace(
+            withWordDialog(wordWorkspace(desk, session.navigation), session.formatDialog),
+            session.collaboration,
+            Some(session.assistant)
+        )
     }
 }
 
@@ -548,6 +560,51 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
         ribbon.mount()
         session.refresh = { if (scope.isMounted) scope.requestLayout() }
         session.syncInput = { if (scope.isMounted) publish() }
+        session.navigation.outline.allowMoves = true
+        session.navigation.outline.jump = { offset ->
+            if (scope.isMounted &&
+                !session.closed &&
+                !session.bridge.reading &&
+                input ===
+                editor &&
+                !prompting &&
+                editor.marked ==
+                None
+            ) {
+                editor.move(Position(offset))
+                session.update()
+                area?.requestFocus()
+                publish()
+            }
+        }
+        session.navigation.outline.reorder = { story, from, to, position ->
+            val ready = scope.isMounted &&
+                !session.closed &&
+                !session.bridge.reading &&
+                input ===
+                editor &&
+                !prompting &&
+                editor.marked ==
+                None &&
+                story.input.stamp ==
+                editor.doc.input.stamp &&
+                story.formats ===
+                editor.doc.formats
+            val moved = ready && editor.moveChapter(from, to, position)
+            if (moved) {
+                session.update()
+                area?.requestFocus()
+                publish()
+            } else if (ready) session.bridge.notify("无法移至此处，请检查标题级别或跨章节的修订")
+            moved
+        }
+        session.navigation.outline.go = { page ->
+            if (scope.isMounted && !session.closed && !session.bridge.reading) {
+                session.follow = false
+                session.scroll.go(page)
+                scope.requestLayout()
+            }
+        }
         val target = scope
             .createArea(focusable = true, textInput = true) { context, event ->
                 if (context.phase == RoutedPhase.Notification) {
@@ -573,6 +630,8 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
                 }
             }
         area = Some(target)
+        val _ = scope.focusTarget(target)
+        syncCommands()
         drops = Some(
             WordDrops(
                 scope, target, session.bridge, editor, { frame },
@@ -634,7 +693,17 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
         connection = None
     }
 
+    private fun syncCommands() {
+        val target = area ?: return
+        if (!target.isClosed)
+            target.scope.textCommandAvailability = if (session.closed || session.bridge.reading)
+                None
+            else
+                Some(input.textCommands(true))
+    }
+
     private fun publish(after: TextInputOrigin? = None) {
+        syncCommands()
         val link = connection ?: return
         val _ = scope
             .nativeWindow
@@ -686,6 +755,10 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
     }
 
     private fun action(name: String, answer: String? = None) {
+        if (isWordForm(name)) {
+            session.formatDialog.open(name)
+            return
+        }
         if (name == "打开") {
             session.bridge.open();
             return
@@ -729,13 +802,16 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
         }
         if (answer ==
             None &&
-            "|脚注|尾注|锚定框|自定编号|页眉|页脚|批注|文本框|链接|回复批注|设置作者|".contains("|" + name + "|")
+            "|脚注|尾注|锚定框|插入表格|裁剪图片|题注|自定编号|页眉|页脚|批注|文本框|链接|回复批注|设置作者|".contains("|" + name + "|")
         ) {
             if ((name == "批注" || name == "链接") && editor.range.start == editor.range.end) {
                 session.actions.message = "请先选中文字";
                 return
             }
             val initial = when (name) {
+                case "插入表格" -> "3 × 3"
+                case "裁剪图片" -> editor.cropText()
+                case "题注" -> editor.captionText()
                 case "设置作者" -> session.actions.editor.review.author
                 case "页眉" -> editor.doc.paper.header
                 case "页脚" -> editor.doc.paper.footer
@@ -1051,6 +1127,8 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
                 } else if (input !== editor && key.logicalKey == LogicalKey.Named(NamedKey.Escape)
                 ) {
                     if (input.marked != None) input.cancelPreedit() else action("取消公式")
+                } else if (input.marked == None && key.selectAllKey()) {
+                    command(view.book, TextEditCommand.SelectAll)
                 } else if (key.textCommands.size > 0L) {
                     for (task in key.textCommands)
                         command(view.book, task)
@@ -1063,7 +1141,8 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
                         case Character("u") -> action("下划线")
                         case Character("l") -> action("居左")
                         case Character("e") -> action(if (key.modifiers.shift) "修订" else "居中")
-                        case Character("k") -> action("链接")
+                        case Character("k") ->
+                            if (key.modifiers.shift) return false else action("链接")
                         case Character("j") -> action("两端")
                         case Character(" ") -> action("清除格式")
                         case Character("r") -> action("居右")
@@ -1099,7 +1178,9 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
             case Some(val piece) -> piece.caret(editor.selection.cursor)
             case None -> None
         }
-        val top = if (this.input !== editor) 190.0 else if (finding) 143.0 else 100.0
+        val top = ribbonHeight +
+            14.0 +
+            (if (this.input !== editor) 90.0 else if (finding) 43.0 else 0.0)
         val view = session.navigation.arrange(book, size, top, follow, cursor)
         session.scroll.remember(book, editor.contributions)
         if (!book.waiting)
@@ -1163,7 +1244,7 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
             case Some(val v) -> Some(ByteRange(v.start, v.end))
             case None -> None
         }
-        context.place(area!!, Rect(0.0, 0.0, context.size.width, context.size.height))
+        session.navigation.input(context, area!!)
         context.draw { paint -> chrome(paint.canvas, paint.size, layout) }
         context
             .withState { scene ->
@@ -1240,6 +1321,15 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
         context
             .onFrameComplete { done ->
                 if (done.submission == FrameSubmission.Accepted && scope.isMounted) {
+                    syncCommands()
+                    session
+                        .navigation
+                        .present(
+                            layout,
+                            width,
+                            height,
+                            if (session.follow) Some(p.offset) else None
+                        )
                     if (autoFocus) {
                         autoFocus = false
                         if (!area!!.hasFocus) area!!.requestFocus()
@@ -1360,6 +1450,8 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
             case "下划线" -> (style.paintId and 8L) != 0L
             case "删除线" -> (style.paintId and 16L) != 0L
             case "高亮" -> (style.paintId and 32L) != 0L
+            case "上标" -> wordScript(style) == name
+            case "下标" -> wordScript(style) == name
             case "居左" -> paragraphState()?.paragraph?.alignment == Some(Alignment.Start)
             case "居中" -> paragraphState()?.paragraph?.alignment == Some(Alignment.Center)
             case "居右" -> paragraphState()?.paragraph?.alignment == Some(Alignment.End)
@@ -1390,8 +1482,13 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
             return b
         }
         if (session.tab != 0L) {
+            // The two forms belong to the Office host. Keep the editor's own
+            // command indices intact when inserting their launch buttons.
+            val styles = tabs[session.tab] == "样式"
+            if (styles) b.tool("管理样式", "管理样式")
             for (i in 0L..<tools[session.tab].size) {
                 val name = tools[session.tab][i]
+                if (styles && name == "多级编号") b.tool("编号模板", "编号模板")
                 val id = buttonCommand(session.tab, i)
                 b.tool(id ?: name, name, highlights(name), kind = if (id != None) "command" else "")
             }
@@ -1401,13 +1498,13 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
                 "sans-serif"
             else
                 style.font.families[0L]
-            val color = if (style.paintId >= 1073741824L)
+            val color = if ((style.paintId and 1073741824L) != 0L)
                 ((style.paintId / 64L) and 0xffffffL)
                     .toString(16)
                     .padStart(6L, '0')
                     .uppercaseAscii()
             else
-                "172033"
+                ""
             b.tool("撤销", "撤销", enabled = editor.canUndo)
             b.tool("重做", "重做", enabled = editor.canRedo)
             b.gap()
@@ -1423,7 +1520,7 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
                     "size",
                     "字号",
                     kind = "size",
-                    value = (style.font.size * 0.75 + 0.5).toLong().toString()
+                    value = pointLabel(wordPointSize(style))
                 )
             for (name in ["字号+", "字号−", "加粗", "斜体", "下划线", "删除线"])
                 b.tool(name, name, highlights(name))
@@ -1494,16 +1591,8 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
                 case "剪切" -> copy(true)
                 case "font" -> applyWordFamily(editor, item.value)
 
-                case "size" -> {
-                    val px = (item.value.toLongOrNone() ?: return).toDouble() / 0.75
-                    editor.format { style -> style.{font: style.font.{size: px}} }
-                }
-
-                case "color" -> {
-                    val value = (item.value.toLongOrNone(16) ?: return) * 64L + 1073741824L
-                    editor.format { style -> style.{paintId: value + (style.paintId and 56L)} }
-                }
-
+                case "size" -> applyWordSize(editor, item.value.toDoubleOrNone() ?: return)
+                case "color" -> applyWordColor(editor, item.value)
                 case "清除格式" -> editor.format { _ -> body }
                 case _ -> action(name)
             }

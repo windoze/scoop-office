@@ -7,6 +7,20 @@ import scoop.json.*
 import scoop.text.*
 import scoop.text.layout.*
 
+internal fun headingList(doc: Story): String = Json
+    .stringify(
+        jsonArray {
+            for (title in wordHeadings(doc))
+                add(
+                    jsonObject {
+                        add("level", num(title.level));
+                        add("start", num(title.range.start));
+                        add("text", item(title.text))
+                    }
+                )
+        }
+    )
+
 private fun item(s: String): JsonValue = JsonValue.fromString(s)
 
 private fun num(i: Long): JsonValue = JsonValue.fromLong(i)

@@ -113,6 +113,12 @@ export async function checkFormats(run, base) {
     ['SUM(FILTERXML("<a><v>2</v><v>3</v></a>","//v"))', "5"],
     ["SUM(FREQUENCY(B2:B4,{2;6}))", "3"],
     ["ROUND(SUM(TREND({3;5;7},{1;2;3},{4;5})),4)", "20"],
+    ['XLOOKUP(3,{4,2,1},{40,20,10},0,1,-2)',"40"],
+    ['XMATCH("a~*b",{"azb","a*b"},2)',"2"],
+    ['REGEXTEST("AbC","abc",1)',"1"],
+    ['REGEXEXTRACT("订单 AB-123","[A-Z]+-[0-9]+")',"AB-123"],
+    ['REGEXREPLACE("x1y2","([0-9])","<$1>",-1)',"x1y<2>"],
+    ['TEXT(-1234.5,"[Blue]#,##0.00;[Red](#,##0.00);-")',"(1,234.50)"],
   ];
   assert.equal(shiftFormula("SUM(A:$C,$1:4,A$5,\"A1\",'A1'!B2)", 2, 1), "SUM(B:$C,$1:6,B$5,\"A1\",'A1'!C4)");
   const calc = sheetExample(true);
@@ -174,9 +180,47 @@ export async function checkFormats(run, base) {
   const analysis = open(save(budget, "xlsx"), "xlsx");
   assert.equal(analysis.sheets[1].pivots[0].source, "source");
   assert.equal(analysis.sheets[0].rules[0].kind, "dataBar");
+  const filtered = evaluate({ ...analysis, filter: { index: 0, range: [0, 0, 3, 1], value: "甲" } });
+  const expected = [{ col: 0, values: ["甲"], blank: false }];
+  assert.deepEqual(filtered.filters, expected);
+  const filteredBook = structuredClone(analysis);
+  const { autoFilter, filters, rows: filteredRows } = filtered;
+  Object.assign(filteredBook.sheets[0], { autoFilter, filters, rows: filteredRows });
+  const savedFilter = open(save(filteredBook, "xlsx"), "xlsx");
+  assert.equal(savedFilter.sheets[0].autoFilter, "A1:B4");
+  assert.deepEqual(savedFilter.sheets[0].filters, expected);
+  assert.deepEqual(savedFilter.sheets[0].rows, filteredRows);
+  const all = evaluate({ ...savedFilter, filter: { index: 0, clear: true } });
+  assert.equal(all.autoFilter, "");
+  assert.deepEqual(all.rows, analysis.sheets[0].rows);
   assert.equal(analysis.sheets[0].cells.find((c) => c.row === 2 && c.col === 4).spill, "D1");
+  const combo = evaluate({ ...savedFilter, filter:{index:0, range:[0,0,3,1],col:1,kind:"compare",value:">2"} });
+  assert.equal(combo.filters.length,2);
+  assert.deepEqual(combo.rows.map(r => r[0]), [1,3]);
+  const store = { ...budget,sheets:[{name:"data", cells:[
+    ["地区","店铺","收入","数量"],["东","甲",10,2],["西","乙",20,3],["东","丙",40,8]
+  ].flatMap((line,row) => line.map((v,col) => ({row,col,value:String(v),kind:typeof v === "number"?"number":"text"})))}]};
+  const grouped = evaluate({...store,title:"Report",pivot:{name:"P1",source:"data",range:[0,0,3,3],
+    rowFields:[0,1],values:[{field:2},{field:3,operation:"average"}],slicers:[{field:0,selected:["东"]}]}});
+  delete grouped.id;
+  store.sheets.push(grouped);
+  const reopenedPivot = open(save(store,"xlsx"),"xlsx");
+  const spec = reopenedPivot.sheets[1].pivots[0];
+  assert.deepEqual(spec.rowFields,[0,1]);
+  assert.equal(spec.values[1].operation,"average");
+  assert.deepEqual(spec.slicers[0].selected,["东"]);
+  assert.equal(reopenedPivot.sheets[1].cells.at(-1).value,"5");
+  const full = evaluate({...reopenedPivot,pivot:{...spec,slicers:[]},refresh:1,title:"Report"});
+  assert.equal(full.cells.find(c=>c.row===4 && c.col===2).value,"70");
   const formatBook = sheetExample();
   const page = formatBook.sheets[0];
+  page.notes = [{ row: 1, col: 0, author: "审阅", text: "复核 <1> & 2" }];
+  page.validations = [{
+    ranges: [[2, 2, 7, 2]], kind: "whole", formula1: "1", formula2: "500", allowBlank: true,
+    showInput: true, showError: true, prompt: "输入数量", errorTitle: "请核对数量",
+  }];
+  page.rules = [{ range: [2, 2, 7, 2], kind: "greaterThanOrEqual", value: "30",
+    color: "FFC35A", bold: true, stopIfTrue: true }];
   page.rows = [[3, 35, false]];
   page.columns = [[0, 3, 18, false]];
   page.drawings = [
@@ -204,6 +248,15 @@ export async function checkFormats(run, base) {
   });
   page.cells.find((c) => c.row === 2 && c.col === 2).value = "30";
   const reopened = open(save(formatBook, "xlsx"), "xlsx");
+  assert.deepEqual(reopened.sheets[0].notes, page.notes);
+  const validation = reopened.sheets[0].validations[0];
+  assert.equal(validation.hint, "验证条件 · 整数 1 至 500 · 允许空白 · 输入数量 · 错误标题「请核对数量」");
+  for (const [field, value] of Object.entries(page.validations[0]))
+    assert.deepEqual(validation[field], value, field);
+  assert.equal(reopened.sheets[0].rules[0].stopIfTrue, true);
+  const highlighted = evaluate({ ...reopened, derived: true })[0].find(([r, c]) => r === 2 && c === 2);
+  assert.equal(highlighted[7], "FFC35A");
+  assert.equal(highlighted[11], true);
   const drawing = reopened.sheets[0].drawings[0];
   assert.equal(drawing.chart.series[0].values[0], "50400");
   assert.equal(drawing.chart.series[0].labels[1], "信息标牌");
@@ -333,6 +386,19 @@ export async function checkFormats(run, base) {
     shape.x += 10;
     content = save(deck, "dps");
   }
+  const imported = structuredClone(sample);
+  imported.slides[0].shapes[0].name = "码头地图";
+  imported.slides.push({ shapes: [{ kind: "text", text: "另一个对象" }] });
+  const moved = prepareDeck(open(save(imported, "pptx"), "pptx"));
+  const from = moved.slides.shift().shapes[0];
+  assert.equal(from.name, "码头地图");
+  moved.slides[0].shapes.push({ ...from, uid: 77, x: 50 });
+  const movedFile = run("panelOpen", "pptx", [], save(moved, "pptx"));
+  const pasted = JSON.parse(movedFile.source).slides[0].shapes[1];
+  assert.equal(pasted.kind, "picture");
+  assert.equal(pasted.name, "码头地图");
+  assert.equal(pasted.x, 50);
+  assert.equal(Buffer.from(await movedFile.media[pasted.media].arrayBuffer()).toString("base64"), picture);
   assert.equal(run("state").generation, version, "sheets or slides replaced the text session");
   assert.throws(() => open(new Uint8Array([1, 2]), "pptx"));
   console.log(

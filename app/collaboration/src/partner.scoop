@@ -7,22 +7,11 @@ import scoop.json.*
 import scoop.text.*
 import scoop.text.layout.*
 
-private class PartnerReceipt(val args: String, val reply: JsonValue)
-
-private fun partnerFailure(message: String): JsonValue = jsonObject {
-    add("ok", aiFlag(false))
-    add("message", aiText(message))
-}
-
 /** The conversation lives outside the document. Neither provider messages
  * nor credentials are included in revisions or in the Word Lite archive. */
 internal class WritingPartner {
-    private var serial = 0L
-    private var active = false
-    private var question = ""
+    private val session = PartnerSession()
     private var startedAt = 0L
-    private val calls = HashMap<String, PartnerReceipt>()
-    private val dialogue = ArrayList<JsonValue>()
 
     fun request(
         editor: Editor,
@@ -43,117 +32,53 @@ internal class WritingPartner {
         time: String,
         engine: LayoutEngine?
     ): JsonValue {
-        if (action == "reset" || action == "forget" && !active)
+        if (action == "reset" || action == "forget" && !session.running)
             for (person in editor.contributions.authors)
                 if (person.id == "ai") person.activity.present = false
-        if (action == "forget") {
-            requireWork(!active, "请先停止当前协作")
-            dialogue.clear()
-            return jsonObject { add("ok", aiFlag(true)) }
-        }
-        if (action == "reset") {
-            active = false
-            dialogue.clear()
-            calls.clear()
-            question = ""
-            serial += 1L
-            return jsonObject { add("ok", aiFlag(true)) }
-        }
-        if (action == "stop" || action == "finish") {
-            requireWork(active && data.aiLong("turn") == serial, "本轮已结束")
-            if (action == "finish") {
-                dialogue.add(chat("user", question))
-                dialogue.add(chat("assistant", shortPart(data.aiString("text"), 0L, 3000L)))
-                while (dialogue.size > 8L)
-                    dialogue.removeAt(0L)
-            }
-            active = false
-            calls.clear()
-            question = ""
-            return jsonObject { add("ok", aiFlag(true)) }
-        }
         val log = editor.contributions
-        requireWork(editor.marked == None, "请先完成正在输入的文字")
-        if (action == "start") {
-            requireWork(!active, "正在协作编辑")
-            val input = data.aiString("input").trim()
-            requireWork(input != "" && input.byteLength <= 32768L, "请输入简短的编辑要求")
-            startedAt = log.line.revision
-            serial += 1L
-            active = true
-            question = input
-            calls.clear()
-            val id = serial
-            val previous = dialogue
-            return jsonObject {
-                add("ok", aiFlag(true))
-                add("turn", aiNumber(id))
-                add("system", aiText(partnerPrompt()))
-                add("tools", partnerTools())
-                add(
-                    "messages",
-                    jsonArray {
-                        for (entry in previous)
-                            add(entry)
-                        add(chat("user", input))
+        if (action == "start" || action == "call") requireWork(editor.marked == None, "请先完成正在输入的文字")
+        if (action == "start" && !session.running) startedAt = log.line.revision
+        return session
+            .request(action, data, { partnerPrompt() }, { partnerTools() }) { name, args ->
+                when (name) {
+                    case "doc_read" -> {
+                        val reading = partnerRead(
+                            editor.doc,
+                            editor.range,
+                            log.line.revision,
+                            args,
+                            log.line.head,
+                            Some(log.activity(editor.range, startedAt))
+                        )
+                        val items = reading["paragraphs"]
+                        val owner = log.byline("assistant-author")
+                        if (reading.containsKey("cursor_paragraph")) {
+                            owner
+                                .observe(
+                                    if (editor.range.start != editor.range.end)
+                                        editor.range.start
+                                    else if (reading.containsKey("opening"))
+                                        0L
+                                    else
+                                        editor.range.start
+                                )
+                        } else if ((items?.size ?: 0L) > 0L) {
+                            val row = items!![0L].aiLong("paragraph")
+                            owner.observe(paragraphs(editor.doc.input)[row - 1L].start)
+                        }
+                        reading
                     }
-                )
-            }
-        }
-        requireWork(action == "call" && active && data.aiLong("turn") == serial, "旧任务已经停止")
-        val id = data.aiString("id")
-        val name = data.aiString("name")
-        val args = data["args"] ?: throw IllegalArgumentException(Some("缺少工具参数"))
-        val identity = name + Json.stringify(args)
-        requireWork(id != "" && identity.byteLength <= 196608L, "参数太长，请分批处理")
-        when (calls[id]) {
-            case Some(val old) -> {
-                requireWork(identity == old.args, "该请求编号已使用")
-                return old.reply
-            }
 
-            case None -> Unit
-        }
-        requireWork(calls.size < 48L, "本轮操作次数已达上限")
-        val result = try {
-            when (name) {
-                case "doc_read" -> {
-                    val reading = partnerRead(
-                        editor.doc,
-                        editor.range,
-                        log.line.revision,
-                        args,
-                        log.line.head,
-                        Some(log.activity(editor.range, startedAt))
-                    )
-                    val items = reading["paragraphs"]
-                    val owner = log.byline("assistant-author")
-                    if (reading.containsKey("cursor_paragraph")) {
-                        owner
-                            .observe(
-                                if (editor.range.start != editor.range.end)
-                                    editor.range.start
-                                else if (reading.containsKey("opening")) 0L else editor.range.start
-                            )
-                    } else if ((items?.size ?: 0L) > 0L) {
-                        val row = items!![0L].aiLong("paragraph")
-                        owner.observe(paragraphs(editor.doc.input)[row - 1L].start)
-                    }
-                    reading
+                    case "doc_activity" -> log.reportWork(editor.range, startedAt, args)
+                    case "doc_history" -> partnerHistory(log, args)
+                    case "doc_layout" -> partnerLayout(editor.doc, engine, args)
+                    case "doc_edit" -> edit(editor, args, time, engine)
+                    else ->
+                        partnerFailure(
+                            "请调用 doc_read、doc_activity、doc_edit、doc_layout 或 doc_history"
+                        )
                 }
-
-                case "doc_activity" -> log.reportWork(editor.range, startedAt, args)
-                case "doc_history" -> partnerHistory(log, args)
-                case "doc_layout" -> partnerLayout(editor.doc, engine, args)
-                case "doc_edit" -> edit(editor, args, time, engine)
-                else ->
-                    partnerFailure("请调用 doc_read、doc_activity、doc_edit、doc_layout 或 doc_history")
             }
-        } catch (e: Exception) {
-            partnerFailure(e.message ?: "未执行，请检查参数并重新读取")
-        }
-        calls[id] = PartnerReceipt(identity, result)
-        return result
     }
 
     private fun edit(

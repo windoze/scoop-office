@@ -51,7 +51,8 @@
       <form method="dialog">
         <h2>键盘快捷键</h2>
         <p>打开文件 <kbd><span class="modifier"></span> + O</kbd></p>
-        <p>保存副本 <kbd><span class="modifier"></span> + S</kbd></p>
+        <p>保存 <kbd><span class="modifier"></span> + S</kbd></p>
+        <p>另存为 <kbd><span class="modifier"></span> + Shift + S</kbd></p>
         <p>打印预览 <kbd><span class="modifier"></span> + P</kbd></p>
         <p>撤销 <kbd><span class="modifier"></span> + Z</kbd></p>
         <p>重做 <kbd><span class="modifier"></span> + Shift + Z</kbd></p>
@@ -73,16 +74,12 @@
         <img src="./mark.svg" width="31" height="31" alt="">
         <strong>Scoop Office</strong>
       </button>
-      <div id="switches" role="group" aria-label="工作区">
-        <button data-app="text" data-icon="doc" aria-pressed="true">文字</button>
-        <button data-app="sheet" data-icon="表格" aria-pressed="false">表格</button>
-        <button data-app="slide" data-icon="slide" aria-pressed="false">演示</button>
-      </div>
       <span class="sep"></span>
       <input id="name" value="河岸街区观察笔记" autocomplete="off" spellcheck="false" aria-label="文件名">
       <span id="status" role="status">载入排版引擎…</span>
       <div class="space"></div>
       <button id="open" data-icon="folder">打开</button>
+      <button id="write" data-icon="save" hidden>保存</button>
       <button id="mode" data-icon="eye" aria-pressed="false">只读</button>
       <select id="formats" aria-label="下载格式"><option value="docx">DOCX</option></select>
       <button id="download" class="primary" data-icon="download">下载</button>
@@ -107,6 +104,8 @@
       <button data-file="example" data-icon="doc">打开示例文档</button>
       <button data-file="open" data-icon="folder">打开本地文件</button>
       <hr>
+      <button data-file="write" data-icon="save">保存</button>
+      <button data-file="save-as" data-icon="save">另存为…</button>
       <button id="file-export" data-file="export" data-icon="download">下载 DOCX</button>
       <button data-file="save" data-icon="save">下载协作稿 (.wordlite)</button>
       <button data-file="png" data-icon="image">下载本页 PNG</button>
@@ -118,9 +117,15 @@
   </header>
   <main>
     <section id="surface" aria-label="表格或演示编辑区"></section>
-    <aside aria-label="页面缩略图">
-      <div><b>页面</b><span id="total"></span><div class="space"></div><button id="fold" data-icon="close" aria-label="收起缩略图"></button></div>
-      <section id="thumbs"></section>
+    <aside aria-label="文档导航">
+      <div role="group" aria-label="导航视图">
+        <button id="show-pages" aria-controls="thumbs" aria-pressed="true">页面<span id="total"></span></button>
+        <button id="show-headings" aria-controls="headings" aria-pressed="false">目录</button>
+        <div class="space"></div><button id="fold" data-icon="close" aria-label="收起文档导航"></button>
+      </div>
+      <section id="thumbs" aria-label="页面缩略图"></section>
+      <select id="headings" size="12" aria-label="按标题跳转" hidden></select>
+      <p id="no-headings" hidden>给段落应用“标题 1”或“标题 2”样式后，即可在这里跳转。</p>
     </aside>
     <div id="viewport" tabindex="0" aria-label="文档视图">
       <div id="paper"></div>
@@ -259,7 +264,7 @@
     </form>
   </main>
   <footer>
-    <button id="side" data-icon="side" title="页面缩略图"></button>
+    <button id="side" data-icon="side" title="文档导航 · 页面和目录"></button>
     <span class="sep"></span>
     <label>第 <input id="page" inputmode="numeric" aria-label="转到页码" value="1"> / <span id="count">–</span> 页</label>
     <span class="sep"></span><span id="chars"></span><span id="selected-count" hidden></span>

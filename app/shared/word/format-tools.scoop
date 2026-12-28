@@ -1,0 +1,392 @@
+package scoop.office.app
+
+import scoop.document.editor.*
+import scoop.office.docx.*
+import scoop.text.*
+import scoop.json.*
+
+/** Shared dialog state. Both hosts submit stable Word IDs, never translated
+ * names or indices into an earlier revision of the document. */
+internal struct WordChoice(val id: String, val label: String)
+
+internal struct WordSetting(
+    val key: String,
+    val label: String,
+    val value: String,
+    val choices: Array<WordChoice> = []
+)
+
+internal struct WordForm(
+    val title: String,
+    val selected: String,
+    val choices: Array<WordChoice>,
+    val fields: Array<WordSetting>,
+    val hint: String,
+    val removable: Boolean = false
+)
+
+internal fun isWordForm(name: String): Boolean = name == "管理样式" || name == "编号模板"
+
+private val inherited = WordChoice("", "继承")
+
+private val toggles = [inherited, WordChoice("1", "开启"), WordChoice("0", "关闭")]
+
+private val switches = [WordChoice("1", "是"), WordChoice("0", "否")]
+
+private fun boolText(value: Boolean): String = if (value) "1" else "0"
+
+private fun optionList(sheet: DocxStyleSheet, kind: String, except: String): Array<WordChoice> {
+    val choices = ArrayList<WordChoice>()
+    choices.add(WordChoice("", "无"))
+    for (entry in sheet.definitions)
+        if (entry.kind == kind && entry.id != except) choices.add(WordChoice(entry.id, entry.name))
+    return choices.toArray()
+}
+
+private fun styleForm(editor: Editor, selected: String): WordForm {
+    val sheet = editor.doc.styles()
+    val options = ArrayList<WordChoice>()
+    options.add(WordChoice("+p", "新建段落样式"))
+    options.add(WordChoice("+c", "新建字符样式"))
+    for (entry in sheet.definitions) {
+        val prefix = if (entry.kind == "character") "字符 · " else "段落 · "
+        options.add(WordChoice(entry.id, prefix + entry.name))
+    }
+    val active = editor.activeStyle(true)
+    val current = if (selected != "")
+        selected
+    else if (active != "") active else editor.activeStyle()
+    val saved = sheet.lookup(current)
+    val kind = if (current == "+c") "character" else "paragraph"
+    val entry = saved ?: DocxNamedStyle(current, "", kind, basedOn = sheet.defaultId(kind))
+    val p = entry.properties
+    val r = p.font
+    val parent = if (entry.basedOn == "") sheet.defaults else sheet.resolve(entry.basedOn)
+    val values = ArrayList<WordSetting>()
+    fun setting(
+        key: String,
+        title: String,
+        bit: Long,
+        value: String,
+        options: Array<WordChoice> = []
+    ) {
+        values
+            .add(WordSetting(key, title, if ((entry.defined and bit) != 0L) value else "", options))
+    }
+    values.add(WordSetting("name", "名称", entry.name))
+    values
+        .add(WordSetting("parent", "基于样式", entry.basedOn, optionList(sheet, entry.kind, entry.id)))
+    if (entry.kind == "paragraph")
+        values.add(WordSetting("next", "后续段落样式", entry.next, optionList(sheet, entry.kind, "")))
+    setting("family", "西文字体", styleLatin, r.latin)
+    setting("eastAsia", "中文字体", styleEastAsia, r.eastAsia)
+    setting("size", "字号（磅）", styleSize, r.size.toString())
+    setting("color", "文字颜色（RGB）", styleColor, r.color)
+    setting("bold", "加粗", styleBold, boolText(parent.font.bold != r.bold), toggles)
+    setting("italic", "斜体", styleItalic, boolText(parent.font.italic != r.italic), toggles)
+    setting("underline", "下划线", styleUnderline, boolText(r.underline), toggles)
+    setting("strike", "删除线", styleStrike, boolText(parent.font.strike != r.strike), toggles)
+    setting("tracking", "字符间距（磅）", styleTracking, r.tracking.toString())
+    if (entry.kind == "paragraph") {
+        setting("heading", "大纲级别（0 为正文）", styleHeading, p.heading.toString())
+        setting(
+            "align",
+            "对齐",
+            styleAlignment,
+            p.alignment,
+            [
+                inherited,
+                WordChoice("left", "左对齐"),
+                WordChoice("center", "居中"),
+                WordChoice("right", "右对齐"),
+                WordChoice("both", "两端对齐"),
+                WordChoice("distribute", "分散对齐")
+            ]
+        )
+        setting("before", "段前（磅）", styleBefore, p.before.toString())
+        setting("after", "段后（磅）", styleAfter, p.after.toString())
+        setting("left", "左缩进（磅）", styleLeft, p.left.toString())
+        setting("right", "右缩进（磅）", styleRight, p.right.toString())
+        setting("first", "首行缩进（负值为悬挂）", styleFirstLine, p.firstLine.toString())
+        setting(
+            "lineRule",
+            "行距类型",
+            styleLineRule,
+            p.lineRule,
+            [
+                inherited,
+                WordChoice("auto", "倍数"),
+                WordChoice("exact", "固定值（磅）"),
+                WordChoice("atLeast", "最小值（磅）")
+            ]
+        )
+        setting("line", "行距数值", styleLine, p.line.toString())
+        setting("keepNext", "与下段同页", styleKeepNext, boolText(p.keepNext), toggles)
+        setting("keepLines", "段中不分页", styleKeepLines, boolText(p.keepLines), toggles)
+        setting("page", "段前分页", stylePageBefore, boolText(p.pageBefore), toggles)
+    }
+    return WordForm(
+        "管理样式", if (saved?.id == None && current != "+c") "+p" else current,
+        options.toArray(), values.toArray(), "留空可继承父样式。段落样式应用到整段，字符样式应用到选区或接下来输入的文字。",
+        saved?.standard == Some(false)
+    )
+}
+
+private fun listForm(editor: Editor, selected: String): WordForm {
+    val list = editor.numberingAtCursor()
+    val level = selected.toLongOrNone() ?: list.level
+    if (level !in 0L..<list.levels.size) throw IllegalArgumentException(Some("编号级别应在 1 到 9 之间"))
+    val rule = list.levels[level]
+    val options = Array<WordChoice>(list.levels.size) { i ->
+        WordChoice(i.toString(), "第 " + (i + 1L).toString() + " 级")
+    }
+    val restarts = ArrayList<WordChoice>()
+    restarts.add(WordChoice("-1", "默认（上一级）"))
+    restarts.add(WordChoice("0", "连续编号"))
+    for (i in 1L..level)
+        restarts.add(WordChoice(i.toString(), "在第 " + i.toString() + " 级后"))
+    val formats = [
+        WordChoice("decimal", "1, 2, 3"),
+        WordChoice("decimalZero", "01, 02, 03"),
+        WordChoice("lowerLetter", "a, b, c"),
+        WordChoice("upperLetter", "A, B, C"),
+        WordChoice("lowerRoman", "i, ii, iii"),
+        WordChoice("upperRoman", "I, II, III"),
+        WordChoice("chineseCounting", "一、二、三"),
+        WordChoice("chineseLegalSimplified", "壹、贰、叁"),
+        WordChoice("decimalFullWidth", "１、２、３"),
+        WordChoice("bullet", "项目符号"),
+        WordChoice("none", "无")
+    ]
+    return WordForm(
+        "编号模板",
+        level.toString(),
+        options,
+        [
+            WordSetting("pattern", "编号格式", rule.pattern),
+            WordSetting("format", "编号样式", rule.format, formats),
+            WordSetting("start", "起始编号", rule.start.toString()),
+            WordSetting("restart", "重新编号", rule.restart.toString(), restarts.toArray()),
+            WordSetting("left", "文本缩进（磅）", rule.left?.toString() ?: ""),
+            WordSetting("hanging", "悬挂缩进（磅）", rule.hanging?.toString() ?: ""),
+            WordSetting(
+                "alignment",
+                "编号对齐",
+                rule.alignment,
+                [WordChoice("left", "左对齐"), WordChoice("center", "居中"), WordChoice("right", "右对齐")]
+            ),
+            WordSetting(
+                "suffix",
+                "编号之后",
+                rule.suffix,
+                [WordChoice("tab", "制表符"), WordChoice("space", "空格"), WordChoice("nothing", "无")]
+            ),
+            WordSetting("legal", "全部使用阿拉伯数字", boolText(rule.legal), switches),
+            WordSetting(
+                "style",
+                "关联段落样式",
+                rule.styleId,
+                optionList(editor.doc.styles(), "paragraph", "")
+            ),
+            WordSetting(
+                "linked",
+                "应用范围",
+                "1",
+                [WordChoice("1", "同一列表和关联样式"), WordChoice("0", "仅选中段落，新建列表")]
+            )
+        ],
+        "用 %1 至 %9 引用当前级或上级，例如 第%1章、%1.%2。各级分别设置，保存后可继续编辑其他级。"
+    )
+}
+
+internal fun wordForm(editor: Editor, name: String, selected: String = ""): WordForm = if (name ==
+    "管理样式"
+)
+    styleForm(editor, selected)
+else
+    listForm(editor, selected)
+
+private class WordFormValues(private val data: JsonValue) {
+    fun raw(key: String): String = data[key]?.asString() ?: ""
+    fun text(key: String): String = raw(key).trim()
+    fun number(
+        key: String,
+        default: Double = 0.0,
+        min: Double = 0.0,
+        max: Double = 2000.0
+    ): Double {
+        val raw = text(key)
+        if (raw == "") return default
+        val value = raw.toDoubleOrNone() ?: throw IllegalArgumentException(Some("请填写有效数字"))
+        if (!value.isFinite() || value < min || value > max)
+            throw IllegalArgumentException(
+                Some("数值应在 " + min.toString() + " 到 " + max.toString() + " 之间")
+            )
+        return value
+    }
+    fun integer(key: String): Long = text(key).toLongOrNone() ?:
+        throw IllegalArgumentException(Some("请填写整数"))
+    fun yes(key: String): Boolean = text(key) == "1"
+    fun optional(key: String): Double? = if (text(key) == "") None else Some(number(key))
+}
+
+private fun submittedStyle(editor: Editor, id: String, values: WordFormValues): DocxNamedStyle {
+    val sheet = editor.doc.styles()
+    var key = id
+    if (key == "+p" || key == "+c") {
+        var i = sheet.definitions.size + 1L
+        while (sheet.lookup("Style" + i.toString())?.id != None)
+            i += 1L
+        key = "Style" + i.toString()
+    }
+    val old = sheet.lookup(key) ?:
+        DocxNamedStyle(key, "", if (id == "+c") "character" else "paragraph")
+    val parent = values.text("parent")
+    val base = if (parent == "") sheet.defaults else sheet.resolve(parent)
+    val fields = [
+        "family",
+        "eastAsia",
+        "size",
+        "color",
+        "bold",
+        "italic",
+        "underline",
+        "strike",
+        "tracking",
+        "heading",
+        "align",
+        "before",
+        "after",
+        "left",
+        "right",
+        "first",
+        "lineRule",
+        "line",
+        "keepNext",
+        "keepLines",
+        "page"
+    ]
+    val bits = [
+        styleLatin,
+        styleEastAsia,
+        styleSize,
+        styleColor,
+        styleBold,
+        styleItalic,
+        styleUnderline,
+        styleStrike,
+        styleTracking,
+        styleHeading,
+        styleAlignment,
+        styleBefore,
+        styleAfter,
+        styleLeft,
+        styleRight,
+        styleFirstLine,
+        styleLineRule,
+        styleLine,
+        styleKeepNext,
+        styleKeepLines,
+        stylePageBefore
+    ]
+    var mask = old.defined
+    for (i in 0L..<fields.size) {
+        if (values.text(fields[i]) != "")
+            mask = mask or bits[i]
+        else if ((mask and bits[i]) != 0L) mask -= bits[i]
+    }
+    val code = values.text("color").uppercaseAscii()
+    val rgb = if (code.startsWith("#")) code.substring(1L) else code
+    if (code !=
+        "" &&
+        (
+            rgb.charLength !=
+                6L ||
+                rgb.startsWith("-") ||
+                rgb.startsWith("+") ||
+                rgb.toLongOrNone(16) ==
+                None
+        )
+    )
+        throw IllegalArgumentException(Some("字色应为六位 RGB，例如 225599"))
+    val level = if (values.text("heading") == "") 0L else values.integer("heading")
+    if (level !in 0L..9L) throw IllegalArgumentException(Some("大纲级别应在 0 到 9 之间"))
+    val p = old.properties
+    val font = p
+        .font.{
+            latin: values.text("family"),
+            eastAsia: values.text("eastAsia"),
+            size: values.number("size", 12.0, 1.0, 400.0),
+            bold: base.font.bold != values.yes("bold"),
+            italic: base.font.italic != values.yes("italic"),
+            underline: values.yes("underline"),
+            strike: base.font.strike != values.yes("strike"),
+            color: rgb,
+            tracking: values.number("tracking", 0.0, -100.0, 100.0)
+        }
+    val props = p.{
+        font: font,
+        heading: level,
+        alignment: values.text("align"),
+        before: values.number("before"),
+        after: values.number("after"),
+        left: values.number("left", 0.0, -2000.0),
+        right: values.number("right", 0.0, -2000.0),
+        firstLine: values.number("first", 0.0, -2000.0),
+        lineRule: values.text("lineRule"),
+        line: values.number("line", 1.0, 0.01),
+        keepNext: values.yes("keepNext"),
+        keepLines: values.yes("keepLines"),
+        pageBefore: values.yes("page")
+    }
+    return old.{
+        name: values.text("name"),
+        basedOn: parent,
+        next: values.text("next"),
+        defined: mask,
+        properties: props
+    }
+}
+
+internal fun applyWordForm(
+    editor: Editor,
+    name: String,
+    id: String,
+    operation: String,
+    values: JsonValue
+) {
+    if (editor.marked != None) throw IllegalStateException(Some("请先结束输入"))
+    val data = WordFormValues(values)
+    if (name == "管理样式") {
+        when (operation) {
+            case "apply" -> editor.applyNamedStyle(id)
+            case "delete" -> editor.deleteStyle(id)
+            case "save" -> editor.defineStyle(submittedStyle(editor, id, data))
+            case "both" -> editor.defineStyle(submittedStyle(editor, id, data), true)
+            else -> throw IllegalArgumentException()
+        }
+    } else {
+        val template = editor.numberingAtCursor()
+        val level = id.toLongOrNone() ?: throw IllegalArgumentException()
+        if (level !in 0L..<template.levels.size)
+            throw IllegalArgumentException(Some("编号级别应在 1 到 9 之间"))
+        val changed = template
+            .levels[level].{
+                start: data.integer("start"),
+                pattern: data.raw("pattern"),
+                format: data.text("format"),
+                restart: data.integer("restart"),
+                suffix: data.text("suffix"),
+                left: data.optional("left"),
+                hanging: data.optional("hanging"),
+                legal: data.yes("legal"),
+                alignment: data.text("alignment"),
+                styleId: data.text("style")
+            }
+        val entries = Array<DocxLevel>(template.levels.size) { i ->
+            if (i == level) changed else template.levels[i]
+        }
+        val linked = data.yes("linked")
+        editor.applyNumbering(template.{level: level, levels: entries}, linked)
+    }
+}

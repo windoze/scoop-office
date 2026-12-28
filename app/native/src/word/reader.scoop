@@ -119,7 +119,10 @@ internal fun readOnlyWordView(
     navigation: WordNavigation,
     key: ViewKey,
     bridge: OfficeBridge
-): View = element({ mount -> ReaderDesk(reader, navigation, bridge, scope = mount) }, key = key)
+): View = wordWorkspace(
+    element({ mount -> ReaderDesk(reader, navigation, bridge, scope = mount) }, key = key),
+    navigation
+)
 
 private class ReaderDesk(
     private val reader: Reader,
@@ -134,11 +137,19 @@ private class ReaderDesk(
     private var width = 0.0
     private var height = 0.0
     private var autoFocus = true
+    private var heading: Long? = None
+
+    private fun clearHeading() {
+        navigation.destination = None
+        heading = None
+    }
 
     public override fun onMount() {
         reader.refresh = { if (scope.isMounted) scope.requestLayout() }
         val target = scope.createArea(focusable = true)
         area = Some(target)
+        val _ = scope.focusTarget(target)
+        syncCommands()
         val _ = officeDropArea(
             scope,
             target,
@@ -146,27 +157,68 @@ private class ReaderDesk(
             bridge.openDrop,
             { text -> bridge.notify(text) }
         )
-        field = Some(PageField(scope, target) { page -> reader.scroll.go(page) })
+        navigation.outline.allowMoves = false
+        navigation.outline.jump = { offset ->
+            if (scope.isMounted) {
+                reader.select(Position(offset), 1, false)
+                syncCommands()
+                heading = Some(reader.end.offset)
+                navigation.destination = Some(reader.end)
+                scope.requestLayout()
+            }
+        }
+        navigation.outline.go = { page ->
+            if (scope.isMounted) {
+                clearHeading()
+                reader.scroll.go(page)
+                scope.requestLayout()
+            }
+        }
+        field = Some(
+            PageField(scope, target) { page ->
+                clearHeading()
+                reader.scroll.go(page)
+            }
+        )
         target.scope.defaultAction = { ctx, event -> if (handle(ctx, event)) ctx.consume() }
     }
     public override fun onUnmount() {
         reader.refresh = {}
+        clearHeading()
+    }
+    private fun syncCommands() {
+        val target = area ?: return
+        if (!target.isClosed)
+            target.scope.textCommandAvailability = Some(
+                readingCommands(reader.book.story.length, reader.selection)
+            )
     }
     private fun copy() {
         if (reader.selection.start < reader.selection.end)
             scope.nativeWindow.clipboard.writeText(reader.selectedText())
     }
 
+    private val tools = ["复制", "首页", "上一页", "下一页"]
+    private val toolbar = 36.0
+    private fun toolRect(w: Double, i: Long): Rect = Rect(
+        w - 265.0 + i.toDouble() * 64.0,
+        5.0,
+        60.0,
+        toolbar - 10.0
+    )
     private fun pointer(view: Frame, p: Point, count: Int, extend: Boolean) {
         if (!drag && navigation.click(Size(width, height), view, p)) return
-        if (!drag && p.y >= 8.0 && p.y < 40.0) {
-            if (p.x >= width - 86.0 && p.x < width - 16.0)
-                reader.scroll.step(1L)
-            else if (p.x >= width - 162.0 && p.x < width - 92.0)
-                reader.scroll.step(-1L)
-            else if (p.x >= width - 238.0 && p.x < width - 168.0)
-                reader.scroll.go(0L)
-            else if (p.x >= width - 314.0 && p.x < width - 244.0) copy()
+        clearHeading()
+        if (!drag && p.y < toolbar) {
+            for (i in 0L..<tools.size) {
+                if (!toolRect(width, i).contains(p)) continue
+                when (i) {
+                    case 0L -> copy()
+                    case 1L -> reader.scroll.go(0L)
+                    case 2L -> reader.scroll.step(-1L)
+                    else -> reader.scroll.step(1L)
+                }
+            }
             return
         }
         val page = view.pageAt(p) ?: return
@@ -194,6 +246,7 @@ private class ReaderDesk(
                     case Pixels(_, val n) -> n
                 }
                 if (!reader.scroll.scroll(-dy)) return true
+                clearHeading()
             }
 
             case Pointer(
@@ -243,17 +296,19 @@ private class ReaderDesk(
 
                     case Character(val ch) -> {
                         if (!key.modifiers.superKey && !key.modifiers.control) return false
-                        if (ch == "a")
+                        if (key.selectAllKey())
                             reader.selectAll()
                         else if (ch == "c") copy() else return false
                     }
 
                     case _ -> return false
                 }
+                clearHeading()
             }
 
             case _ -> return false
         }
+        syncCommands()
         scope.requestLayout()
         return true
     }
@@ -262,29 +317,33 @@ private class ReaderDesk(
     > {
         val size = constraints.constrain(Size(970.0, 930.0))
         reader.scroll.flush()
-        return LayoutResult(LayoutMetrics(size), navigation.arrange(reader.book, size, 64.0))
+        return LayoutResult(
+            LayoutMetrics(size),
+            navigation.arrange(reader.book, size, toolbar + 14.0, pages = Some(reader.pages))
+        )
     }
     public override fun scene(context: SceneContext, layout: Frame) {
         frame = Some(layout)
         width = context.size.width
         height = context.size.height
-        context.place(area!!, Rect(0.0, 0.0, width, context.size.height))
+        navigation.input(context, area!!)
         context
             .draw { paint ->
                 val studio = reader.studio
                 val c = paint.canvas
                 val w = paint.size.width
-                navigation.background(c, paint.size, layout, Some(reader.pages))
+                navigation.background(c, paint.size, layout)
                 reader.draw(c, layout)
-                c.drawRect(Rect(0.0, 0.0, w, 48.0), Paint(Color.White))
-                c.drawRect(Rect(0.0, 47.0, w, 1.0), Paint(rule))
-                studio.label(c, "阅读视图", 18.0, 13.0, 15.0, wordBlue, true)
-                if (w >= 700.0) studio.label(c, "可以选择和复制文字", 116.0, 15.0, 12.5, faint)
-                val tools = ["复制", "首页", "上一页", "下一页"]
+                c.drawRect(Rect(0.0, 0.0, w, toolbar), Paint(Color.White))
+                c.drawRect(Rect(0.0, toolbar - 1.0, w, 1.0), Paint(rule))
+                if (w >= 362.0)
+                    boxLabel(c, studio, Rect(8.0, 0.0, 84.0, toolbar), "阅读视图", 13.0, wordBlue, true)
+                if (w >= 560.0)
+                    boxLabel(c, studio, Rect(92.0, 0.0, 150.0, toolbar), "可以选择和复制文字", 12.0, faint)
                 for (i in 0L..<tools.size) {
-                    val x = w - 314.0 + i.toDouble() * 76.0
-                    c.drawRoundRect(Rect(x, 8.0, 70.0, 32.0), 5.0, 5.0, Paint(wash))
-                    studio.label(c, tools[i], x + (if (i < 2L) 22.0 else 15.5), 16.0, 13.0, ink)
+                    val box = toolRect(w, i)
+                    c.drawRoundRect(box, 4.0, 4.0, Paint(wash))
+                    boxLabel(c, studio, box, tools[i], 12.0, ink)
                 }
                 navigation.footer(c, paint.size, layout, "只读")
             }
@@ -292,6 +351,8 @@ private class ReaderDesk(
         context
             .onFrameComplete { done ->
                 if (done.submission == FrameSubmission.Accepted && scope.isMounted) {
+                    syncCommands()
+                    navigation.present(layout, width, height, heading)
                     if (autoFocus) {
                         autoFocus = false
                         if (!area!!.hasFocus) area!!.requestFocus()

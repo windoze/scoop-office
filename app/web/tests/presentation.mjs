@@ -19,7 +19,7 @@ export default async function presentation(page, url) {
   const start = await state();
   const uid = start.document.slides[0].uid;
   await page.locator('[data-thumb="1"]').click();
-  await tab("章节");
+  await tab("幻灯片");
   await tool("新建节");
   const name = page.getByLabel("节名称", { exact: true });
   await name.fill("第二节");
@@ -47,8 +47,27 @@ export default async function presentation(page, url) {
   first = (await state()).document.slides[0];
   assert.equal(first.layout, "twoObj");
   assert.equal(first.background, "18213B");
+  await tab("对象");
+  await tool("圆角矩形");
+  await page.getByRole("button", { name: "两端对齐", exact: true }).click();
+  const rounded = (await state()).document.slides[0].shapes.at(-1);
+  assert.equal(rounded.kind, "roundRect");
+  assert.equal(rounded.align, "justify");
+  await page.getByRole("button", { name: "删除所选对象", exact: true }).click();
   await tab("切换");
+  await tool("切入");
+  assert.equal((await state()).document.slides[0].transition.effect, "cut");
+  await tool("溶解");
+  assert.equal((await state()).document.slides[0].transition.effect, "dissolve");
+  await tool("揭开");
+  await page.getByLabel("方向", { exact: true }).selectOption("ru");
+  const uncover = (await state()).document.slides[0].transition;
+  assert.equal(uncover.effect, "pull");
+  assert.equal(uncover.direction, "ru");
+  await tool("覆盖");
+  assert.equal((await state()).document.slides[0].transition.direction, "ru");
   await tool("推进");
+  assert.equal((await state()).document.slides[0].transition.direction, "l");
   await tool("应用到全部");
   await tab("动画");
   await page.locator(".sl-frame .sl-object").filter({ hasText: "沿河而行" }).first().click();
@@ -89,6 +108,23 @@ export default async function presentation(page, url) {
   assert((await page.locator(".sl-position").innerText()).startsWith("2 /"));
   await page.keyboard.press("Escape");
   await page.waitForSelector(".sl-playing", { state: "detached" });
+  await tab("幻灯片");
+  for (const i of [0, 2]) {
+    await page.locator(`[data-thumb="${i}"]`).click();
+    await tool("隐藏幻灯片");
+  }
+  await tab("放映");
+  await tool("从头开始");
+  await page.waitForSelector(".sl-playing");
+  for (const key of ["End", "Home"]) {
+    await page.keyboard.press(key);
+    assert.equal(await page.locator(".sl-position").innerText(), "2 / 3");
+  }
+  await page.keyboard.press("Escape");
+  await page.waitForSelector(".sl-playing", { state: "detached" });
+  await page.click("#panel-undo");
+  await page.click("#panel-undo");
+  await page.locator('[data-thumb="0"]').click();
   const review = await page.evaluate(async () => {
     const entry = document.querySelector('script[src$="/editor.mjs"]').src;
     const { connectPresentation } = await import(entry);

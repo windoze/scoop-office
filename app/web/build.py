@@ -134,7 +134,7 @@ def office_members():
     workspace = tomllib.loads((ROOT / "Cone.toml").read_text())["workspace"]
     return [
         Path(d).name for d in workspace["members"]
-        if d in ("src/scoop.office", "src/scoop.document.editing", "src/scoop.document.view", "src/scoop.document.editor")
+        if d in ("src/scoop.office", "src/scoop.document.editing", "src/scoop.document.view", "src/scoop.document.layout", "src/scoop.document.editor")
         or d.startswith("src/scoop.office.")
     ]
 
@@ -151,7 +151,7 @@ def prepare_project(project):
             shutil.copyfile(source / file, folder / file)
     # Use the editor history from this checkout with the same registry text
     # dependency as the Wasm layout engine. Stage only the manifest in the build tree.
-    for name in ("scoop.document.editor", "scoop.document.editing", "scoop.office.editing", "scoop.document.view"):
+    for name in members:
         manifest = project.parent / name / "Cone.toml"
         source = manifest.read_text().partition("[test-dependencies]")[0]
         for dep in tomllib.loads(source)["dependencies"].values():
@@ -214,7 +214,7 @@ def compile_office(work, bundle, offline):
     shutil.copytree(HERE / "panels", panels, dirs_exist_ok=True)
     shutil.copyfile(HERE / "mount.c", panels / "mount.c")
     shutil.copytree(HERE / "common", panels / "src/common")
-    for source in ("sheet/example.scoop", "slides/design.scoop"):
+    for source in ("sheet/example.scoop", "sheet/annotations.scoop", "slides/design.scoop"):
         shutil.copyfile(HERE.parent / "shared" / source, panels / "src" / Path(source).name)
     for command in ("resolve", "fetch"):
         subprocess.run(["scoop", "pm", command, panels, *pm_flags], check=True)

@@ -1,0 +1,150 @@
+package scoop.office.app
+
+import scoop.ui.*
+import scoop.ui.component.*
+import scoop.window.*
+
+private fun officeShortcut(letter: String, shift: Boolean = false): ShortcutChord = ShortcutChord(
+    ShortcutKey.Logical(LogicalKey.Character(letter)), ShortcutModifiers(
+        primary = true,
+        shift = shift
+    )
+)
+
+internal fun officeMacMenu(
+    content: View,
+    state: OfficeMenuState,
+    owner: DocumentWindow,
+    windows: Array<DocumentWindow>
+): View {
+    val canUse = state.available
+    val canWrite = canUse && state.document && !state.preview
+    val command = state.command
+    val menu = nativeMenu {
+        submenu(
+            ViewKey.Text("app"),
+            "Scoop Office",
+            nativeMenu {
+                item(ViewKey.Text("about"), "关于 Scoop Office", { _ -> command("about") })
+                separator(ViewKey.Text("quit-separator"))
+                item(ViewKey.Text("quit"), "退出 Scoop Office", { _ -> command("quit") }) {
+                    shortcut = Some(officeShortcut("q"))
+                }
+            }
+        )
+        submenu(
+            ViewKey.Text("file"),
+            "文件",
+            nativeMenu {
+                item(ViewKey.Text("home"), "起始页", { _ -> command("home") }) {
+                    shortcut = Some(officeShortcut("h", true))
+                    enabled = canUse && state.document
+                }
+                item(ViewKey.Text("new"), "新建", { _ -> command("new") }) {
+                    shortcut = Some(officeShortcut("n"))
+                    enabled = canUse
+                }
+                for (i in 0L..2L) {
+                    val id = "new" + i.toString()
+                    item(ViewKey.Text(id), ["新建文档", "新建工作簿", "新建演示文稿"][i], { _ -> command(id) }) {
+                        enabled = canUse
+                        shortcut = Some(officeShortcut((i + 1L).toString()))
+                    }
+                }
+                item(ViewKey.Text("open"), "打开…", { _ -> command("open") }) {
+                    shortcut = Some(officeShortcut("o"))
+                    enabled = canUse
+                }
+                separator(ViewKey.Text("save-separator"))
+                item(ViewKey.Text("close"), "关闭窗口", { _ -> command("close") }) {
+                    shortcut = Some(officeShortcut("w"))
+                    enabled = canUse
+                }
+                item(ViewKey.Text("save"), "保存", { _ -> command("save") }) {
+                    shortcut = Some(officeShortcut("s"))
+                    enabled = canWrite && state.editable
+                }
+                item(ViewKey.Text("copy"), "另存为…", { _ -> command("copy") }) {
+                    shortcut = Some(officeShortcut("s", true))
+                    enabled = canWrite
+                }
+                separator(ViewKey.Text("output-separator"))
+                item(ViewKey.Text("pdf"), "导出 PDF…", { _ -> command("pdf") }) {
+                    shortcut = Some(officeShortcut("p", true))
+                    enabled = canWrite
+                }
+                item(ViewKey.Text("print"), "打印…", { _ -> command("print") }) {
+                    shortcut = Some(officeShortcut("p"))
+                    enabled = canWrite
+                }
+            }
+        )
+        submenu(
+            ViewKey.Text("edit"),
+            "编辑",
+            nativeMenu {
+                role(ViewKey.Text("undo"), "撤销", MenuRole.Undo) {
+                    shortcut = Some(officeShortcut("z"))
+                }
+                role(ViewKey.Text("redo"), "重做", MenuRole.Redo) {
+                    shortcut = Some(officeShortcut("z", true))
+                }
+                separator(ViewKey.Text("clipboard"))
+                role(ViewKey.Text("cut"), "剪切", MenuRole.Cut) {
+                    shortcut = Some(officeShortcut("x"))
+                }
+                role(ViewKey.Text("copy"), "复制", MenuRole.Copy) {
+                    shortcut = Some(officeShortcut("c"))
+                }
+                role(ViewKey.Text("paste"), "粘贴", MenuRole.Paste) {
+                    shortcut = Some(officeShortcut("v"))
+                }
+                role(ViewKey.Text("select"), "全选", MenuRole.SelectAll) {
+                    shortcut = Some(officeShortcut("a"))
+                }
+            }
+        )
+        submenu(
+            ViewKey.Text("view"),
+            "显示",
+            nativeMenu {
+                item(
+                    ViewKey.Text("read"), if (state.editable || !state.document) "只读模式" else "编辑模式",
+                    { _ -> command("read") }
+                ) { enabled = canWrite }
+                item(ViewKey.Text("assistant"), "AI 助手", { _ -> command("assistant") }) {
+                    shortcut = Some(officeShortcut("a", true))
+                    enabled = canWrite
+                }
+                item(ViewKey.Text("versions"), "协作与版本历史", { _ -> command("versions") }) {
+                    shortcut = Some(officeShortcut("k", true))
+                    enabled = canUse && state.document
+                }
+            }
+        )
+        submenu(
+            ViewKey.Text("window"),
+            "窗口",
+            nativeMenu {
+                role(ViewKey.Text("minimize"), "最小化", MenuRole.Minimize) {
+                    shortcut = Some(officeShortcut("m"))
+                }
+                role(ViewKey.Text("zoom"), "缩放", MenuRole.Zoom)
+                separator(ViewKey.Text("documents"))
+                for (doc in windows) {
+                    item(
+                        ViewKey.Number(doc.window.id.value), (if (doc === owner) "✓  " else "") +
+                            doc.name,
+                        { _ -> doc.focus() }
+                    ) { enabled = !doc.closing }
+                }
+            }
+        )
+        submenu(
+            ViewKey.Text("help"),
+            "帮助",
+            nativeMenu { item(ViewKey.Text("shortcuts"), "常用快捷键", { _ -> command("shortcuts") }) }
+        )
+    }
+    return nativeWindowMenuBar(content, menu)
+}

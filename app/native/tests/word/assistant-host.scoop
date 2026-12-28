@@ -9,8 +9,8 @@ import scoop.text.*
         val dir = createTempDirectory(prefix = "office-settings-")
         val file = dir.resolve(Path.fromString("prefs/ai.json"))
         val store = AssistantSettings(Some(file))
-        fun open(shared: AssistantSettings): WordAssistantHost = WordAssistantHost(
-            officeEditor(wordExample(true)), {}, {}, {}, settings = shared
+        fun open(shared: AssistantSettings): AssistantHost = AssistantHost(
+            Some(officeEditor(wordExample(true))), {}, {}, {}, settings = shared
         )
         val a = open(store)
         val b = open(store)
@@ -62,8 +62,8 @@ import scoop.text.*
             .writeText(
                 "{\"endpoint\":\"https://example.org\",\"model\":\"prior\",\"key\":\"test\"}"
             )
-        val host = WordAssistantHost(
-            officeEditor(wordExample(true)),
+        val host = AssistantHost(
+            Some(officeEditor(wordExample(true))),
             {},
             {},
             {},
@@ -132,7 +132,7 @@ import scoop.text.*
         assertEquals("/anthropic", assistantUrl(root, false).encodedPath)
         assertEquals("model", assistantModelName("model[1m]", true))
         assertEquals("model[1m]", assistantModelName("model[1m]", false))
-        val host = WordAssistantHost(officeEditor(wordExample(true)), {}, {}, {})
+        val host = AssistantHost(Some(officeEditor(wordExample(true))), {}, {}, {})
         try {
             host.configure(root, "example", "test-token", protocol)
             assertEquals("x-api-key", host.auth)
@@ -145,7 +145,7 @@ import scoop.text.*
     }
 
     @Test fun credentialsStayWithTheConfiguredEndpoint() {
-        val host = WordAssistantHost(officeEditor(wordExample(true)), {}, {}, {})
+        val host = AssistantHost(Some(officeEditor(wordExample(true))), {}, {}, {})
         try {
             host.configure("http://127.0.0.1:8080/v1", "demo", "local-test")
             assertEquals("http://127.0.0.1:8080/v1", host.endpoint)
@@ -163,7 +163,7 @@ import scoop.text.*
         val editor = officeEditor(wordExample(true))
         editor.type("一段\n二段")
         editor.select(ByteRange(0L, 3L))
-        val host = WordAssistantHost(editor, {}, {}, {})
+        val host = AssistantHost(Some(editor), {}, {}, {})
         try {
             host.handoff("take")
             host.configure("http://127.0.0.1:8080/v1", "demo", "")

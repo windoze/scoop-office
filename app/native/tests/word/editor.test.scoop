@@ -4,6 +4,8 @@ import scoop.document.editor.*
 import scoop.graphics.*
 import scoop.test.*
 import scoop.text.*
+import scoop.ui.ViewKey
+import scoop.ui.component.*
 import scoop.window.TextInputBatch
 import scoop.window.TextInputOperation
 import scoop.window.TextReplacement
@@ -110,24 +112,49 @@ private class NativeWordTest {
     }
 
     @Test
+    fun documentHeadingsKeepNestedStructureAndDistinctDestinations() {
+        val items = [
+            WordHeading(1L, ByteRange(0L, 6L), "摘要"),
+            WordHeading(3L, ByteRange(8L, 14L), "正文"),
+            WordHeading(4L, ByteRange(16L, 22L), "数据"),
+            WordHeading(2L, ByteRange(24L, 30L), "正文"),
+            WordHeading(1L, ByteRange(32L, 38L), "结语")
+        ]
+        val data = headingTree(items)
+        assertEquals(2L, data.roots.size)
+        val tree = TreeState(data, initialExpandAll = true)
+        try {
+            assertEquals(5L, tree.projection.count)
+            assertEquals(3L, tree.pathTo(ViewKey.Number(2L))!!.size)
+            assertEquals(2L, tree.pathTo(ViewKey.Number(3L))!!.size)
+            assertEquals(24L, data.node(ViewKey.Number(3L))!!.value.range.start)
+            assertTrue(tree.setExpanded(ViewKey.Number(0L), false))
+            assertEquals(2L, tree.projection.count)
+            assertEquals("结语", tree.projection.rowAt(1L).node.label)
+        } finally {
+            tree.close()
+        }
+    }
+
+    @Test
     fun navigatorAndReaderShareOneScrollIntent() {
         Studio()
             .use { studio ->
                 val doc = wordExample(false)
                 val book = Typesetter(studio.layout, doc).layout()
                 assertTrue(book.count > 1L)
-                val nav = WordNavigation(studio)
+                val nav = WordNavigation(studio, doc)
                 val size = Size(1040.0, 740.0)
                 val first = nav.arrange(book, size, 100.0)
                 assertEquals(0L, first.page)
-                assertTrue(first.x > 148.0)
-                assertTrue(nav.click(size, first, Point(72.0, 290.0)))
+                assertTrue(first.x > navigationWidth)
+                nav.outline.go(1L)
                 val second = nav.arrange(book, size, 100.0)
                 assertEquals(1L, second.page)
                 val earlier = saveStory(doc)
                 Reader(studio, book, nav.scroll)
                     .use { read ->
-                        val same = nav.arrange(book, size, 64.0)
+                        val same = nav.arrange(book, size, 64.0, pages = Some(read.pages))
                         assertEquals(1L, same.page)
                         read.select(Position(doc.length), 1, false)
                         read.select(Position(0L), 1, true)
@@ -138,7 +165,14 @@ private class NativeWordTest {
                             .use { surface ->
                                 surface
                                     .draw { c ->
-                                        nav.background(c, size, same, Some(read.pages))
+                                        nav.background(c, size, same)
+                                        nav
+                                            .preview(
+                                                c,
+                                                Size(navigationWidth, 172.0),
+                                                same.page,
+                                                true
+                                            )
                                         read.draw(c, same)
                                         nav.footer(c, size, same, "只读")
                                     }
@@ -153,7 +187,15 @@ private class NativeWordTest {
                 assertTrue(nav.click(size, fit, Point(size.width - 222.0, 722.0)))
                 val hidden = nav.arrange(book, size, 100.0)
                 assertTrue(hidden.x < fit.x)
+                val headings = wordHeadings(doc)
+                val firstTitle = Position(headings[0L].range.start)
+                val lastTitle = Position(headings[headings.size - 1L].range.start)
+                nav.destination = Some(firstTitle)
+                assertEquals(0L, nav.arrange(book, size, 100.0).page)
+                nav.destination = Some(lastTitle)
+                assertEquals(book.locate(lastTitle)!!.page, nav.arrange(book, size, 100.0).page)
                 nav.invalidate()
+                nav.outline.close()
             }
     }
     @Test

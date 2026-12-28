@@ -15,5 +15,6 @@ export function decorate(button, name = button.dataset.icon) {
     if (!button.textContent.trim()) button.classList.add("icon-only");
     button.prepend(icon(name));
   }
-  if (!button.getAttribute("aria-label")) button.setAttribute("aria-label", button.title || button.textContent);
+  // The visible caption may change with the current file type and format.
+  if (!button.hasAttribute("aria-label") && button.title) button.setAttribute("aria-label", button.title);
 }

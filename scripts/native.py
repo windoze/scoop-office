@@ -63,17 +63,14 @@ def stage(project, pane=None, local_window=None):
         shutil.rmtree(project / "platform")
     shutil.copytree(APP / "platform", project / "platform")
     (project / "headers/gtk").mkdir(parents=True, exist_ok=True)
-    if pane:
-        shutil.copyfile(ROOT / "app/workspace/types.scoop", project / "src/workspace-types.scoop")
-    else:
-        shutil.copytree(ROOT / "app/workspace", project / "src/workspace")
+    shutil.copytree(ROOT / "app/workspace", project / "src/workspace")
     shutil.copyfile(ROOT / "app/assistant/client.scoop", project / "src/assistant-client.scoop")
     shutil.copytree(ROOT / "app/collaboration/src", project / "src/collaboration")
     shutil.copyfile(ROOT / "app/collaboration/native.scoop", project / "src/collaboration/clock.scoop")
     if not pane or pane == "word":
         shutil.copytree(ROOT / "app/collaboration/tests", project / "tests/collaboration")
     for part in ("word", "sheet", "slides"):
-        if not pane or pane == part:
+        if not pane or pane == part or (pane == "slides" and part == "sheet"):
             shutil.copytree(ROOT / "app/shared" / part, project / "src/shared" / part)
     if pane:
         (project / "src/probe.scoop").write_text("package scoop.office.app\nfun main() {}\n")
@@ -157,6 +154,22 @@ def prepare_sdk(root, host, cache, work, ui, offline, project, gtk_headers=None)
     return sdk
 
 
+def bundle_config(project, host):
+    source = ROOT / "packaging/Bundle.toml"
+    if not host.endswith("-apple-darwin"):
+        return source
+    # The macOS application menu uses CFBundleName, which scoop-bundle
+    # derives from the executable name. Keep the CLI and other platforms intact.
+    output = project / "packaging"
+    shutil.copytree(source.parent, output, dirs_exist_ok=True)
+    text = source.read_text(encoding="utf-8")
+    meta = tomllib.loads(text)["bundle"]
+    dest = output / source.name
+    dest.write_text(text.replace(f'\nname = "{meta["name"]}"', f'\nname = "{meta["display-name"]}"', 1),
+                    encoding="utf-8")
+    return dest
+
+
 def main():
     opts = argparse.ArgumentParser()
     opts.add_argument("--offline", action="store_true")
@@ -202,7 +215,7 @@ def main():
         if args.bundle:
             tool = os.environ.get("SCOOP_BUNDLE")
             run(*([tool] if tool else [DRIVER, "bundle"]), "--executable", binary, "--target", host,
-                "--config", ROOT / "packaging/Bundle.toml", "--output-dir", ROOT / "dist/native")
+                "--config", bundle_config(project, host), "--output-dir", ROOT / "dist/native")
             return
     run(binary, *launch)
 

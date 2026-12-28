@@ -187,6 +187,45 @@ private class NativePresentation {
         return false
     }
 
+    @Test fun homeAndEndSkipHiddenSlidesOnlyDuringPlayback() {
+        val hidden = PptxSlide([], hidden = true)
+        val doc = DeckSession(PptxPresentation([hidden, PptxSlide([]), PptxSlide([]), hidden]))
+        doc.present(true)
+        assertEquals(1L, doc.page)
+        doc.goToEdge(true)
+        assertEquals(2L, doc.page)
+        doc.goToEdge(false)
+        assertEquals(1L, doc.page)
+        doc.present(false)
+        doc.goToEdge(true)
+        assertEquals(3L, doc.page)
+        doc.goToEdge(false)
+        assertEquals(0L, doc.page)
+    }
+
+    @Test fun roundedShapeAlignmentAndTransitionsHaveRibbonEntries() {
+        val doc = DeckSession(slidesExample(true))
+        val size = Size(1440.0, 900.0)
+        val insert = DeckViewport(size, doc, true, 0.0, true, "", "", 1L)
+        assertTrue(hasButton(insert, "roundRect"))
+        doc.insert("roundRect")
+        doc.updateShape(pptxEditLabel(doc.shape!!, "分散到两行的演示文字"))
+        val home = DeckViewport(size, doc, true, 0.0, true, "", "")
+        assertTrue(hasButton(home, "justify"))
+        doc.align("justify")
+        val effects = DeckViewport(size, doc, true, 0.0, true, "", "", 5L)
+        for (name in ["cut", "dissolve", "cover", "pull"]) {
+            assertTrue(hasButton(effects, "transition-" + name))
+            val direction = if (name == "cover" || name == "pull") "ru" else "l"
+            val transition = PptxTransition(name, direction, 700L)
+            doc.transition(transition)
+            val page = readPptx(writePptx(doc.deck)).slides[0L]
+            assertEquals(transition, page.transition)
+            assertEquals("roundRect", page.shapes[0L].kind)
+            assertEquals("justify", page.shapes[0L].align)
+        }
+    }
+
     @Test fun canvasAndThumbnailsReflectEditUndoAndPresentation() {
         val doc = DeckSession(slidesExample(false))
         val size = Size(1320.0, 782.0)

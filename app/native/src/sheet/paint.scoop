@@ -103,8 +103,17 @@ internal class SheetPainter {
         }
     }
     private val rulePaint = Paint(sheetLines)
+    private var measured = false
+
+    fun reflow(resources: Studio, book: SheetBook) {
+        refreshFor(book)
+        if (measured) return
+        cells.reflow(resources.sheetGraphics(), book.page, book.date1904) { id -> book.style(id) }
+        measured = true
+    }
 
     fun clear() {
+        measured = false
         cells.clear()
         charts.clear()
         lastSelection = None
@@ -132,24 +141,47 @@ internal class SheetPainter {
                     cell.style,
                     p.x.length(col) - padding
                 )
-            best = max(
-                best,
-                if (column) fragment.size.width + padding + 2.0 else fragment.size.height + 6.0
+            val box = xlsxTextBounds(
+                s.rotation,
+                fragment.size.width,
+                fragment.size.height,
+                p.x.length(col) - padding
             )
+            best = max(best, if (column) box.width + padding + 2.0 else box.height + 6.0)
         }
         return best
     }
 
-    private fun paintCell(c: Canvas, studio: SheetGraphics, frame: SheetFrame, range: XlsxMerge) {
+    private fun paintCell(
+        c: Canvas,
+        studio: SheetGraphics,
+        frame: SheetFrame,
+        range: XlsxMerge,
+        dx: Double,
+        dy: Double
+    ) {
         val cell = frame.p.cell(range.row, range.column)
+        val box = frame.boxAt(range, dx, dy)
         cells
             .cell(
-                c, studio, frame.box(range), cell, frame.book.style(cell?.style ?: 0L),
+                c, studio, box, cell, frame.book.style(cell?.style ?: 0L),
                 frame.p.highlight(range.row, range.column), frame.book.date1904
             )
+        if (frame.p.note(range.row, range.column) != None && box.width > 7.0 && box.height > 7.0)
+            c
+                .drawRoundRect(
+                    Rect(box.x + box.width - 7.0, box.y + 2.0, 5.0, 5.0),
+                    2.5, 2.5, Paint(Color(0.8, 0.17, 0.21))
+                )
     }
 
-    private fun artwork(c: Canvas, studio: SheetGraphics, frame: SheetFrame) {
+    private fun artwork(
+        c: Canvas,
+        studio: SheetGraphics,
+        frame: SheetFrame,
+        dx: Double,
+        dy: Double
+    ) {
         for (index in 0L..<frame.p.info.drawings.size) {
             val drawing = frame.p.info.drawings[index]
             if (drawing.column <
@@ -162,7 +194,7 @@ internal class SheetPainter {
                 sheetRows
             )
                 continue
-            val bounds = frame.art(drawing)
+            val bounds = frame.artAt(drawing, dx, dy)
             if (bounds.x +
                 bounds.width <
                 frame.grid.x ||
@@ -197,11 +229,45 @@ internal class SheetPainter {
     }
 
     private fun surface(c: Canvas, studio: SheetGraphics, f: SheetFrame, field: SheetField?) {
+        val grid = f.grid
+        val fw = f.frozenWidth
+        val fh = f.frozenHeight
+        c.drawRect(Rect(0.0, grid.y - 29.0, f.size.width, 29.0), Paint(header))
+        c.drawRect(Rect(0.0, grid.y - 29.0, grid.x, grid.height + 29.0), Paint(header))
+        val splitX = grid.x + fw
+        val splitY = grid.y + fh
+        val right = grid.width - fw
+        val bottom = grid.height - fh
+        val x = f.p.left
+        val y = f.p.top
+        pane(c, studio, f, field, Rect(splitX, splitY, right, bottom), x, y)
+        if (fw > 0.0) pane(c, studio, f, field, Rect(grid.x, splitY, fw, bottom), 0.0, y)
+        if (fh > 0.0) pane(c, studio, f, field, Rect(splitX, grid.y, right, fh), x, 0.0)
+        if (fw > 0.0 && fh > 0.0) pane(c, studio, f, field, Rect(grid.x, grid.y, fw, fh), 0.0, 0.0)
+        c.drawRect(Rect(0.0, grid.y - 1.0, f.size.width, 1.0), rulePaint)
+        c.drawRect(Rect(grid.x - 1.0, grid.y - 29.0, 1.0, grid.height + 29.0), rulePaint)
+        if (fw > 0.0)
+            c.drawRect(Rect(splitX - 1.0, grid.y - 29.0, 1.0, grid.height + 29.0), Paint(faint))
+        if (fh > 0.0) c.drawRect(Rect(0.0, splitY - 1.0, f.size.width, 1.0), Paint(faint))
+    }
+
+    private fun pane(
+        c: Canvas,
+        studio: SheetGraphics,
+        f: SheetFrame,
+        field: SheetField?,
+        area: Rect,
+        dx: Double,
+        dy: Double
+    ) {
+        if (area.width <= 0.0 || area.height <= 0.0) return
         val p = f.p
-        val first = f.row(f.grid.y)
-        val from = f.column(f.grid.x)
-        val last = f.row(f.gridBottom)
-        val to = f.column(f.gridRight)
+        val left = area.x - f.grid.x + dx
+        val top = area.y - f.grid.y + dy
+        val first = p.y.index(top)
+        val from = p.x.index(left)
+        val last = p.y.index(top + area.height)
+        val to = p.x.index(left + area.width)
         val visible = XlsxMerge(first, from, last, to)
         val selected = p.selection
         val merged = ArrayList<XlsxMerge>()
@@ -209,7 +275,7 @@ internal class SheetPainter {
             if (visible.overlaps(m)) merged.add(m)
         c
             .withState { grid ->
-                grid.clipRect(f.grid)
+                grid.clipRect(area)
                 var row = first
                 while (row <= last) {
                     var col = from
@@ -222,7 +288,8 @@ internal class SheetPainter {
                                 break
                             }
                         }
-                        if (!covered) paintCell(grid, studio, f, XlsxMerge(row, col, row, col))
+                        if (!covered)
+                            paintCell(grid, studio, f, XlsxMerge(row, col, row, col), dx, dy)
                         col += 1L
                         if (col <= to && p.x.length(col) <= 0.0) col = p.x.index(p.x.offset(col))
                     }
@@ -230,24 +297,28 @@ internal class SheetPainter {
                     if (row <= last && p.y.length(row) <= 0.0) row = p.y.index(p.y.offset(row))
                 }
                 for (m in merged)
-                    paintCell(grid, studio, f, m)
+                    paintCell(grid, studio, f, m, dx, dy)
                 if (p.reference != None) {
-                    val ref = f.box(p.reference!!)
+                    val ref = f.boxAt(p.reference!!, dx, dy)
                     grid.drawRect(ref, Paint(Color(0.15, 0.43, 0.87, 0.12)))
                     grid.drawRect(ref, Paint(Color(0.15, 0.43, 0.87), PaintingStyle.Stroke, 1.8))
                 }
                 val current = p.currentBox()
-                val box = f.box(if (selected.countCells == 1L) current else selected)
+                val box = f.boxAt(if (selected.countCells == 1L) current else selected, dx, dy)
                 if (selected.countCells > 1L)
                     grid.drawRect(box, Paint(Color(0.0, 0.48, 0.32, 0.10)))
                 if (field?.target == Some(SheetInput.Cell) && visible.overlaps(current)) {
-                    val cell = f.box(current)
+                    val cell = f.boxAt(current, dx, dy)
                     grid.drawRect(cell, Paint(Color.White))
                     cells.label(grid, studio, cell, field!!.value, sheetEmphasis, "left")
                 }
                 grid.drawRect(box, Paint(sheetForest, PaintingStyle.Stroke, 2.2))
                 if (selected.countCells > 1L)
-                    grid.drawRect(f.box(current), Paint(sheetForest, PaintingStyle.Stroke, 1.0))
+                    grid
+                        .drawRect(
+                            f.boxAt(current, dx, dy),
+                            Paint(sheetForest, PaintingStyle.Stroke, 1.0)
+                        )
                 grid
                     .drawRect(
                         Rect(box.x + box.width - 3.0, box.y + box.height - 3.0, 5.0, 5.0),
@@ -256,11 +327,11 @@ internal class SheetPainter {
             }
         c
             .withState { layer ->
-                layer.clipRect(f.grid);
-                artwork(layer, studio, f)
+                layer.clipRect(area);
+                artwork(layer, studio, f, dx, dy)
                 when (f.drop) {
                     case Some(val mark) -> {
-                        val rect = f.box(mark.bounds)
+                        val rect = f.boxAt(mark.bounds, dx, dy)
                         val color = if (mark.copy) Color(0.15, 0.43, 0.87) else sheetForest
                         layer.drawRect(rect, Paint(color.{alpha: 0.13}))
                         layer.drawRect(rect, Paint(color, PaintingStyle.Stroke, 2.5))
@@ -269,59 +340,58 @@ internal class SheetPainter {
                     case None -> Unit
                 }
             }
-        c.drawRect(Rect(0.0, f.grid.y - 29.0, f.size.width, 29.0), Paint(header))
-        c.drawRect(Rect(0.0, f.grid.y - 29.0, f.grid.x, f.grid.height + 29.0), Paint(header))
-        c
-            .withState { heading ->
-                heading.clipRect(Rect(f.grid.x, f.grid.y - 29.0, f.grid.width, 29.0))
-                for (i in from..to) {
-                    val b = Rect(
-                        f.grid.x + p.x.offset(i) - p.left,
-                        f.grid.y - 29.0,
-                        p.x.length(i),
-                        29.0
-                    )
-                    if (b.width <= 0.0) continue
-                    val chosen = i >= selected.column && i <= selected.lastColumn
-                    if (chosen) heading.drawRect(b, Paint(sheetMint))
-                    heading.drawRect(Rect(b.x + b.width - 1.0, b.y, 1.0, b.height), rulePaint)
-                    val title = xlsxAddress(0L, i)
-                    cells
-                        .label(
-                            heading, studio, b, title.substring(0L, title.charLength - 1L),
-                            if (chosen) sheetForest else faint, id = if (chosen) -2L else -1L
+        if (area.y == f.grid.y)
+            c
+                .withState { heading ->
+                    heading.clipRect(Rect(area.x, f.grid.y - 29.0, area.width, 29.0))
+                    for (i in from..to) {
+                        val b = Rect(
+                            f.grid.x + p.x.offset(i) - dx,
+                            f.grid.y - 29.0,
+                            p.x.length(i),
+                            29.0
                         )
+                        if (b.width <= 0.0) continue
+                        val chosen = i >= selected.column && i <= selected.lastColumn
+                        if (chosen) heading.drawRect(b, Paint(sheetMint))
+                        heading.drawRect(Rect(b.x + b.width - 1.0, b.y, 1.0, b.height), rulePaint)
+                        val title = xlsxAddress(0L, i)
+                        cells
+                            .label(
+                                heading, studio, b, title.substring(0L, title.charLength - 1L),
+                                if (chosen) sheetForest else faint, id = if (chosen) -2L else -1L
+                            )
+                    }
                 }
-            }
-        c
-            .withState { heading ->
-                heading.clipRect(Rect(0.0, f.grid.y, f.grid.x, f.grid.height))
-                var i = first
-                while (i <= last) {
-                    val b = Rect(0.0, f.grid.y + p.y.offset(i) - p.top, f.grid.x, p.y.length(i))
-                    val chosen = i >= selected.row && i <= selected.lastRow
-                    if (chosen) heading.drawRect(b, Paint(sheetMint))
-                    heading.drawRect(Rect(0.0, b.y + b.height - 1.0, b.width, 1.0), rulePaint)
-                    cells
-                        .label(
-                            heading, studio, b, (i + 1L).toString(), if (chosen)
-                                sheetForest
-                            else
-                                faint,
-                            id = if (chosen) -2L else -1L
-                        )
-                    i += 1L
-                    if (i <= last && p.y.length(i) <= 0.0) i = p.y.index(p.y.offset(i))
+        if (area.x == f.grid.x)
+            c
+                .withState { heading ->
+                    heading.clipRect(Rect(0.0, area.y, f.grid.x, area.height))
+                    var i = first
+                    while (i <= last) {
+                        val b = Rect(0.0, f.grid.y + p.y.offset(i) - dy, f.grid.x, p.y.length(i))
+                        val chosen = i >= selected.row && i <= selected.lastRow
+                        if (chosen) heading.drawRect(b, Paint(sheetMint))
+                        heading.drawRect(Rect(0.0, b.y + b.height - 1.0, b.width, 1.0), rulePaint)
+                        cells
+                            .label(
+                                heading, studio, b, (i + 1L).toString(), if (chosen)
+                                    sheetForest
+                                else
+                                    faint,
+                                id = if (chosen) -2L else -1L
+                            )
+                        i += 1L
+                        if (i <= last && p.y.length(i) <= 0.0) i = p.y.index(p.y.offset(i))
+                    }
                 }
-            }
-        c.drawRect(Rect(0.0, f.grid.y - 1.0, f.size.width, 1.0), rulePaint)
-        c.drawRect(Rect(f.grid.x - 1.0, f.grid.y - 29.0, 1.0, f.grid.height + 29.0), rulePaint)
     }
 
-    private fun toolbar(c: Canvas, studio: SheetGraphics, f: SheetFrame, hovered: String) {
+    private fun toolbar(c: Canvas, resources: Studio, f: SheetFrame, hovered: String) {
+        val studio = resources.sheetGraphics()
         c.drawRect(Rect(0.0, f.barHeight, f.size.width, 1.0), rulePaint)
         c.drawRect(Rect(0.0, f.barHeight + 40.0, f.size.width, 1.0), rulePaint)
-        c.drawRect(Rect(0.0, f.bottom, f.size.width, 37.0), Paint(header))
+        c.drawRect(Rect(0.0, f.bottom, f.size.width, statusHeight), Paint(header))
         c.drawRect(Rect(0.0, f.bottom, f.size.width, 1.0), rulePaint)
         if (f.book.reading)
             cells
@@ -351,22 +421,10 @@ internal class SheetPainter {
                     )
             } else if (tool.on || (!tab && !tool.disabled && hovered == tool.id))
                 c.drawRoundRect(b, 5.0, 5.0, Paint(if (tool.on) sheetMint else header))
-            val id = if (tool.on && tab)
-                -2L
-            else
-                when (tool.id) {
-                    case "bold" -> -2L
-                    case "italic" -> -3L
-                    case "underline" -> -5L
-                    case "add" -> -4L
-                    case "prev" -> -4L
-                    case "next" -> -4L
-                    case _ -> -1L
-                }
             val color = if (tool.disabled)
                 Color(0.70, 0.74, 0.73)
             else if (tool.on || tool.id == "add") sheetForest else sheetEmphasis
-            cells.label(c, studio, b, tool.title, color, id = id)
+            boxLabel(c, resources, b, tool.title, if (tab) 12.0 else 17.0, color, tool.on)
         }
         if (f.size.width > 640.0) {
             if (lastSelection != Some(f.p.selection)) {
@@ -382,7 +440,7 @@ internal class SheetPainter {
                 .label(
                     c,
                     studio,
-                    Rect(f.size.width - width - 11.0, f.bottom, width, 36.0),
+                    Rect(f.size.width - width - 11.0, f.bottom, width, statusHeight),
                     info,
                     faint,
                     "right"
@@ -442,7 +500,7 @@ internal class SheetPainter {
                 canvas.clipRect(Rect(0.0, 0.0, f.size.width, f.size.height))
                 canvas.drawRect(Rect(0.0, 0.0, f.size.width, f.size.height), Paint(Color.White))
                 if (includeGrid) paintGrid(canvas, resources, f, field, resize)
-                toolbar(canvas, studio, f, hovered)
+                toolbar(canvas, resources, f, hovered)
                 if (field?.target !=
                     None &&
                     field!!.target !=
@@ -461,12 +519,16 @@ internal class SheetPainter {
                             when (field!!.target) {
                                 case Rename -> "表名";
                                 case Duplicate -> "副本名称";
-                                case Equal -> "等于";
-                                case Expression -> "条件公式";
-                                case Contains -> "包含";
-                                case Greater -> "大于";
-                                case Less -> "小于";
+                                case Condition(_, val label) -> label
+                                case Validation(_, val label) -> label
+                                case Filter -> "首列筛选值"
+                                case FilterBy(_, val label) -> label
+                                case Note -> "批注"
+                                case Pivot -> "行 | 列 | 值"
+                                case Slicer -> "切片器"
                                 case Format -> "数字格式";
+                                case Hyperlink -> "链接地址";
+                                case Rotation -> "角度 (−90~90)";
                                 case AxisX -> "横轴标题";
                                 case AxisY -> "纵轴标题";
                                 else -> "图表标题"

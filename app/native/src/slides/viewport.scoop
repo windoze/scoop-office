@@ -69,17 +69,18 @@ internal class DeckViewport(
         0.0
     else
         deckClamp(size.width * 0.159, 130.0, 196.0)
-    private val footerHeight = if (doc.playing) 0.0 else 36.0
+    private val footerHeight = if (doc.playing) 0.0 else statusHeight
     val footer = extent(size.height - footerHeight)
     val notesHeight = if (showNotes && !doc.playing && size.height > 350.0) 82.0 else 0.0
+    val templateView = tab == 10L && doc.editable && doc.inspector.template?.id != None
     private val controls = ArrayList<SlideButton>()
     val band = OfficeBand(size.width, deckAccent, deckSoft)
     private fun toolbar(): Double {
         if (doc.playing) return 0.0
         if (!doc.editable) {
             controls
-                .add(SlideButton("play", "放映", Rect(12.0, 8.0, 66.0, 30.0), true, doc.count > 0L))
-            return 46.0
+                .add(SlideButton("play", "放映", Rect(12.0, 5.0, 58.0, 26.0), true, doc.count > 0L))
+            return 36.0
         }
         val value = doc.shape
         val text = when (value) {
@@ -89,7 +90,11 @@ internal class DeckViewport(
         val selected = doc.selected >= 0L
         val font = value?.font ?: PptxFont()
         band.quick("play", "放映", 68.0, true)
-        band.tabs(["开始", "插入", "排列", "幻灯片", "设计", "切换", "动画", "放映", "对象", "表格"], tab)
+        band
+            .tabs(
+                ["开始", "插入", "排列", "幻灯片", "设计", "切换", "动画", "放映", "对象", "表格", "母版", "图表", "备注页"],
+                tab
+            )
         when (tab) {
             case 0L -> {
                 band.tool("undo", "撤销", enabled = doc.history.canUndo)
@@ -124,14 +129,16 @@ internal class DeckViewport(
                 band.tool("left", "居左", text && value?.align == Some("left"), text)
                 band.tool("center", "居中", text && value?.align == Some("center"), text)
                 band.tool("right", "居右", text && value?.align == Some("right"), text)
+                band.tool("justify", "两端", text && value?.align == Some("justify"), text)
                 band.gap()
                 band.tool("text", "文本框")
                 band.tool("picture", "图片")
                 band.tool("fill", "填充", palette == "fill", selected, "tint", value?.fill ?: "")
                 band.tool("background", "背景", palette == "background", doc.count > 0L)
                 band.tool("delete", "删除对象", enabled = selected)
+                band.tool("cut", "剪切", enabled = selected)
                 band.tool("copy", "复制", enabled = selected)
-                band.tool("paste", "粘贴", enabled = doc.canPaste)
+                band.tool("paste", "粘贴", enabled = doc.count > 0L)
                 band.tool("resetFont", "清除格式", enabled = text)
             }
 
@@ -141,15 +148,16 @@ internal class DeckViewport(
                 band.tool("table", "表格")
                 band.gap()
                 band.tool("rect", "矩形")
+                band.tool("roundRect", "圆角矩形")
                 band.tool("ellipse", "椭圆")
                 band.tool("line", "线条")
                 band.gap()
-                band.tool("paste", "粘贴", enabled = doc.canPaste)
+                band.tool("paste", "粘贴", enabled = doc.count > 0L)
                 band.tool("add", "新建幻灯片")
             }
 
             case 2L -> {
-                band.tool("paste", "粘贴", enabled = doc.canPaste)
+                band.tool("paste", "粘贴", enabled = doc.count > 0L)
                 band.tool("copy", "复制", enabled = selected)
                 band.tool("duplicateShape", "复制对象", enabled = selected)
                 band.tool("delete", "删除对象", enabled = selected)
@@ -217,12 +225,15 @@ internal class DeckViewport(
 
             case 5L -> {
                 val t = doc.current.transition
-                for (name in ["none", "fade", "push", "wipe", "cover"]) {
+                for (name in ["none", "cut", "fade", "push", "wipe", "cover", "pull", "dissolve"]) {
                     val label = when (name) {
+                        case "cut" -> "切入";
                         case "fade" -> "淡化";
                         case "push" -> "推进";
                         case "wipe" -> "擦除";
                         case "cover" -> "覆盖";
+                        case "pull" -> "揭开";
+                        case "dissolve" -> "溶解";
                         else -> "无"
                     }
                     band.tool("transition-" + name, label, t.effect == name)
@@ -235,10 +246,27 @@ internal class DeckViewport(
                             case "u" -> "向上";
                             case "d" -> "向下";
                             case "r" -> "向右";
+                            case "lu" -> "左上";
+                            case "ru" -> "右上";
+                            case "ld" -> "左下";
+                            case "rd" -> "右下";
                             else -> "向左"
-                        }
+                        },
+                        enabled = t.effect ==
+                            "push" ||
+                            t.effect ==
+                            "wipe" ||
+                            t.effect ==
+                            "cover" ||
+                            t.effect ==
+                            "pull"
                     )
-                band.tool("time", t.duration.toString() + " ms")
+                band
+                    .tool(
+                        "time",
+                        t.duration.toString() + " ms",
+                        enabled = t.effect != "none" && t.effect != "cut"
+                    )
                 band
                     .tool(
                         "advance",
@@ -314,6 +342,14 @@ internal class DeckViewport(
                 band.tool("delRow", "删除末行", enabled = table)
                 band.tool("addColumn", "添加列", enabled = table);
                 band.tool("delColumn", "删除末列", enabled = table)
+                doc.inspector.tools(band, tab)
+            }
+
+            case 10L -> doc.inspector.tools(band, tab)
+            case 11L -> doc.inspector.tools(band, tab)
+
+            case 12L -> {
+                if (doc.count > 0L) doc.inspector.tools(band, tab)
             }
 
             else -> {
@@ -336,7 +372,7 @@ internal class DeckViewport(
                             item.value
                         )
                     )
-        return 83.0
+        return ribbonHeight
     }
     val top = toolbar()
     val notes = Rect(rail, footer - notesHeight, extent(size.width - rail), notesHeight)
@@ -382,6 +418,7 @@ internal class DeckViewport(
     fun local(p: Point): Point = Point((p.x - page.x) / scale, (p.y - page.y) / scale)
     fun dropPoint(p: Point): Point? {
         if (!doc.editable ||
+            templateView ||
             doc.count ==
             0L ||
             !stage.contains(p) ||
@@ -395,11 +432,12 @@ internal class DeckViewport(
     fun shapeAt(p: Point): Long {
         if (!page.contains(p)) return -1L
         val pt = local(p)
-        val shapes = doc.current.shapes
+        val shapes = if (templateView) doc.inspector.template!!.shapes else doc.current.shapes
         var i = shapes.size
         while (i > 0L) {
             i -= 1L
             val shape = shapes[i]
+            if (shape.hidden) continue
             val local = shapeMatrix(shape).inverse()?.map(pt) ?: continue
             val margin = if (shape.kind == "line") 4.0 / scale else 0.0
             val hit = Rect(
@@ -447,7 +485,7 @@ internal class DeckViewport(
         Some(
             Rect(
                 deckClamp(source.x, 6.0, extent(size.width - 194.0)),
-                source.y + 34.0,
+                source.y + source.height + 3.0,
                 188.0,
                 182.0
             )
@@ -471,7 +509,7 @@ internal class DeckViewport(
                     SlideButton(
                         "prev",
                         "‹",
-                        Rect(9.0, footer + 3.0, 28.0, 29.0),
+                        Rect(9.0, footer + 2.0, 28.0, statusHeight - 4.0),
                         enabled = doc.page > 0L
                     )
                 )
@@ -480,7 +518,7 @@ internal class DeckViewport(
                     SlideButton(
                         "next",
                         "›",
-                        Rect(123.0, footer + 3.0, 28.0, 29.0),
+                        Rect(123.0, footer + 2.0, 28.0, statusHeight - 4.0),
                         enabled = doc.page + 1L < doc.count
                     )
                 )
@@ -489,7 +527,7 @@ internal class DeckViewport(
                     SlideButton(
                         "notes",
                         "备注",
-                        Rect(extent(size.width - 68.0), footer + 3.0, 56.0, 29.0),
+                        Rect(extent(size.width - 68.0), footer + 2.0, 56.0, statusHeight - 4.0),
                         notesHeight > 0.0
                     )
                 )
@@ -497,6 +535,15 @@ internal class DeckViewport(
     }
     val buttons = controls.toArray()
     val inputBox = when (field) {
+        case "property" ->
+            Rect(stage.x + 12.0, stage.y + 12.0, deckClamp(stage.width - 24.0, 50.0, 365.0), 27.0)
+        case "data" ->
+            Rect(
+                stage.x + 12.0,
+                stage.y + 12.0,
+                deckClamp(stage.width - 24.0, 50.0, 480.0),
+                deckClamp(stage.height - 24.0, 30.0, 260.0)
+            )
         case "section" -> Rect(6.0, top + 5.0, if (rail > 30.0) rail - 12.0 else 168.0, 24.0)
 
         case "hex" -> {

@@ -21,6 +21,101 @@ private fun indexImage(
     return index
 }
 
+private fun shapeData(
+    items: Array<PptxShape>,
+    i: Long,
+    projection: Boolean,
+    media: ArrayList<Array<Byte>>,
+    emit: (Array<Byte>) -> Unit
+): JsonValue = listing(items) { a, j ->
+    jsonObject {
+        if (!projection && i >= 0L) {
+            // A pasted object still refers to its page in the import,
+            // even if the source page has since been deleted.
+            add("sourceSlide", integer(i))
+            add("id", integer(j))
+        }
+        add("uid", integer(a.id))
+        add("name", stringValue(a.name))
+        add("placeholder", stringValue(a.placeholder))
+        add("placeholderIndex", integer(a.placeholderIndex))
+        add("kind", stringValue(a.kind))
+        add("text", stringValue(a.text))
+        add("x", measure(a.x))
+        add("y", measure(a.y))
+        add("width", measure(a.width))
+        add("height", measure(a.height))
+        add("rotation", measure(a.rotation))
+        add("flipX", boolean(a.flipX));
+        add("flipY", boolean(a.flipY))
+        if (a.paragraphs.size > 0L) add("bullet", stringValue(a.paragraphs[0L].bullet))
+        if (a.paragraphs.size > 0L) add("paragraphs", slideRuns(a.paragraphs))
+        if (a.hidden) add("hidden", boolean(true))
+        if (a.inherited) add("inherited", boolean(true))
+        if (a.kind == "table") add("table", slideGridData(a))
+        if (a.chart?.kind != None) {
+            add("chart", chartData(a.chart!!))
+            add("chartText", stringValue(pptxChartData(a)))
+        }
+        if (a.kind == "group") {
+            add("children", shapeData(a.children, -1L, projection, media, emit))
+            val frame = a.viewport
+            add(
+                "viewport",
+                jsonObject {
+                    add("x", measure(frame.x))
+                    add("y", measure(frame.y))
+                    add("width", measure(frame.width))
+                    add("height", measure(frame.height))
+                }
+            )
+        }
+        if (projection) {
+            add(
+                "formatted",
+                boolean(
+                    a.paragraphs.size > 0L && a.paragraphs[0L].runs.size > 0L
+                )
+            )
+        }
+        add("fill", stringValue(a.fill))
+        add("stroke", stringValue(a.stroke))
+        add("color", stringValue(a.font.color))
+        add("underline", boolean(a.font.underline))
+        add("bold", boolean(a.font.bold))
+        add("italic", boolean(a.font.italic))
+        add("size", measure(a.font.size))
+        add("font", stringValue(a.font.family))
+        add("align", stringValue(a.align))
+        if (a.embedded?.kind != None)
+            add(
+                "label",
+                stringValue(ObjectPresenter().present(a.embedded!!).label)
+            )
+        val image = if (a.image.size > 0L) a.image else a.embedded?.preview ?: []
+        if (image.size > 0L) add("media", integer(indexImage(media, image, emit)))
+    }
+}
+
+private fun templateData(
+    t: PptxTemplate,
+    projection: Boolean,
+    media: ArrayList<Array<Byte>>,
+    emit: (Array<Byte>) -> Unit
+): JsonValue = jsonObject {
+    add("uid", integer(t.id))
+    add("kind", stringValue(t.kind))
+    add("name", stringValue(t.name))
+    add("parent", integer(t.parent))
+    add("layout", stringValue(t.layout))
+    add("background", stringValue(t.background))
+    add("showMaster", boolean(t.showMaster))
+    add("showNumber", boolean(t.showNumber))
+    add("shapes", shapeData(t.shapes, -1L, projection, media, emit))
+    if (t.picture.bytes.size > 0L)
+        add("backgroundMedia", integer(indexImage(media, t.picture.bytes, emit)))
+}
+
 internal fun slideData(
     deck: PptxPresentation,
     at: JsonValue? = None,
@@ -41,6 +136,8 @@ internal fun slideData(
             add("colors", listing(deck.theme.colors) { c, _ -> stringValue(c) })
         }
     )
+    add("templates", listing(deck.templates) { t, _ -> templateData(t, projection, media, emit) })
+    add("firstNumber", integer(deck.firstNumber))
     add("width", measure(deck.width))
     add("height", measure(deck.height))
     add(
@@ -54,6 +151,13 @@ internal fun slideData(
                 add("sectionName", stringValue(s.section.name))
                 add("layout", stringValue(s.layout))
                 add("layoutName", stringValue(s.layoutName))
+                add("layoutId", integer(s.layoutId))
+                add("showMaster", boolean(s.showMaster))
+                add("inheritBackground", boolean(s.inheritBackground))
+                if (s.picture.bytes.size > 0L)
+                    add("backgroundMedia", integer(indexImage(media, s.picture.bytes, emit)))
+                if (s.notesPage?.id != None)
+                    add("notesPage", templateData(s.notesPage!!, projection, media, emit))
                 val t = s.transition
                 add(
                     "transition",
@@ -83,58 +187,166 @@ internal fun slideData(
                 add("hidden", boolean(s.hidden))
                 add(
                     "shapes",
-                    listing(s.shapes) { a, j ->
-                        jsonObject {
-                            if (!projection) add("id", integer(j))
-                            add("uid", integer(a.id))
-                            add("placeholder", stringValue(a.placeholder))
-                            add("placeholderIndex", integer(a.placeholderIndex))
-                            add("kind", stringValue(a.kind))
-                            add("text", stringValue(a.text))
-                            add("x", measure(a.x))
-                            add("y", measure(a.y))
-                            add("width", measure(a.width))
-                            add("height", measure(a.height))
-                            add("rotation", measure(a.rotation))
-                            add("flipX", boolean(a.flipX));
-                            add("flipY", boolean(a.flipY))
-                            if (a.paragraphs.size > 0L)
-                                add("bullet", stringValue(a.paragraphs[0L].bullet))
-                            if (projection) {
-                                add("name", stringValue(a.name))
-                                add(
-                                    "formatted",
-                                    boolean(
-                                        a.paragraphs.size > 0L && a.paragraphs[0L].runs.size > 0L
-                                    )
-                                )
-                            }
-                            add("fill", stringValue(a.fill))
-                            add("stroke", stringValue(a.stroke))
-                            add("color", stringValue(a.font.color))
-                            add("underline", boolean(a.font.underline))
-                            add("bold", boolean(a.font.bold))
-                            add("italic", boolean(a.font.italic))
-                            add("size", measure(a.font.size))
-                            add("font", stringValue(a.font.family))
-                            add("align", stringValue(a.align))
-                            if (a.embedded?.kind != None)
-                                add(
-                                    "label",
-                                    stringValue(ObjectPresenter().present(a.embedded!!).label)
-                                )
-                            val image = if (a.image.size > 0L)
-                                a.image
-                            else
-                                a.embedded?.preview ?: []
-                            if (image.size > 0L)
-                                add("media", integer(indexImage(media, image, emit)))
-                        }
-                    }
+                    shapeData(s.shapes, i, projection, media, emit)
                 )
             }
         }
     )
+}
+
+private fun saveShapes(
+    deck: PptxPresentation,
+    items: Array<PptxShape>,
+    s: JsonValue,
+    projection: Boolean,
+    top: Boolean,
+    key: String = "shapes"
+): Array<PptxShape> {
+    val nodes = s.list(key)
+    return Array<PptxShape>(nodes.size) { j ->
+        val a = nodes[j]
+        val origin = a.number("sourceSlide", -1L)
+        val source = if (top && origin >= 0L && origin < deck.slides.size)
+            deck.slides[origin].shapes
+        else
+            items
+        var old = original(source, a, PptxShape())
+        if (!top)
+            for (item in source)
+                if (item.id == a.number("sourceMember", a.number("uid"))) old = item
+        val prior = old
+        val font = prior
+            .font.{
+                color: a.string("color", "203345"),
+                underline: a.flag("underline"),
+                bold: a.flag("bold"),
+                italic: a.flag("italic"),
+                size: a.decimal("size", 18.0),
+                family: a.string("font", "Arial")
+            }
+        val text = a.string("text")
+        val image = if (projection) "" else a.string("insertedImage")
+        var bytes = prior.image
+        var mime = prior.mime
+        if (image.startsWith("data:image/png;base64,") ||
+            image.startsWith("data:image/jpeg;base64,")
+        ) {
+            bytes = Base64.Default.decode(image.substringAfter(','))
+            mime = image.substringAfter(':').substringBefore(';')
+        }
+        val align = a.string("align", "left")
+        val bullet = a.string("bullet")
+        // A new field, pasted label or template may not have any import source.
+        // Apply plain-text edits to the supplied styled ranges in that case too.
+        val ranges = slideParagraphs(a)
+        val paras: Array<PptxParagraph> = if (ranges.size >
+            0L &&
+            (projection || prior.paragraphs.size == 0L)
+        ) {
+            pptxRewriteRuns(ranges, text, font)
+        } else if (projection) {
+            if (a.flag("formatted"))
+                [PptxParagraph([PptxRun("")], bullet = bullet)]
+            else if (bullet != "") [PptxParagraph([], bullet = bullet)] else prior.paragraphs
+        } else {
+            val edited = if (ranges.size > 0L)
+                prior.{text: text, paragraphs: pptxRewriteRuns(ranges, text, font)}
+            else
+                pptxEditLabel(prior, text)
+            if (!a.flag("formatted") && prior.font == font && prior.align == align)
+                edited.paragraphs
+            else {
+                val restyled = pptxRestyleLabel(edited) { old ->
+                    old.{
+                        family: if (prior.font.family != font.family) font.family else old.family,
+                        size: if (prior.font.size != font.size) font.size else old.size,
+                        bold: if (prior.font.bold != font.bold) font.bold else old.bold,
+                        italic: if (prior.font.italic != font.italic) font.italic else old.italic,
+                        underline: if (prior.font.underline != font.underline)
+                            font.underline
+                        else
+                            old.underline,
+                        color: if (prior.font.color != font.color) font.color else old.color
+                    }
+                }
+                val paragraphs = if (restyled.paragraphs.size > 0L || bullet == "")
+                    restyled.paragraphs
+                else
+                    pptxParagraphs(restyled)
+                Array<PptxParagraph>(paragraphs.size) { k ->
+                    val p = paragraphs[k]
+                    val previous = if (prior.paragraphs.size == 0L)
+                        ""
+                    else
+                        prior.paragraphs[0L].bullet
+                    p.{
+                        align: if (prior.align == align) p.align else align,
+                        bullet: if (previous == bullet) p.bullet else bullet
+                    }
+                }
+            }
+        }
+        val frame = a["viewport"] ?: jsonObject {}
+        val t = a["table"]
+        val chart = a["chart"]
+        val shape = prior.{
+            hidden: a.flag("hidden"),
+            inherited: a.flag("inherited"),
+            children: saveShapes(deck, prior.children, a, projection, false, "children"),
+            viewport: PptxViewport(
+                frame.decimal("x"),
+                frame.decimal("y"),
+                frame.decimal("width"),
+                frame.decimal("height")
+            ),
+            table: if (t?.size != None) Some(slideGrid(t!!)) else prior.table,
+            chart: if (chart?.size != None) Some(chartOf(chart!!)) else prior.chart,
+            id: a.number("uid", prior.id),
+            name: a.string("name", prior.name),
+            placeholder: a.string("placeholder", prior.placeholder),
+            placeholderIndex: a.number("placeholderIndex", prior.placeholderIndex),
+            kind: a.string("kind", "text"),
+            text: text,
+            x: a.decimal("x"),
+            y: a.decimal("y"),
+            width: a.decimal("width", 300.0),
+            height: a.decimal("height", 54.0),
+            rotation: a.decimal("rotation"),
+            flipX: a.flag("flipX"),
+            flipY: a.flag("flipY"),
+            font: font,
+            fill: a.string("fill"),
+            stroke: a.string("stroke"),
+            align: a.string("align", "left"),
+            image: bytes,
+            mime: mime,
+            paragraphs: paras
+        }
+        if (shape.kind == "table" && (text != prior.text || projection))
+            pptxEditTableText(shape, text)
+        else
+            shape
+    }
+}
+
+private fun saveTemplate(
+    deck: PptxPresentation,
+    t: JsonValue,
+    prior: PptxTemplate?,
+    projection: Boolean
+): PptxTemplate {
+    val entry = prior ?: PptxTemplate(t.number("uid"), t.string("kind"))
+    return entry.{
+        id: t.number("uid"),
+        name: t.string("name"),
+        parent: t.number("parent"),
+        layout: t.string("layout", "cust"),
+        background: t.string("background"),
+        picture: if (t.flag("clearPicture")) PptxBackground() else entry.picture,
+        showMaster: t["showMaster"]?.asBoolean() ?: true,
+        showNumber: t["showNumber"]?.asBoolean() ?: true,
+        shapes: saveShapes(deck, entry.shapes, t, projection, false)
+    }
 }
 
 /** The synchronous editor sees a media-free projection. Only the file worker
@@ -148,100 +360,7 @@ internal fun saveDeck(
     val slides = Array<PptxSlide>(items.size) { i ->
         val s = items[i]
         val slide = original(deck.slides, s, PptxSlide([]))
-        val nodes = s.list("shapes")
-        val shapes = Array<PptxShape>(nodes.size) { j ->
-            val a = nodes[j]
-            val prior = original(slide.shapes, a, PptxShape())
-            val font = prior
-                .font.{
-                    color: a.string("color", "203345"),
-                    underline: a.flag("underline"),
-                    bold: a.flag("bold"),
-                    italic: a.flag("italic"),
-                    size: a.decimal("size", 18.0),
-                    family: a.string("font", "Arial")
-                }
-            val text = a.string("text")
-            val image = if (projection) "" else a.string("insertedImage")
-            var bytes = prior.image
-            var mime = prior.mime
-            if (image.startsWith("data:image/png;base64,") ||
-                image.startsWith("data:image/jpeg;base64,")
-            ) {
-                bytes = Base64.Default.decode(image.substringAfter(','))
-                mime = image.substringAfter(':').substringBefore(';')
-            }
-            val align = a.string("align", "left")
-            val bullet = a.string("bullet")
-            // Preserve untouched runs and links when plain text changes.
-            val paras: Array<PptxParagraph> = if (projection) {
-                if (a.flag("formatted"))
-                    [PptxParagraph([PptxRun("")], bullet = bullet)]
-                else if (bullet != "") [PptxParagraph([], bullet = bullet)] else prior.paragraphs
-            } else {
-                val edited = pptxEditLabel(prior, text)
-                if (!a.flag("formatted") && prior.font == font && prior.align == align)
-                    edited.paragraphs
-                else {
-                    val restyled = pptxRestyleLabel(edited) { old ->
-                        old.{
-                            family: if (prior.font.family != font.family)
-                                font.family
-                            else
-                                old.family,
-                            size: if (prior.font.size != font.size) font.size else old.size,
-                            bold: if (prior.font.bold != font.bold) font.bold else old.bold,
-                            italic: if (prior.font.italic != font.italic)
-                                font.italic
-                            else
-                                old.italic,
-                            underline: if (prior.font.underline != font.underline)
-                                font.underline
-                            else
-                                old.underline,
-                            color: if (prior.font.color != font.color) font.color else old.color
-                        }
-                    }
-                    val paragraphs = if (restyled.paragraphs.size > 0L || bullet == "")
-                        restyled.paragraphs
-                    else
-                        pptxParagraphs(restyled)
-                    Array<PptxParagraph>(paragraphs.size) { k ->
-                        val p = paragraphs[k]
-                        val previous = if (prior.paragraphs.size == 0L)
-                            ""
-                        else
-                            prior.paragraphs[0L].bullet
-                        p.{
-                            align: if (prior.align == align) p.align else align,
-                            bullet: if (previous == bullet) p.bullet else bullet
-                        }
-                    }
-                }
-            }
-            prior.{
-                id: a.number("uid", prior.id),
-                name: a.string("name", prior.name),
-                placeholder: a.string("placeholder", prior.placeholder),
-                placeholderIndex: a.number("placeholderIndex", prior.placeholderIndex),
-                kind: a.string("kind", "text"),
-                text: text,
-                x: a.decimal("x"),
-                y: a.decimal("y"),
-                width: a.decimal("width", 300.0),
-                height: a.decimal("height", 54.0),
-                rotation: a.decimal("rotation"),
-                flipX: a.flag("flipX"),
-                flipY: a.flag("flipY"),
-                font: font,
-                fill: a.string("fill"),
-                stroke: a.string("stroke"),
-                align: a.string("align", "left"),
-                image: bytes,
-                mime: mime,
-                paragraphs: paras
-            }
-        }
+        val shapes = saveShapes(deck, slide.shapes, s, projection, true)
         val t = s["transition"] ?: jsonObject {}
         val effects = s.list("animations")
         slide.{
@@ -249,6 +368,14 @@ internal fun saveDeck(
             section: PptxSection(s.string("section"), s.string("sectionName")),
             layout: s.string("layout", "cust"),
             layoutName: s.string("layoutName"),
+            layoutId: s.number("layoutId"),
+            showMaster: s["showMaster"]?.asBoolean() ?: true,
+            inheritBackground: s.flag("inheritBackground"),
+            picture: if (s.flag("clearPicture")) PptxBackground() else slide.picture,
+            notesPage: if (s["notesPage"]?.size != None)
+                Some(saveTemplate(deck, s["notesPage"]!!, slide.notesPage, projection))
+            else
+                None,
             animations: Array<PptxAnimation>(effects.size) { k ->
                 val fx = effects[k]
                 PptxAnimation(
@@ -285,11 +412,23 @@ internal fun saveDeck(
         )
     else
         PptxTheme()
+    val templates = v.list("templates")
     val value = PptxPresentation(
         slides,
         v.decimal("width", 960.0),
         v.decimal("height", 540.0),
-        design
+        design,
+        Array<PptxTemplate>(templates.size) { i ->
+            val t = templates[i]
+            saveTemplate(
+                deck,
+                t,
+                pptxTemplate(deck, t.number("sourceTemplate", t.number("uid"))),
+                projection
+            )
+        },
+        deck.notesWidth, deck.notesHeight, deck.tableStyles, v
+            .number("firstNumber", deck.firstNumber)
     )
     return if (projection) value else identifyPresentation(value)
 }

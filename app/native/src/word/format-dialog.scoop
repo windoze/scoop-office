@@ -1,0 +1,187 @@
+package scoop.office.app
+
+import scoop.document.editor.*
+import scoop.json.*
+import scoop.ui.*
+import scoop.ui.component.*
+import scoop.ui.component.select as wordSelect
+import scoop.ui.component.column as wordColumn
+import scoop.ui.component.dialog as wordDialog
+import scoop.ui.component.input as wordInput
+import scoop.ui.text.TextEditorState
+
+private class SettingValue(val field: WordSetting) {
+    val text = TextEditorState(field.value)
+    val option = state<String?>(Some(field.value))
+    val value: String get() = if (field.choices.size == 0L) text.text else option.value ?: ""
+}
+
+private class OpenWordForm(val description: WordForm) {
+    val inputs = Array<SettingValue>(description.fields.size) { i ->
+        SettingValue(description.fields[i])
+    }
+}
+
+private fun wordSelector(
+    options: Array<WordChoice>,
+    current: Binding<String?>,
+    label: String
+): View = wordSelect(current) {
+    this.theme = Some(officeTheme)
+    this.width = Some(260.0)
+    this.semantics = ComponentSemantics(name = Some(label))
+    for (i in 0L..<options.size) {
+        val choice = options[i]
+        this.item(Choice(ViewKey.Number(i), choice.id, choice.label))
+    }
+}
+
+/** Snapshot the selection for the lifetime of a modal. Only commit when
+ * the document and selection still refer to the user's original target. */
+internal class WordFormatDialog(
+    private val editor: Editor,
+    private val available: () -> Boolean,
+    private val changed: () -> Unit
+) {
+    private val opened = state(false)
+    private var current: OpenWordForm? by state<OpenWordForm?>(None)
+    private var warning by state("")
+    private var generation = 0L
+    private var target = editor.selection
+    fun open(name: String) {
+        if (!available()) return
+        generation = editor.documentVersion
+        target = editor.selection
+        current = Some(OpenWordForm(wordForm(editor, name)))
+        warning = ""
+        opened.value = true
+    }
+    fun close() {
+        opened.value = false
+    }
+    private fun submit(action: String) {
+        val draft = current ?: return
+        val form = draft.description
+        if (!available() || generation != editor.documentVersion || target != editor.selection) {
+            warning = "文档或选区已更改，请重新打开对话框"
+            return
+        }
+        try {
+            val values = jsonObject {
+                for (input in draft.inputs)
+                    add(input.field.key, JsonValue.fromString(input.value))
+            }
+            applyWordForm(editor, form.title, form.selected, action, values)
+            close()
+            changed()
+        } catch (error: Exception) {
+            warning = error.message ?: "请检查样式设置"
+        }
+    }
+    private fun content(draft: OpenWordForm): View {
+        val form = draft.description
+        val model = this
+        val selected = binding<String?>(
+            { Some(form.selected) },
+            { next ->
+                if (next != None && next!! != form.selected) {
+                    model.current = Some(OpenWordForm(wordForm(editor, form.title, next!!)))
+                    model.warning = ""
+                }
+            }
+        )
+        return wordColumn {
+            this.spacing = 9.0
+            this
+                .add(
+                    wordSelector(
+                        form.choices,
+                        selected,
+                        if (form.title == "管理样式") "样式列表" else "编号级别"
+                    )
+                )
+            for (item in draft.inputs) {
+                val field = item.field
+                if (field.choices.size > 0L)
+                    this
+                        .row {
+                            this.spacing = 12.0
+                            this.alignment = CrossAlignment.Center
+                            this
+                                .add(
+                                    wordSelector(field.choices, item.option.binding(), field.label)
+                                )
+                            this.label(field.label) { this.theme = Some(officeTheme) }
+                        }
+                else
+                    this
+                        .add(
+                            wordInput(item.text) {
+                                this.theme = Some(officeTheme)
+                                this.label = field.label
+                                this.placeholder = if (form.title == "管理样式" && field.key != "name")
+                                    "继承"
+                                else
+                                    field.label
+                                this.semantics = ComponentSemantics(name = Some(field.label))
+                            }
+                        )
+            }
+        }
+    }
+
+    fun panel(): View {
+        val draft = current ?: return empty()
+        val form = draft.description
+        val model = this
+        val buttons = wordColumn {
+            this.spacing = 8.0
+            if (model.warning != "") this.label(model.warning) { this.theme = Some(officeTheme) }
+            this
+                .wrap {
+                    this.spacing = 8.0
+                    this.lineSpacing = 8.0
+                    if (form.removable)
+                        this
+                            .button("删除样式", { model.submit("delete") }) {
+                                this.theme = Some(officeTheme)
+                                this.variant = ButtonVariant.Destructive
+                            }
+                    this
+                        .button("取消", { model.close() }) {
+                            this.theme = Some(officeTheme)
+                            this.variant = ButtonVariant.Outline
+                        }
+                    if (form.title == "管理样式") {
+                        if (form.selected != "+p" && form.selected != "+c")
+                            this
+                                .button("应用", { model.submit("apply") }) {
+                                    this.theme = Some(officeTheme)
+                                }
+                        this
+                            .button("保存", { model.submit("save") }) {
+                                this.theme = Some(officeTheme)
+                            }
+                    }
+                    this
+                        .button(
+                            if (form.title == "管理样式") "保存并应用" else "应用到所选段落",
+                            { model.submit("both") }
+                        ) { this.theme = Some(officeTheme) }
+                }
+        }
+        return wordDialog(opened.binding(), content(draft)) {
+            this.theme = Some(officeTheme)
+            this.width = 560.0
+            this.scrollable = true
+            this.title(form.title)
+            this.description(form.hint)
+            this.footer(buttons)
+        }
+    }
+}
+
+internal fun withWordDialog(view: View, dialog: WordFormatDialog): View = stack {
+    this.add(view)
+    this.add(dialog.panel())
+}

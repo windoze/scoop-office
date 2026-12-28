@@ -40,12 +40,12 @@ private class SuiteProbe(private val suite: Suite) {
             if (!taskResumed)
                 throw IllegalStateException(Some("window task exited without resuming"))
             println(
-                "Scoop Office native smoke passed: home, text, workbook, presentation, read-only, assistant, collaboration"
+                "Scoop Office native smoke passed: home, text, workbook, presentation, read-only, assistant, collaboration, independent document windows"
             )
             active.requestExit()
             return
         }
-        if (tick < 15L && suite.frames > lastFrame) {
+        if (tick < 14L && suite.frames > lastFrame) {
             lastFrame = suite.frames
             tick += 1L
             println("Native smoke step " + tick.toString() + ", workspace " + suite.show.toString())
@@ -64,7 +64,7 @@ private class SuiteProbe(private val suite: Suite) {
                             owner.taskDone = true
                             suite.desktop.wake()
                         }
-                    suite.fresh(0L, false)
+                    suite.populate(0L, false)
                 }
 
                 case 2L -> {
@@ -87,7 +87,7 @@ private class SuiteProbe(private val suite: Suite) {
 
                 case 5L -> {
                     verify(suite.tab!!.bridge.reading, "document is still editable")
-                    suite.fresh(1L, false)
+                    suite.populate(1L, false)
                 }
 
                 case 6L -> {
@@ -97,14 +97,14 @@ private class SuiteProbe(private val suite: Suite) {
 
                 case 7L -> {
                     verify(suite.tab!!.versionsOpen, "workbook history did not open")
-                    suite.fresh(1L, true)
+                    suite.populate(1L, true)
                 }
 
                 case 8L -> suite.changeMode()
 
                 case 9L -> {
                     verify(suite.tab!!.bridge.reading, "workbook is still editable")
-                    suite.fresh(2L, false)
+                    suite.populate(2L, false)
                 }
 
                 case 10L -> {
@@ -114,7 +114,7 @@ private class SuiteProbe(private val suite: Suite) {
 
                 case 11L -> {
                     verify(suite.tab!!.versionsOpen, "presentation history did not open")
-                    suite.fresh(2L, true)
+                    suite.populate(2L, true)
                 }
 
                 case 12L -> suite.changeMode()
@@ -126,13 +126,44 @@ private class SuiteProbe(private val suite: Suite) {
 
                 case 14L -> {
                     verify(suite.show == 0L, "word editor was not restored")
-                    suite.navigate(-1L)
+                    val source = suite
+                    val owner = this
+                    val firstName = source.tab!!.name
+                    val created = source
+                        .spawn { other ->
+                            owner.verify(other.show == -1L, "new window did not open at home")
+                            owner
+                                .verify(
+                                    source.desktop.window.id != other.desktop.window.id,
+                                    "window reused"
+                                )
+                            other.command("new0")
+                            owner.verify(other.show == 0L, "second document did not open")
+                            owner
+                                .verify(
+                                    source.tab!!.name == firstName && source.tab!!.bridge.reading,
+                                    "first window was replaced"
+                                )
+                            owner
+                                .verify(
+                                    !other.tab!!.bridge.reading,
+                                    "new document inherited read-only mode"
+                                )
+                            other.onIdle = { _ ->
+                                if (other.frames > 0L) {
+                                    other.onIdle = { _ -> Unit }
+                                    other.command("close")
+                                    owner.tick = 15L
+                                    source.desktop.wake()
+                                }
+                            }
+                            val _ = other.desktop.window.requestFocus()
+                            other.desktop.wake()
+                        }
+                    verify(created, "desktop did not accept a second window")
                 }
 
-                case _ -> {
-                    verify(suite.show == -1L, "home not restored")
-                    suite.desktop.wake()
-                }
+                case _ -> Unit
             }
         }
         active
@@ -199,7 +230,7 @@ fun main(args: Array<String>) {
                 case "slides" -> 2L
                 else -> 0L
             }
-            suite.fresh(kind, cmd == "--new")
+            suite.populate(kind, cmd == "--new")
         } else if (cmd != "" && !cmd.startsWith("-")) suite.open(Path.fromString(cmd))
         if (smoke) {
             val probe = SuiteProbe(suite)

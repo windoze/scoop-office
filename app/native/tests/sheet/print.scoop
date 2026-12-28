@@ -23,6 +23,42 @@ private fun sameSheetPixels(expected: Array<Byte>, actual: Array<Byte>) {
 
 @Test
 private class WorkbookPrintTest {
+    @Test fun automaticLayoutTracksRotationWidthManualRowsAndUndo() {
+        Studio()
+            .use { studio ->
+                val cells = [
+                    XlsxCell(0L, 0L, "自动换行测试内容需要跨越多行", style = 1L),
+                    XlsxCell(1L, 0L, "Rotated text", style = 2L),
+                    XlsxCell(2L, 0L, "竖排文字", style = 3L)
+                ]
+                val styles = [
+                    XlsxStyle(),
+                    XlsxStyle(wrap = true),
+                    XlsxStyle(rotation = 90L),
+                    XlsxStyle(rotation = 255L)
+                ]
+                val b = SheetBook(XlsxWorkbook([XlsxSheet("Data", cells)], styles))
+                val painter = SheetPainter()
+                painter.reflow(studio, b)
+                val p = b.page
+                assertTrue(p.y.length(0L) > 30.0)
+                assertTrue(p.y.length(1L) > 50.0)
+                assertTrue(p.y.length(2L) > 50.0)
+                b.resize(true, 0L, 460.0)
+                painter.reflow(studio, b)
+                assertEquals(30.0, p.y.length(0L))
+                b.resize(false, 2L, 42.0)
+                painter.reflow(studio, b)
+                assertEquals(42.0, p.y.length(2L))
+                b.autoHeight(2L, 2L)
+                painter.reflow(studio, b)
+                assertTrue(p.y.length(2L) > 50.0)
+                b.undo()
+                painter.reflow(studio, b)
+                assertEquals(42.0, p.y.length(2L))
+            }
+    }
+
     @Test fun distantContentDoesNotPrintEmptyIntervals() {
         Studio()
             .use { studio ->

@@ -80,9 +80,9 @@ internal val partnerCommands = [
     "特殊符号"
 ]
 
-private fun kindOfValue(kind: String): JsonValue = jsonObject { add("type", aiText(kind)) }
+internal fun kindOfValue(kind: String): JsonValue = jsonObject { add("type", aiText(kind)) }
 
-private fun partnerObject(props: JsonValue, required: Array<String>): JsonValue = jsonObject {
+internal fun partnerObject(props: JsonValue, required: Array<String>): JsonValue = jsonObject {
     add("type", aiText("object"))
     add("properties", props)
     add("additionalProperties", aiFlag(false))
@@ -95,7 +95,7 @@ private fun partnerObject(props: JsonValue, required: Array<String>): JsonValue 
     )
 }
 
-private fun partnerTool(
+internal fun partnerTool(
     name: String,
     description: String,
     props: JsonValue,

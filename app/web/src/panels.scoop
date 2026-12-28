@@ -68,6 +68,8 @@ internal class Panels {
     private var bookLog: WorkspaceRevisions? = None
     private var deckLog: WorkspaceRevisions? = None
     private var visited: WorkspaceFile? = None
+    private var bookPartner: WorkspacePartner? = None
+    private var deckPartner: WorkspacePartner? = None
 
     fun open(ext: String, data: Array<Byte>): String {
         val file = readWorkspace(data, ext)
@@ -120,11 +122,13 @@ internal class Panels {
                 workbook = book
                 recordedSheet = None
                 bookLog = Some(session)
+                bookPartner = Some(WorkspacePartner(session))
             }
 
             case Presentation(val deck) -> {
                 presentation = deck
                 deckLog = Some(session)
+                deckPartner = Some(WorkspacePartner(session))
             }
 
             else -> throw IllegalArgumentException(Some("请选择工作簿或演示文稿"))
@@ -146,6 +150,28 @@ internal class Panels {
             return "{}"
         }
         val log = session(format)
+        if (action.startsWith("writer_")) {
+            val partner = if (format == workbookSuffix) bookPartner!! else deckPartner!!
+            val at = viewPosition(args.list("position"))
+            val before = log.version
+            val reply = partner
+                .request(action.substring(7L), args, at, args.aiString("time")) { change, note ->
+                    log.record("ai", note, change.model, at)
+                    true
+                }
+            if (log.version == before) return Json.stringify(reply)
+            val next = log.archive.line.current.open(format)
+            if (format == workbookSuffix) recordedSheet = None
+            val view = panelData(next, Some(at))
+            return Json
+                .stringify(
+                    jsonObject {
+                        add("model", view)
+                        add("state", reply)
+                        add("basis", integer(log.archive.line.head))
+                    }
+                )
+        }
         if (action == "record") {
             val content = args.list("model")
             val file = model(content)
@@ -224,11 +250,35 @@ internal class Panels {
                 saveBook(XlsxWorkbook([]), input),
                 Some(input["localMillis"]?.asLong() ?: workbookLocalMillis())
             )
+        if (input["filter"]?.size != None) {
+            val request = input.list("filter")
+            val sheet = book.sheets[request.number("index")]
+            val next = if (request.flag("clear"))
+                clearXlsxFilter(sheet)
+            else
+                editXlsxFilter(
+                    sheet, regionOf(request.list("range")), request
+                        .number("col", regionOf(request.list("range")).column),
+                    request.string("kind", "value"), request.string("value"), book.styles, book
+                        .date1904
+                )
+            val result = XlsxSheet(
+                sheet.name,
+                rows = next.rows,
+                autoFilter = next.autoFilter,
+                filters = next.filters
+            )
+            return Json.stringify(sheetData(XlsxWorkbook([result])).list("sheets")[0L])
+        }
         if (input["pivot"]?.size != None) {
             val spec = pivotOf(input.list("pivot"))
             for (s in book.sheets)
                 if (s.name == spec.source) {
-                    val report = xlsxPivotSheet(s, spec, input.string("title"))
+                    val refresh = input.number("refresh", -1L)
+                    val report = if (refresh >= 0L && refresh < book.sheets.size)
+                        refreshXlsxPivot(s, book.sheets[refresh], spec)
+                    else
+                        xlsxPivotSheet(s, spec, input.string("title"))
                     return Json.stringify(sheetData(XlsxWorkbook([report])).list("sheets")[0L])
                 }
             throw IllegalArgumentException(Some("未找到透视表数据源"))
@@ -243,14 +293,23 @@ internal class Panels {
                                 book.styles[cell.style]
                             else
                                 XlsxStyle()
-                            val marker = highlights[cell.row * 16384L + cell.column]
+                            val highlight = highlights[cell.row * 16384L + cell.column]
+                            val ink = xlsxFormatColor(cell, style)
+                            val marker = if (ink != "" && (highlight?.font ?: "") == "")
+                                Some((highlight ?: XlsxHighlight()).{font: ink})
+                            else
+                                highlight
                             if (marker?.background !=
                                 None ||
                                 cell.spill !=
                                 "" ||
                                 cell.formula !=
                                 "" ||
-                                (cell.kind == "number" && style.numberFormat != "General")
+                                (
+                                    (cell.kind == "number" || cell.kind == "text") &&
+                                        style.numberFormat !=
+                                        "General"
+                                )
                             ) {
                                 add(
                                     jsonArray {
@@ -267,6 +326,13 @@ internal class Panels {
                                                 add(stringValue(marker!!.font));
                                                 add(stringValue(marker!!.bar));
                                                 add(measure(marker!!.fraction))
+                                                if (marker!!.bold || marker!!.icon >= 0L)
+                                                    add(boolean(marker!!.bold))
+                                                if (marker!!.icon >= 0L) {
+                                                    add(stringValue(xlsxIconGlyph(marker!!)))
+                                                    add(stringValue(xlsxIconColor(marker!!)))
+                                                    add(boolean(marker!!.hideValue))
+                                                }
                                             }
                                         }
                                     }

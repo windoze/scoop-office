@@ -61,14 +61,20 @@ internal class SheetCells(private val printing: Boolean = false) {
         id: Long,
         width: Double
     ): ParagraphFragment {
-        val label = if (!printing && raw.charLength > 220L) raw.substring(0L, 220L) + "…" else raw
         val key = id.toString() +
             "|" +
+            style.font +
+            "|" +
             style.size.toString() +
+            (if (style.bold) "|b" else "|") +
+            (if (style.italic) "i|" else "|") +
+            style.rotation.toString() +
+            "|" +
+            style.alignment +
             "|" +
             (if (style.wrap) width.toString() else "") +
             "|" +
-            label
+            raw
         when (fragments[key]) {
             case Some(val hit) -> return hit
             case None -> Unit
@@ -84,22 +90,104 @@ internal class SheetCells(private val printing: Boolean = false) {
                 FontSynthesis.Oblique
             else if (style.bold) FontSynthesis.Bold else FontSynthesis.Off
         }
+        val label = xlsxLayoutText(raw, style.rotation)
+        val lineAlignment = if (style.rotation == 255L || style.alignment == "center")
+            Alignment.Center
+        else if (style.alignment == "right") Alignment.End else Alignment.Start
         val prepared = studio
             .layout
             .prepare(
                 plainParagraph(
                     SourceStamp(0L, 0L),
-                    (if (style.wrap) label else label.replace("\n", " ")).replace("\r", ""),
-                    sheetBody.{font: font}
+                    label,
+                    sheetBody.{font: font},
+                    ParagraphFormat(alignment = lineAlignment, lastAlignment = lineAlignment)
                 )
             )
-        val result = if (style.wrap)
+        val result = if (style.wrap && style.rotation == 0L)
             prepared.layout(max(1.0, width)).fragment
-        else
-            prepared.natural()
+        else {
+            val natural = prepared.natural()
+            val w = natural.size.width
+            val layout = xlsxTextBounds(style.rotation, w, natural.size.height, width)
+            if (style.wrap && layout.wrapWidth < w)
+                prepared.layout(layout.wrapWidth).fragment
+            else
+                natural
+        }
         if (fragments.size >= 900L) fragments.remove(fragments.keys.iterator().next()!!)
         fragments.put(key, result)
         return result
+    }
+
+    private fun measured(
+        studio: SheetGraphics,
+        raw: String,
+        style: XlsxStyle,
+        id: Long,
+        available: Double
+    ): ParagraphFragment {
+        val fragment = text(studio, raw, style, id, available)
+        if (!style.shrink || style.wrap) return fragment
+        val size = fragment.size
+        val projected = xlsxTextBounds(style.rotation, size.width, size.height, available)
+        if (projected.width <= available) return fragment
+        val smaller = style.{size: max(1.0, style.size * available / projected.width)}
+        return text(studio, raw, smaller, id, available)
+    }
+
+    /** Keep the file's explicit heights, recomputing only cells whose line
+     * metrics can change the default row. Use merged width for a one-row span. */
+    fun reflow(
+        studio: SheetGraphics,
+        p: SheetPage,
+        date1904: Boolean,
+        lookup: (Long) -> XlsxStyle
+    ) {
+        val fixedRows = HashMap<Long, Boolean>()
+        for (row in p.info.rows)
+            if (row.hidden || (!row.automatic && row.height > 0.0)) fixedRows[row.index] = true
+        val heights = HashMap<Long, Double>()
+        for (k in p.keys()) {
+            val cell = p.get(k) ?: continue
+            if (cell.value == "" || fixedRows.containsKey(cell.row)) continue
+            val s = lookup(cell.style)
+            if (!s.wrap &&
+                s.rotation ==
+                0L &&
+                s.size <=
+                13.0 &&
+                !cell.value.contains("\n") &&
+                !cell.value.contains("\r") &&
+                !s.numberFormat.contains("\n")
+            )
+                continue
+            val mark = p.highlight(cell.row, cell.column)
+            if (mark?.hideValue == Some(true)) continue
+            val m = p.merge(cell.row, cell.column)
+            if (m !=
+                None &&
+                (m!!.column != cell.column || m!!.row != cell.row || m!!.lastRow != cell.row)
+            )
+                continue
+            val width = p.x.offset((m?.lastColumn ?: cell.column) + 1L) - p.x.offset(cell.column)
+            if (width <= 0.0) continue
+            val style = if (mark?.bold == Some(true)) s.{bold: true} else s
+            val available = max(
+                1.0,
+                width -
+                    14.0 -
+                    min(250L, style.indent).toDouble() *
+                    10.0 -
+                    (if ((mark?.icon ?: -1L) >= 0L) min(21.0, width * 0.4) else 0.0)
+            )
+            val raw = xlsxDisplay(cell, style, date1904)
+            if (raw == "") continue
+            val f = measured(studio, raw, style, cell.style, available).size
+            val h = ceil(xlsxTextBounds(style.rotation, f.width, f.height, available).height + 6.0)
+            if (h > 30.0 && h * 0.75 > (heights[cell.row] ?: 0.0)) heights[cell.row] = h * 0.75
+        }
+        p.rowDimensions(xlsxMeasuredRows(p.info.rows, heights))
     }
 
     fun label(
@@ -122,39 +210,45 @@ internal class SheetCells(private val printing: Boolean = false) {
             }
         val inset = 8.0 + min(style.indent, 250L).toDouble() * 10.0
         val available = max(1.0, bounds.width - inset - 6.0)
-        var frag = text(studio, value, style, id, available)
-        if (style.shrink && !style.wrap && frag.size.width > available)
-            frag = text(
-                studio,
-                value,
-                style.{size: max(2.0, style.size * available / frag.size.width)},
-                id,
-                available
-            )
+        val frag = measured(studio, value, style, id, available)
+        val box = xlsxTextBounds(style.rotation, frag.size.width, frag.size.height, available)
         val left = when (align) {
-            case "right" -> bounds.width - frag.size.width - inset
-            case "center" -> (bounds.width - frag.size.width) / 2.0
+            case "right" -> bounds.width - box.width - inset
+            case "center" -> (bounds.width - box.width) / 2.0
             case _ -> inset
         }
-        val x = bounds.x + (if (left > 3.0) left else 3.0)
-        val y = bounds.y +
-            when (style.vertical) {
-                case "top" -> 2.0
-                case "bottom" -> bounds.height - frag.size.height - 2.0
-                else -> (bounds.height - frag.size.height) * 0.5
-            }
-        val clip = x +
-            frag.size.width +
-            3.0 >
-            bounds.x +
+        val top = when (style.vertical) {
+            case "top" -> 2.0
+            case "bottom" -> bounds.height - box.height - 2.0
+            else -> (bounds.height - box.height) * 0.5
+        }
+        val x = bounds.x + left + (box.width - frag.size.width) * 0.5
+        val y = bounds.y + top + (box.height - frag.size.height) * 0.5
+        val rotated = box.degrees != 0L
+        val clip = rotated ||
+            left <
+            0.0 ||
+            top <
+            0.0 ||
+            left +
+            box.width >
             bounds.width ||
-            frag.size.height >
+            top +
+            box.height >
             bounds.height
         if (clip) {
             c.save()
             c.clipRect(bounds)
         }
         try {
+            if (rotated) {
+                val degrees = box.degrees
+                val midX = x + frag.size.width * 0.5
+                val midY = y + frag.size.height * 0.5
+                c.translate(midX, midY)
+                c.rotate(degrees.toDouble() * PI / 180.0)
+                c.translate(-midX, -midY)
+            }
             studio.renderer.draw(c, frag, Point(x, y), uniformPalette(PaintStyle(color)))
             if (style.underline || id == -5L)
                 c.drawRect(Rect(x, y + frag.size.height - 1.0, frag.size.width, 1.0), Paint(color))
@@ -175,12 +269,20 @@ internal class SheetCells(private val printing: Boolean = false) {
         date1904: Boolean
     ) {
         if (area.width <= 0.0 || area.height <= 0.0) return
-        val style = if (mark?.background == None)
+        val annotated = if (mark?.background == None)
             base
         else
             base.{
                 background: if (mark!!.background == "") base.background else mark!!.background,
-                color: if (mark!!.font == "") base.color else mark!!.font
+                color: if (mark!!.font == "") base.color else mark!!.font,
+                bold: base.bold || mark!!.bold
+            }
+        val style = if ((cell?.hyperlink ?: "") == "")
+            annotated
+        else
+            annotated.{
+                underline: true,
+                color: if (annotated.color == "") "1759B0" else annotated.color
             }
         if (style.background != "") c.drawRect(area, Paint(tintFrom(style.background, Color.White)))
         if ((mark?.fraction ?: 0.0) > 0.0 && area.height > 6.0)
@@ -203,14 +305,23 @@ internal class SheetCells(private val printing: Boolean = false) {
         val align = if (style.alignment != "")
             style.alignment
         else if (v.kind == "number") "right" else "left"
+        val ink = if ((mark?.font ?: "") != "") "" else xlsxFormatColor(v, style)
         val color = if (v.kind == "error")
             Color(0.76, 0.20, 0.16)
         else
-            tintFrom(style.color, sheetEmphasis)
+            tintFrom(if (ink != "") ink else style.color, sheetEmphasis)
+        val icon = if ((mark?.icon ?: -1L) >= 0L) min(21.0, area.width * 0.4) else 0.0
+        if (icon > 0.0) {
+            label(
+                c, studio, Rect(area.x, area.y, icon, area.height), xlsxIconGlyph(mark!!),
+                tintFrom(xlsxIconColor(mark!!), sheetEmphasis), id = -2L
+            )
+            if (mark!!.hideValue) return
+        }
         label(
             c,
             studio,
-            area,
+            Rect(area.x + icon, area.y, area.width - icon, area.height),
             xlsxDisplay(v, style, date1904),
             color,
             align,
@@ -340,7 +451,6 @@ private fun sheetPrintPages(
     page: SheetPage,
     output: ArrayList<SheetPrintPage>
 ) {
-    page.rebuildHighlights()
     val items = ArrayList<SheetPrintItem>()
     val x = SheetPrintAxis()
     val y = SheetPrintAxis()
@@ -483,19 +593,21 @@ private fun drawSheetPrintPage(
 internal fun sheetPrintDocument(studio: SheetGraphics, book: XlsxWorkbook): PrintDocument {
     val pages = ArrayList<SheetPrintPage>()
     val byName = HashMap<String, SheetPage>()
+    val cells = SheetCells(true)
     var first: SheetPage? = None
     for (source in book.sheets) {
         val page = SheetPage(source)
         byName[source.name.lowercaseAscii()] = page
         if (source.hidden) continue
         if (first?.count == None) first = Some(page)
+        page.rebuildHighlights()
+        cells.reflow(studio, page, book.date1904) { id -> book.printStyle(id) }
         sheetPrintPages(book, page, pages)
     }
     if (pages.size == 0L) {
         val blank = first ?: SheetPage(XlsxSheet(""))
         pages.add(SheetPrintPage(blank, sheetPortrait, 1.0))
     }
-    val cells = SheetCells(true)
     return PrintDocument(pages.size, { i -> pages[i].paper }) { canvas, i ->
         val number = (i + 1L).toString() + " / " + pages.size.toString()
         drawSheetPrintPage(canvas, studio, book, byName, cells, pages[i], number)

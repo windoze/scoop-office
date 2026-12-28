@@ -1,0 +1,68 @@
+package scoop.office.app
+
+import scoop.office.xlsx.*
+import scoop.text.*
+
+private val comparisons = ["<>", ">=", "<=", ">", "<", "="]
+
+private val relations = [
+    "notEqual",
+    "greaterThanOrEqual",
+    "lessThanOrEqual",
+    "greaterThan",
+    "lessThan",
+    "equal"
+]
+
+internal fun validationDraft(prior: XlsxValidation?, kind: String): String {
+    if (kind == "prompt") return (prior?.promptTitle ?: "") + " | " + (prior?.prompt ?: "")
+    if (kind == "error") return (prior?.errorTitle ?: "") + " | " + (prior?.error ?: "")
+    if (prior?.kind == Some(kind)) {
+        val v = prior!!
+        if (kind == "list") return v.formula1
+        for (i in 0L..<relations.size)
+            if (relations[i] == v.operator) return comparisons[i] + v.formula1
+        return (if (v.operator == "notBetween") "!" else "") + v.formula1 + ", " + v.formula2
+    }
+    return when (kind) {
+        case "list" -> "是,否"
+        case "date" -> "2026-01-01, 2026-12-31"
+        case "time" -> "09:00, 17:00"
+        else -> "0, 100"
+    }
+}
+
+internal fun SheetBook.editValidation(kind: String, raw: String) {
+    val base = page.validation ?: XlsxValidation([], kind, allowBlank = true)
+    val v = base.{showError: true, errorStyle: "stop"}
+    val text = raw.trim()
+    val heading = if (text.contains('|')) text.substringBefore('|').trim() else ""
+    val body = text.substringAfter('|').trim()
+    val next = when (kind) {
+        case "prompt" -> v.{promptTitle: heading, prompt: body, showInput: true}
+        case "error" -> v.{errorTitle: heading, error: body}
+        case "blank" -> v.{allowBlank: !v.allowBlank}
+        case "list" -> v.{kind: kind, formula1: text}
+
+        else -> {
+            val negative = text.startsWith('!')
+            val expr = (if (negative) text.substring(1L) else text).replace("，", ",")
+            var rule = v.{
+                kind: kind,
+                operator: if (negative) "notBetween" else "between",
+                formula1: expr.substringBefore(','),
+                formula2: if (expr.contains(',')) expr.substringAfter(',') else ""
+            }
+            for (i in 0L..<comparisons.size)
+                if (expr.startsWith(comparisons[i])) {
+                    rule = rule.{
+                        operator: relations[i],
+                        formula1: expr.substring(comparisons[i].charLength)
+                    }
+                    break
+                }
+            rule
+        }
+    }
+    setValidation(Some(next))
+}

@@ -1,3 +1,6 @@
+import { workspaceAssistant } from "../app/web/tests/workspace-assistant.mjs";
+import { fileAccess } from "../app/web/tests/file-access.mjs";
+import { fileMenu } from "../app/web/tests/file-menu.mjs";
 import { chromium } from "playwright-core";
 import assert from "node:assert/strict";
 import { tmpdir } from "node:os";
@@ -12,6 +15,12 @@ import presence from "../app/web/tests/presence.mjs";
 import assistant from "../app/web/tests/assistant.mjs";
 import { checkCollaborationPanel } from "../app/web/tests/collaboration.mjs";
 import printing from "../app/web/tests/print.mjs";
+import { sheetRibbon } from "../app/web/tests/sheet-ribbon.mjs";
+import { sheetAnalysis } from "../app/web/tests/sheet-analysis.mjs";
+import { wordNavigation } from "../app/web/tests/word-navigation.mjs";
+import { slidesRibbon, slideCompatibility } from "../app/web/tests/slides-ribbon.mjs";
+import { wordRibbon, wordInsert, wordChanges } from "../app/web/tests/word-ribbon.mjs";
+import { wordProof } from "../app/web/tests/word-proof.mjs";
 import { wordDrag } from "../app/web/tests/word-drag.mjs";
 import sheetDrag from "../app/web/tests/sheet-drag.mjs";
 import { slidesDrag } from "../app/web/tests/slides-drag.mjs";
@@ -66,7 +75,7 @@ try {
       await context.close();
     }
   }
-  for (const test of [wordDrag, sheetDrag, slidesDrag, panelHistory, presentation])
+  for (const test of [wordRibbon, fileMenu, fileAccess, workspaceAssistant, wordInsert, wordChanges, slidesRibbon, slideCompatibility, wordNavigation, wordProof, sheetRibbon, sheetAnalysis, wordDrag, sheetDrag, slidesDrag, panelHistory, presentation])
     await checkPage(test);
   await checkPage(async editing => {
     await checkCollaborationPanel(editing, url);

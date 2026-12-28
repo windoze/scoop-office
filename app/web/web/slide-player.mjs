@@ -1,5 +1,18 @@
 import { panelEdit } from "./panel-engine.mjs";
 
+// Match the native 32 × 18 tile order. Every frame adds to the previous mask.
+function dissolveFrames(canvas) {
+  const w = canvas.clientWidth / 32, h = canvas.clientHeight / 18;
+  const frames = [{ clipPath: "inset(100%)" }];
+  let path = "";
+  for (let i = 1; i <= 576; i++) {
+    const cell = (i * i * i * i * i) % 577 - 1;
+    path += `M${(cell % 32) * w} ${Math.floor(cell / 32) * h}h${w}v${h}h-${w}Z`;
+    if (i % 24 === 0) frames.push({ clipPath: i === 576 ? "inset(0)" : `path("${path}")` });
+  }
+  return frames;
+}
+
 // Presentation state belongs to the view. Replaying and leaving do not dirty a deck.
 export function timeline(page) {
   const cues = panelEdit("presentation", {
@@ -36,27 +49,34 @@ export function player(frame, canvas, current, advance) {
     animations.push(anim);
     return anim;
   }
-  function draw(old, settled = false) {
-    cancel();
-    const page = current(),
-      t = page.transition;
-    const plan = timeline(page);
-    last = plan.at(-1)?.group ?? 0;
-    group = Math.min(group, last);
-    const duration = group === 0 && !settled && !["none", "cut"].includes(t.effect) ? t.duration : 0;
-    if (duration > 0) {
-      const dir = t.direction;
-      const x = dir === "l" ? 100 : dir === "r" ? -100 : 0,
-        y = dir === "u" ? 100 : dir === "d" ? -100 : 0;
-      if (old) {
-        previous = old;
-        frame.prepend(old);
-        Object.assign(old.style, { position: "absolute", inset: 0, pointerEvents: "none" });
-        if (t.effect === "push")
-          animate(old, [{ translate: "0 0" }, { translate: -x + "% " + -y + "%" }], duration);
+  function transition(old, { effect, direction: dir, duration }) {
+    const x = dir.startsWith("l") ? 100 : dir.startsWith("r") ? -100 : 0,
+      y = dir.endsWith("u") ? 100 : dir.endsWith("d") ? -100 : 0;
+    if (!old && effect === "pull") {
+      old = document.createElement("div");
+      old.style.background = "black";
+    }
+    if (old) {
+      previous = old;
+      frame.prepend(old);
+      Object.assign(old.style, { position: "absolute", inset: 0, pointerEvents: "none" });
+      if (effect === "push" || effect === "pull") {
+        const outgoing = animate(old, [{ translate: "0 0" }, { translate: -x + "% " + -y + "%" }], duration);
+        // Uncover moves only the outgoing slide, above the stationary next slide.
+        if (effect === "pull") {
+          old.style.zIndex = "1";
+          outgoing.onfinish = () => old.remove();
+          return;
+        }
       }
+    }
+    if (effect === "dissolve") {
+      const mask = animate(canvas, dissolveFrames(canvas), duration);
+      mask.effect.updateTiming({ easing: "linear" });
+      mask.onfinish = () => old?.remove();
+    } else {
       const from =
-        t.effect === "wipe"
+        effect === "wipe"
           ? {
               clipPath: {
                 l: "inset(0 0 0 100%)",
@@ -65,12 +85,22 @@ export function player(frame, canvas, current, advance) {
                 d: "inset(0 0 100% 0)",
               }[dir],
             }
-          : ["cover", "push"].includes(t.effect)
+          : ["cover", "push"].includes(effect)
             ? { translate: x + "% " + y + "%" }
             : { opacity: 0 };
       const a = animate(canvas, [from, { opacity: 1, clipPath: "inset(0)", translate: "0 0" }], duration);
       a.onfinish = () => old?.remove();
     }
+  }
+  function draw(old, settled = false) {
+    cancel();
+    const page = current(),
+      t = page.transition;
+    const plan = timeline(page);
+    last = plan.at(-1)?.group ?? 0;
+    group = Math.min(group, last);
+    const duration = group === 0 && !settled && !["none", "cut"].includes(t.effect) ? t.duration : 0;
+    if (duration > 0) transition(old, t);
     let wait = duration;
     for (const [i, item] of page.shapes.entries()) {
       const node = canvas.children[i];

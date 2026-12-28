@@ -104,7 +104,7 @@ internal fun officeSlideDesign(deck: PptxPresentation, name: String): PptxPresen
                 stroke: if (s.stroke == "") "" else theme.colors[4L]
             }
         }
-        p.{background: theme.colors[1L], shapes: items}
+        p.{background: theme.colors[1L], inheritBackground: false, shapes: items}
     }
     return deck.{theme: theme, slides: slides}
 }
@@ -144,6 +144,7 @@ internal fun officeSlideLayout(
         val w = if (two && !heading) 0.41 else 0.86
         val h = if (heading) 0.17 else if (title) 0.19 else 0.63
         return s.{
+            inherited: false,
             placeholder: role,
             placeholderIndex: k,
             x: x * deck.width,
@@ -184,5 +185,10 @@ internal fun officeSlideLayout(
             )
         index += 1L
     }
-    return current.{layout: kind, layoutName: officeSlideLayoutName(kind), shapes: items.toArray()}
+    return current.{
+        layoutId: 0L,
+        layout: kind,
+        layoutName: officeSlideLayoutName(kind),
+        shapes: items.toArray()
+    }
 }

@@ -9,14 +9,21 @@ export function createPrinter({ workspace, notify, enabled }) {
   const open = $("print-open"), download = $("print-download"), host = $("print-host");
   let pending = false, previous, url;
   $("files").addEventListener("pointerdown", () => { previous = document.activeElement; });
-  $("print-close").onclick = () => dialog.close();
+  $("print-close").onclick = closePreview;
+  dialog.oncancel = event => {
+    event.preventDefault();
+    closePreview();
+  };
   dialog.onkeydown = event => {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "p") {
       event.preventDefault();
       button.click();
     }
   };
-  dialog.onclose = () => {
+  // A queued "close" event could tear down the next preview if the user
+  // immediately reopens it. Restore focus as part of the same interaction.
+  function closePreview() {
+    dialog.close();
     host.replaceChildren();
     button.disabled = true;
     button.onclick = null;
@@ -30,7 +37,7 @@ export function createPrinter({ workspace, notify, enabled }) {
     }
     previous?.focus({ preventScroll: true });
     previous = undefined;
-  };
+  }
 
   function preview(blob, name) {
     url = URL.createObjectURL(blob);
@@ -45,7 +52,7 @@ export function createPrinter({ workspace, notify, enabled }) {
     const frame = document.createElement("iframe");
     frame.title = "PDF 打印预览";
     frame.src = url;
-    frame.onerror = fallback;
+    frame.onerror = () => { if (frame.isConnected) fallback(); };
     frame.onload = () => {
       if (!frame.isConnected) return;
       button.disabled = false;

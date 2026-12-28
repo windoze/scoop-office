@@ -42,19 +42,29 @@ internal fun assistantComposer(c: Canvas, buttons: AssistantControls, ui: Assist
     else if (host.status != "")
         host.status
     else if (host.busy) "正在等待模型回复…" else "Enter 发送 · Shift + Enter 换行"
-    buttons.label(c, status, 16.0, top + 8.0, w - 32.0, if (host.busy) wordBlue else paneMuted)
+    buttons
+        .label(
+            c,
+            status,
+            16.0,
+            top + 8.0,
+            w - 32.0,
+            if (host.busy) collaborationBlue else paneMuted
+        )
     val y = h - 45.0
     buttons.label(c, "按需读稿 · 修改会署名，可撤销", 16.0, h - 70.0, w - 32.0, paneMuted)
     val span = min(95.0, (w - 46.0) / 3.0)
-    buttons.button(c, "takeHere", "我来写", Rect(16.0, y, span, 32.0), enabled = ui.canAct)
-    buttons
-        .button(
-            c,
-            "handBack",
-            "交回 AI",
-            Rect(23.0 + span, y, span, 32.0),
-            enabled = ui.canAct && host.takenCount > 0L
-        )
+    if (ui.family == 0L) {
+        buttons.button(c, "takeHere", "我来写", Rect(16.0, y, span, 32.0), enabled = ui.canAct)
+        buttons
+            .button(
+                c,
+                "handBack",
+                "交回 AI",
+                Rect(23.0 + span, y, span, 32.0),
+                enabled = ui.canAct && host.takenCount > 0L
+            )
+    }
     val last = Rect(w - 16.0 - span, y, span, 32.0)
     if (host.busy)
         buttons.button(c, "stop", "停止", last, on = true)
@@ -78,8 +88,8 @@ internal class AssistantPanel(private val ui: AssistantUi, scope: ComponentScope
     private val model = TextEditorState()
     private val endpoint = TextEditorState()
     private val key = TextEditorState()
-    private var shownRange = ui.editor.range
-    private var shownRevision = ui.editor.journal.revision
+    private var shownRange = ui.range
+    private var shownRevision = ui.revision
     private var settings = false
     private var protocol = ""
     private var auth = ""
@@ -97,7 +107,7 @@ internal class AssistantPanel(private val ui: AssistantUi, scope: ComponentScope
             fontSize = 13.0;
             color = faint
         },
-        caretColor = wordBlue
+        caretColor = collaborationBlue
     )
     private val area = scope
         .createArea(focusable = true) { ctx, event ->
@@ -163,6 +173,7 @@ internal class AssistantPanel(private val ui: AssistantUi, scope: ComponentScope
 
     public override fun onMount() {
         ui.repaintPanel = { if (scope.isMounted) scope.requestFrame() }
+        ui.canDismiss = { !composing }
         area.scope.defaultAction = { ctx, event ->
             if (ui.open)
                 when (event) {
@@ -220,6 +231,8 @@ internal class AssistantPanel(private val ui: AssistantUi, scope: ComponentScope
     public override fun onUnmount() {
         host.cancelTest()
         ui.repaintPanel = {}
+        val draft = ui.draft
+        ui.canDismiss = { !draft.isComposing }
     }
 
     private fun escape() {
@@ -293,9 +306,7 @@ internal class AssistantPanel(private val ui: AssistantUi, scope: ComponentScope
         if (composing && item.kind != "stop") return
         val usesRange = item.kind == "takeHere" || item.kind == "handBack"
         if (usesRange && !ui.canAct) return
-        if (usesRange &&
-            (ui.editor.range != shownRange || ui.editor.journal.revision != shownRevision)
-        ) {
+        if (usesRange && (ui.range != shownRange || ui.revision != shownRevision)) {
             ui.notice = "位置已变化，请核对后再试"
             scope.requestFrame()
             return
@@ -358,7 +369,7 @@ internal class AssistantPanel(private val ui: AssistantUi, scope: ComponentScope
     public override fun measure(context: MeasureContext, constraints: Constraints): LayoutResult<
         AssistantFields
     > {
-        val size = constraints.constrain(Size(360.0, 720.0))
+        val size = constraints.workspaceSize(360.0, 720.0)
         val fields = AssistantFields()
         val width = max(1.0, size.width - 54.0)
         try {
@@ -403,7 +414,7 @@ internal class AssistantPanel(private val ui: AssistantUi, scope: ComponentScope
                     .canvas
                     .drawRoundRect(
                         outer, 7.0, 7.0,
-                        Paint(if (active) wordBlue else rule, PaintingStyle.Stroke, 1.0)
+                        Paint(if (active) collaborationBlue else rule, PaintingStyle.Stroke, 1.0)
                     )
             }
         context
@@ -452,23 +463,24 @@ internal class AssistantPanel(private val ui: AssistantUi, scope: ComponentScope
         val w = size.width
         val h = size.height
         buttons.hits.clear()
-        shownRange = ui.editor.range
-        shownRevision = ui.editor.journal.revision
+        shownRange = ui.range
+        shownRevision = ui.revision
         c.drawRect(Rect(0.0, 0.0, w, h), Paint(panePaper))
         c.drawRect(Rect(0.0, 0.0, w, 57.0), Paint(Color.White))
         c.drawRect(Rect(0.0, 0.0, 1.0, h), Paint(paneLine))
         c.drawRect(Rect(0.0, 56.0, w, 1.0), Paint(paneLine))
         val left = if (w >= 320.0) 55.0 else 16.0
         if (left > 16.0) {
-            c.drawRoundRect(Rect(16.0, 13.0, 29.0, 29.0), 8.0, 8.0, Paint(wordBlue))
-            ui.studio.label(c, "AI", 23.5, 18.0, 13.5, Color.White, true)
+            val badge = Rect(16.0, 13.0, 29.0, 29.0)
+            c.drawRoundRect(badge, 8.0, 8.0, Paint(collaborationBlue))
+            boxLabel(c, ui.studio, badge, "AI", 13.5, Color.White, true)
         }
         val titleWidth = w - left - 109.0
         val title = if (titleWidth < 32.0)
             "AI"
         else if (titleWidth < 62.0) {
             if (settings) "设置" else "助手"
-        } else if (settings) "模型设置" else "写作助手"
+        } else if (settings) "模型设置" else ui.heading
         buttons.label(c, title, left, 6.0, titleWidth, ink, 15.0, true)
         buttons
             .label(
@@ -494,7 +506,7 @@ internal class AssistantPanel(private val ui: AssistantUi, scope: ComponentScope
             return
         }
         if (w < 230.0 || h < 340.0) {
-            buttons.label(c, "请放大窗口以使用写作助手", 16.0, 72.0, w - 32.0, paneMuted)
+            buttons.label(c, "请放大窗口以使用" + ui.heading, 16.0, 72.0, w - 32.0, paneMuted)
             return
         }
         val rows = host.rows
@@ -502,12 +514,12 @@ internal class AssistantPanel(private val ui: AssistantUi, scope: ComponentScope
         c.drawRect(Rect(1.0, 57.0, w - 1.0, top - 57.0), Paint(Color.White))
         c.drawRect(Rect(0.0, top - 1.0, w, 1.0), Paint(paneLine))
         val focus = if (ui.selected)
-            "已选 " + ui.editor.doc.text(shownRange).charLength.toString() + " 字"
+            "已选 " + ui.host.editor!!.doc.text(shownRange).charLength.toString() + " 字"
         else
-            "当前文档"
-        val division = ui.editor.contributions.division()
+            ui.location()
+        val division = if (ui.family == 0L) ui.host.editor!!.contributions.division() else ""
         val summary = if (division == "") "协作编辑 · " + focus else focus + " · " + division
-        buttons.label(c, summary, 16.0, 67.0, w - 32.0, wordBlue, 12.5, true)
+        buttons.label(c, summary, 16.0, 67.0, w - 32.0, collaborationBlue, 12.5, true)
         val clip = Rect(0.0, top, w, max(0.0, h - composerHeight(h) - top))
         if (rows.size == 0L) {
             c
@@ -588,7 +600,7 @@ internal class AssistantPanel(private val ui: AssistantUi, scope: ComponentScope
             buttons.label(c, configError, 17.0, 431.0, w, paneRed)
         } else if (host.testStatus != "") {
             val color = if (host.testing)
-                wordBlue
+                collaborationBlue
             else if (host.testPassed) Color(0.0, 0.43, 0.34) else paneRed
             buttons.label(c, host.testStatus, 17.0, 431.0, w, color, 12.5, true)
         } else {
@@ -609,10 +621,38 @@ internal class AssistantPanel(private val ui: AssistantUi, scope: ComponentScope
 
     private fun empty(c: Canvas, w: Double, clip: Rect) {
         val top = clip.y + 27.0
-        buttons.label(c, "一起写这份文档", 22.0, top, w - 42.0, ink, 17.5, true)
-        buttons.label(c, "AI 可按需读稿，直接修改正文。", 22.0, top + 40.0, w - 42.0, paneMuted, 13.0)
-        buttons.label(c, "选中一段，点「我来写」可接手。", 22.0, top + 65.0, w - 42.0, paneMuted, 13.0)
-        val templates = ["按题目写一份大纲，放到正文里", "通读全文，在有歧义的句子上加批注", "整理标题层级，统一正文格式和行距"]
+        buttons
+            .label(
+                c,
+                if (ui.family == 0L) "一起写这份文档" else "一起编辑" + ui.location(),
+                22.0,
+                top,
+                w - 42.0,
+                ink,
+                17.5,
+                true
+            )
+        buttons
+            .label(
+                c,
+                if (ui.family == 0L) "AI 可按需读稿，直接修改正文。" else "AI 可按需读取并修改当前文件。",
+                22.0,
+                top + 40.0,
+                w - 42.0,
+                paneMuted,
+                13.0
+            )
+        buttons
+            .label(
+                c,
+                if (ui.family == 0L) "选中一段，点「我来写」可接手。" else "修改会署名，可撤销或在协作中回看。",
+                22.0,
+                top + 65.0,
+                w - 42.0,
+                paneMuted,
+                13.0
+            )
+        val templates = ui.examples
         for (i in 0L..<templates.size) {
             val y = top + 108.0 + 44.0 * i.toDouble()
             if (y + 36.0 > clip.y + clip.height) break

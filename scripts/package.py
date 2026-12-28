@@ -3,6 +3,7 @@ from pathlib import Path
 import argparse
 import json
 import os
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -86,9 +87,11 @@ def main():
         if sys.platform == "darwin":
             app = base / "app" / "Scoop Office.app"
             run("codesign", "--verify", "--deep", "--strict", app)
-            run("lipo", app / "Contents/MacOS/scoop-office", "-verify_arch", "arm64")
+            app_info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+            packaged = app / "Contents/MacOS" / app_info["CFBundleExecutable"]
+            run("lipo", packaged, "-verify_arch", "arm64")
             assert not any(f.suffix in (".wasm", ".asar") or "Electron" in f.name for f in app.rglob("*"))
-            smoke_macos(app / "Contents/MacOS/scoop-office", fixture, work, args.headless)
+            smoke_macos(packaged, fixture, work, args.headless)
             run("ditto", "-c", "-k", "--keepParent", app, out / "macos-input.zip")
         elif sys.platform == "win32":
             installer, = (base / "nsis").glob("*.exe")

@@ -1,17 +1,98 @@
 package scoop.office.app
 
+import scoop.collections.HashMap
 import scoop.document.editor.*
 import scoop.graphics.*
 import scoop.office.xlsx.*
 import scoop.test.*
 import scoop.text.*
 import scoop.text.layout.*
+import scoop.window.TextCommandAvailability
 import scoop.window.TextInputOperation
 import scoop.window.TextInputBatch
 import scoop.window.TextReplacement
 
 @Test
 private class SheetViewTest {
+    @Test fun editMenuTracksGridAndDraftSeparately() {
+        val book = SheetBook(XlsxWorkbook([XlsxSheet("Data")]))
+        val normal = TextCommandAvailability(
+            copy = true, cut = true, paste = true, selectAll = true, deleteSelection = true
+        )
+        assertEquals(normal, sheetMenuCommands(book, None, false))
+        book.edit("10")
+        assertEquals(normal.{undo: true}, sheetMenuCommands(book, None, false))
+        book.undo()
+        assertEquals(normal.{redo: true}, sheetMenuCommands(book, None, false))
+        assertTrue(book.page.go("A1:A50001"))
+        val large = sheetMenuCommands(book, None, false)
+        assertFalse(large.copy || large.cut || large.deleteSelection)
+        assertTrue(large.selectAll && large.paste)
+        assertTrue(book.page.go("A1"))
+        val pad = FormulaPad(
+            plainParagraph(SourceStamp(0L, 0L), "", body), ByteRange(0L, 0L), "A1"
+        )
+        assertEquals(normal, sheetMenuCommands(book, Some(pad), false))
+        pad.input.move(Position(pad.input.doc.length))
+        val caret = TextCommandAvailability(paste = true, selectAll = true)
+        assertEquals(caret, sheetMenuCommands(book, Some(pad), false))
+        pad.input.type("0")
+        assertEquals(caret.{undo: true}, sheetMenuCommands(book, Some(pad), false))
+        book.reading = true
+        assertEquals(
+            TextCommandAvailability(copy = true, selectAll = true),
+            sheetMenuCommands(book, None, false)
+        )
+        assertEquals(caret.{undo: true}, sheetMenuCommands(book, Some(pad), true))
+        assertEquals(
+            TextCommandAvailability(selectAll = true),
+            sheetMenuCommands(book, Some(pad), false)
+        )
+    }
+
+    @Test fun analysisCommandsAreReachable() {
+        val rule = XlsxValidation([XlsxMerge(0L, 0L, 2L, 1L)], "whole", "1", "500")
+        val data = XlsxSheet("Data", validations = [rule])
+        val frame = SheetFrame(Size(960.0, 650.0), SheetBook(XlsxWorkbook([data])), 0L)
+        frame.book.paste("地区\t数量\nEast\t2\nWest\t3")
+        assertTrue(frame.book.page.go("A1:B3"))
+        frame.book.filterRows(Some("East"))
+        frame.book.page.select(1L, 0L)
+        frame.book.setNote("复核")
+        val commands = HashMap<String, Boolean>()
+        for (tab in [4L, 5L, 6L]) {
+            val band = frame.band(tab)
+            band.finish()
+            for (item in band.controls)
+                if (item.enabled) commands[item.id] = true
+            for (item in band.overflow)
+                if (item.enabled) commands[item.id] = true
+        }
+        for (
+            id in [
+                "note",
+                "deleteNote",
+                "validation",
+                "filterValue",
+                "filterBlank",
+                "filterClear",
+                "pivot-countNums",
+                "pivot-product",
+                "rule-greaterThanOrEqual",
+                "rule-lessThanOrEqual",
+                "rule-notEqual",
+                "rule-between",
+                "rule-notBetween",
+                "rule-notContainsText",
+                "rule-beginsWith",
+                "rule-endsWith",
+                "cf-containsErrors",
+                "cf-notContainsErrors"
+            ]
+        )
+            assertEquals(Some(true), commands[id])
+    }
+
     private fun checkFrame(bytes: Array<Byte>, size: Size) {
         Image
             .decode(bytes)

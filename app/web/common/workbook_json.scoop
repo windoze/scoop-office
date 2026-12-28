@@ -6,7 +6,28 @@ import scoop.json.*
 import scoop.io.encoding.Base64
 import scoop.text.*
 
-private fun chartData(c: XlsxChart): JsonValue = jsonObject {
+internal fun sheetRowsOf(items: JsonValue): Array<XlsxRow> = Array<XlsxRow>(items.size) { k ->
+    val r = items[k]
+    XlsxRow(
+        r[0L].asLong(), r[1L].asDouble(), r.size > 2L && r[2L].asBoolean(),
+        r.size > 3L && r[3L].asBoolean(), r.size > 4L && r[4L].asBoolean(), r.size >
+            5L &&
+            r[5L].asBoolean()
+    )
+}
+
+internal fun sheetRowsData(rows: Array<XlsxRow>): JsonValue = listing(rows) { r, _ ->
+    jsonArray {
+        add(integer(r.index))
+        add(measure(r.height))
+        add(boolean(r.hidden))
+        if (r.filtered || r.automatic) add(boolean(r.filtered))
+        if ((r.filtered && r.keepHidden) || r.automatic) add(boolean(r.keepHidden))
+        if (r.automatic) add(boolean(true))
+    }
+}
+
+internal fun chartData(c: XlsxChart): JsonValue = jsonObject {
     add("title", stringValue(c.title))
     add("kind", stringValue(c.kind))
     add("legend", boolean(c.legend))
@@ -24,6 +45,10 @@ private fun chartData(c: XlsxChart): JsonValue = jsonObject {
                 add("valueRef", stringValue(s.valueRef))
                 add("labelRef", stringValue(s.labelRef))
                 add("color", stringValue(s.color))
+                add("secondary", boolean(s.secondary))
+                add("trendline", stringValue(s.trendline))
+                add("period", integer(s.period))
+                add("order", integer(s.order))
                 add("values", listing(s.values) { v, _ -> stringValue(v) })
                 add("labels", listing(s.labels) { v, _ -> stringValue(v) })
             }
@@ -33,7 +58,7 @@ private fun chartData(c: XlsxChart): JsonValue = jsonObject {
 
 private fun labelsOf(v: JsonValue): Array<String> = Array<String>(v.size) { i -> v[i].asString() }
 
-private fun chartOf(c: JsonValue): XlsxChart {
+internal fun chartOf(c: JsonValue): XlsxChart {
     val series = c.list("series")
     return XlsxChart(
         c.string("kind"),
@@ -47,7 +72,8 @@ private fun chartOf(c: JsonValue): XlsxChart {
                 s.string("nameRef"),
                 s.string("valueRef"),
                 s.string("labelRef"),
-                s.string("color")
+                s.string("color"), s.flag("secondary"), s.string("trendline"),
+                s.number("period", 2L), s.number("order", 2L)
             )
         },
         c.flag("legend"),
@@ -94,17 +120,55 @@ internal fun regionData(b: XlsxMerge): JsonValue = jsonArray {
     add(integer(b.lastColumn))
 }
 
-internal fun pivotOf(v: JsonValue): XlsxPivot = XlsxPivot(
-    v.string("name"),
-    v.string("source"),
-    regionOf(v.list("range")),
-    v.number("rowField"),
-    v.number("valueField"),
-    v.number("columnField", -1L),
-    v.string("operation", "sum"),
-    v.number("row"),
-    v.number("col")
-)
+private fun pivotIndexes(items: JsonValue): Array<Long> = Array<Long>(items.size) { i ->
+    items[i].asLong()
+}
+
+internal fun pivotOf(v: JsonValue): XlsxPivot {
+    val values = v.list("values")
+    val slicers = v.list("slicers")
+    return XlsxPivot(
+        v.string("name"),
+        v.string("source"),
+        regionOf(v.list("range")),
+        v.number("rowField"),
+        v.number("valueField"),
+        v.number("columnField", -1L),
+        v.string("operation", "sum"),
+        v.number("row"),
+        v.number("col"),
+        pivotIndexes(v.list("rowFields")), pivotIndexes(v.list("columnFields")),
+        Array<XlsxMeasure>(values.size) { i ->
+            XlsxMeasure(
+                values[i].number("field"),
+                values[i].string("operation", "sum"), values[i].string("caption")
+            )
+        },
+        Array<XlsxSlicer>(slicers.size) { i ->
+            XlsxSlicer(
+                slicers[i].number("field"),
+                labelsOf(slicers[i].list("selected")), slicers[i].string("caption")
+            )
+        },
+        if (v.list("location").size == 4L) Some(regionOf(v.list("location"))) else None
+    )
+}
+
+private fun iconRule(r: JsonValue): XlsxIcons? {
+    if (r.string("kind") != "iconSet") return None
+    val entries = r.list("thresholds")
+    return Some(
+        XlsxIcons(
+            r.string("iconSet", "3Arrows"),
+            Array<XlsxThreshold>(entries.size) { i ->
+                val item = entries[i]
+                XlsxThreshold(item.string("kind"), item.string("value"), !item.flag("exclusive"))
+            },
+            r.flag("reverse"),
+            r.flag("hideValue")
+        )
+    )
+}
 
 private fun rulesOf(items: JsonValue): Array<XlsxRule> = Array<XlsxRule>(items.size) { i ->
     val r = items[i]
@@ -115,7 +179,49 @@ private fun rulesOf(items: JsonValue): Array<XlsxRule> = Array<XlsxRule>(items.s
         r.string("second"),
         r.string("color", "FFC7CE"),
         r.string("low", "FFF2CC"),
-        r.string("font")
+        r.string("font"),
+        r.flag("bold"),
+        r.flag("stopIfTrue"), iconRule(r)
+    )
+}
+
+internal fun validationData(v: XlsxValidation): JsonValue = jsonObject {
+    add("hint", stringValue(sheetValidationHint(v)))
+    add("ranges", listing(v.ranges) { box, _ -> regionData(box) })
+    add("kind", stringValue(v.kind))
+    add("formula1", stringValue(v.formula1))
+    add("formula2", stringValue(v.formula2))
+    add("operator", stringValue(v.operator))
+    add("allowBlank", boolean(v.allowBlank))
+    add("showInput", boolean(v.showInput))
+    add("showError", boolean(v.showError))
+    add("hideDropdown", boolean(v.hideDropdown))
+    add("errorStyle", stringValue(v.errorStyle))
+    add("errorTitle", stringValue(v.errorTitle))
+    add("error", stringValue(v.error))
+    add("promptTitle", stringValue(v.promptTitle))
+    add("prompt", stringValue(v.prompt))
+    add("imeMode", stringValue(v.imeMode))
+}
+
+internal fun validationOf(v: JsonValue): XlsxValidation {
+    val areas = v.list("ranges")
+    return XlsxValidation(
+        Array<XlsxMerge>(areas.size) { i -> regionOf(areas[i]) },
+        v.string("kind"),
+        v.string("formula1"),
+        v.string("formula2"),
+        v.string("operator", "between"),
+        v.flag("allowBlank"),
+        v.flag("showInput"),
+        v.flag("showError"),
+        v.flag("hideDropdown"),
+        v.string("errorStyle", "stop"),
+        v.string("errorTitle"),
+        v.string("error"),
+        v.string("promptTitle"),
+        v.string("prompt"),
+        v.string("imeMode", "noControl")
     )
 }
 
@@ -161,6 +267,19 @@ internal fun sheetCell(c: XlsxCell, id: Long = -1L): JsonValue = jsonObject {
     if (c.spill != "") add("spill", stringValue(c.spill))
 }
 
+internal fun noteData(notes: Array<XlsxNote>): JsonValue = listing(notes) { note, _ ->
+    jsonObject {
+        add("row", integer(note.row))
+        add("col", integer(note.column))
+        add("author", stringValue(note.author))
+        add("text", stringValue(note.text))
+        if (note.rich != "") add("rich", stringValue(note.rich))
+        if (note.position != "") add("position", stringValue(note.position))
+        if (note.anchor != "") add("anchor", stringValue(note.anchor))
+        if (note.visible) add("visible", boolean(true))
+    }
+}
+
 internal fun sheetData(w: XlsxWorkbook, at: JsonValue? = None): JsonValue = jsonObject {
     when (at) {
         case Some(val position) -> add("savedPosition", position)
@@ -183,6 +302,34 @@ internal fun sheetData(w: XlsxWorkbook, at: JsonValue? = None): JsonValue = json
                 add("frozenColumns", integer(s.frozenColumns))
                 add("autoFilter", stringValue(s.autoFilter))
                 add(
+                    "filters",
+                    listing(s.filters) { f, _ ->
+                        jsonObject {
+                            add("col", integer(f.column))
+                            add("values", listing(f.values) { value, _ -> stringValue(value) })
+                            add("blank", boolean(f.blank))
+                            if (f.dates.size > 0L)
+                                add("dates", listing(f.dates) { d, _ -> stringValue(d) })
+                            if (f.color != "") {
+                                add("color", stringValue(f.color))
+                                add("font", boolean(f.font))
+                            }
+                            if (f.iconSet != "") {
+                                add("iconSet", stringValue(f.iconSet))
+                                add("icon", integer(f.icon))
+                            }
+                            if (f.operator != "") {
+                                add("operator", stringValue(f.operator))
+                                add("second", stringValue(f.second))
+                                add("either", boolean(f.either))
+                            }
+                        }
+                    }
+                )
+                if (s.notes.size > 0L) add("notes", noteData(s.notes))
+                if (s.validations.size > 0L)
+                    add("validations", listing(s.validations) { v, _ -> validationData(v) })
+                add(
                     "rules",
                     listing(s.rules) { r, _ ->
                         jsonObject {
@@ -193,6 +340,27 @@ internal fun sheetData(w: XlsxWorkbook, at: JsonValue? = None): JsonValue = json
                             add("color", stringValue(r.color));
                             add("low", stringValue(r.low));
                             add("font", stringValue(r.font))
+                            if (r.bold) add("bold", boolean(true))
+                            if (r.stopIfTrue) add("stopIfTrue", boolean(true))
+                            when (r.icons) {
+                                case Some(val icons) -> {
+                                    add("iconSet", stringValue(icons.name))
+                                    add("reverse", boolean(icons.reverse))
+                                    add("hideValue", boolean(icons.hideValue))
+                                    add(
+                                        "thresholds",
+                                        listing(icons.thresholds) { t, _ ->
+                                            jsonObject {
+                                                add("kind", stringValue(t.kind))
+                                                add("value", stringValue(t.value))
+                                                if (!t.inclusive) add("exclusive", boolean(true))
+                                            }
+                                        }
+                                    )
+                                }
+
+                                case None -> Unit
+                            }
                         }
                     }
                 )
@@ -209,19 +377,39 @@ internal fun sheetData(w: XlsxWorkbook, at: JsonValue? = None): JsonValue = json
                             add("operation", stringValue(p.operation));
                             add("row", integer(p.row));
                             add("col", integer(p.column))
+                            if (p.location != None) add("location", regionData(p.location!!))
+                            add("rowFields", listing(p.rows) { value, _ -> integer(value) })
+                            add("columnFields", listing(p.columns) { value, _ -> integer(value) })
+                            add(
+                                "values",
+                                listing(p.measures) { value, _ ->
+                                    jsonObject {
+                                        add("field", integer(value.field))
+                                        add("operation", stringValue(value.operation))
+                                        if (value.caption != "")
+                                            add("caption", stringValue(value.caption))
+                                    }
+                                }
+                            )
+                            add(
+                                "slicers",
+                                listing(p.slicers) { value, _ ->
+                                    jsonObject {
+                                        add("field", integer(value.field))
+                                        add("caption", stringValue(value.caption))
+                                        add(
+                                            "selected",
+                                            listing(value.selected) { label, _ ->
+                                                stringValue(label)
+                                            }
+                                        )
+                                    }
+                                }
+                            )
                         }
                     }
                 )
-                add(
-                    "rows",
-                    listing(s.rows) { r, _ ->
-                        jsonArray {
-                            add(integer(r.index));
-                            add(measure(r.height));
-                            add(boolean(r.hidden))
-                        }
-                    }
-                )
+                add("rows", sheetRowsData(s.rows))
                 add("hidden", boolean(s.hidden))
                 add(
                     "cells",
@@ -329,6 +517,9 @@ internal fun saveBook(w: XlsxWorkbook, v: JsonValue): XlsxWorkbook {
             }
         }
         val pivots = s.list("pivots")
+        val filters = s.list("filters")
+        val notes = s.list("notes")
+        val validations = s.list("validations")
         val spans = s.list("merges")
         val merges = Array<XlsxMerge>(spans.size) { j ->
             val m = spans[j]
@@ -337,10 +528,7 @@ internal fun saveBook(w: XlsxWorkbook, v: JsonValue): XlsxWorkbook {
         val rowInfo = s.list("rows")
         val cols = s.list("columns")
         val items = s.list("drawings")
-        val heights = Array<XlsxRow>(rowInfo.size) { k ->
-            val r = rowInfo[k]
-            XlsxRow(r[0L].asLong(), r[1L].asDouble(), r.size > 2L && r[2L].asBoolean())
-        }
+        val heights = sheetRowsOf(rowInfo)
         val widths = Array<XlsxColumn>(cols.size) { k ->
             val v = cols[k]
             XlsxColumn(
@@ -357,9 +545,29 @@ internal fun saveBook(w: XlsxWorkbook, v: JsonValue): XlsxWorkbook {
             frozenRows: s.number("frozenRows", before.frozenRows),
             frozenColumns: s.number("frozenColumns", before.frozenColumns),
             autoFilter: s.string("autoFilter", before.autoFilter),
+            filters: Array<XlsxFilter>(filters.size) { j ->
+                val f = filters[j]
+                XlsxFilter(
+                    f.number("col"), labelsOf(f.list("values")), f.flag("blank"),
+                    labelsOf(f.list("dates")), f.string("color"), f.flag("font"), f
+                        .string("iconSet"),
+                    f.number("icon", -1L), f.string("operator"), f.string("second"), f
+                        .flag("either")
+                )
+            },
             cells: cells,
             merges: merges,
             rules: rulesOf(s.list("rules")),
+            notes: Array<XlsxNote>(notes.size) { j ->
+                val n = notes[j]
+                XlsxNote(
+                    n.number("row"), n.number("col"), n.string("author"), n.string("text"),
+                    n.string("rich"), n.string("anchor"), n.string("position"), n.flag("visible")
+                )
+            },
+            validations: Array<XlsxValidation>(validations.size) { j ->
+                validationOf(validations[j])
+            },
             pivots: Array<XlsxPivot>(pivots.size) { j -> pivotOf(pivots[j]) },
             hidden: s.flag("hidden"),
             rows: heights,

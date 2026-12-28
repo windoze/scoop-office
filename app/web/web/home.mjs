@@ -1,3 +1,4 @@
+import { chooseDocument } from "./file-access.mjs";
 import { icon } from "./icons.mjs";
 const $ = name => document.getElementById(name);
 const types = [
@@ -92,7 +93,8 @@ export function createHome({ workspace, focus, reset, status, onOpen, notify, on
     };
   }
   $("go-home").onclick = () => show(true);
-  $("choose").onclick = () => $("source").click();
+  const choose = () => chooseDocument($("source"), open, notify);
+  $("choose").onclick = choose;
   $("drop").onclick = $("choose").onclick;
   $("help").onclick = () => $("keys").showModal();
   document.addEventListener("keydown", event => {
@@ -109,8 +111,8 @@ export function createHome({ workspace, focus, reset, status, onOpen, notify, on
     if (key === "escape" && ready) show(false);
     event.stopImmediatePropagation();
   }, true);
-  function open(file) {
-    if (file) return perform(() => onOpen(file));
+  function open(file, handle) {
+    if (file) return perform(() => onOpen(file, handle));
   }
   installDrops({
     home, workspace, open, notify, wordDrops,
@@ -120,7 +122,7 @@ export function createHome({ workspace, focus, reset, status, onOpen, notify, on
     show(true);
   } else home.hidden = true;
   return {
-    open,
+    open, choose,
     get visible() { return !home.hidden; },
     ready() {
       ready = true;
@@ -179,7 +181,10 @@ function installDrops({ home, workspace, open, notify, wordDrops, blocked }) {
         const image = /\.(png|jpe?g|webp)$/i.test(file.name) || imageType(file.type);
         if (!image) {
           if (file.type.startsWith("image/")) return notify("仅支持 PNG、JPEG 和 WebP 图片");
-          return open(file);
+          const item = [...dt.items].find(it => it.kind === "file");
+          let handle;
+          try { handle = await item?.getAsFileSystemHandle?.(); } catch {}
+          return open(file, handle);
         }
         if (!await destination(x, y)?.dropImage(file, x, y))
           notify("请将 PNG 或 JPEG 图片拖到可编辑的文档区域");

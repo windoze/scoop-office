@@ -154,6 +154,57 @@ private fun sheetExtent(
  * their native representation. Only persistence and ordered range scans need sorting. */
 internal class SheetPage(initial: XlsxSheet) {
     var info = initial.{cells: []}
+    private var indexedNotes: Array<XlsxNote> = []
+    private val notes = HashMap<Long, XlsxNote>()
+    fun note(row: Long, column: Long): XlsxNote? {
+        if (indexedNotes !== info.notes) {
+            indexedNotes = info.notes
+            notes.clear()
+            for (note in indexedNotes)
+                notes[sheetKey(note.row, note.column)] = note
+        }
+        return notes[sheetKey(row, column)]
+    }
+    val selectedNote: XlsxNote? get() = note(cursor.row, cursor.column)
+    val validation: XlsxValidation?
+        get() = xlsxValidationAt(info.validations, cursor.row, cursor.column)
+    fun validationHint(): String {
+        val rule = validation ?: return ""
+        return sheetValidationHint(rule)
+    }
+    fun filterSelection(): XlsxMerge {
+        val box = selection
+        val raw = info.autoFilter
+        if (box.row != box.lastRow || raw == "") return box
+        val a = parseXlsxAddress(raw.substringBefore(':')) ?: return box
+        val b = parseXlsxAddress(raw.substringAfter(':')) ?: return box
+        val filter = XlsxMerge(a.row, a.column, b.row, b.column)
+        return if (filter.includes(box.row, box.column)) box.{row: a.row, lastRow: b.row} else box
+    }
+
+    private val members = HashMap<String, Array<String>>()
+    fun slicerChoices(spec: XlsxPivot, field: Long): Array<String> {
+        val key = spec.range.address() + ":" + field.toString()
+        when (members[key]) {
+            case Some(val items) -> return items
+            case None -> Unit
+        }
+        val labels = ArrayList<String>()
+        val seen = HashMap<String, Boolean>()
+        for (r in (spec.range.row + 1L)..spec.range.lastRow) {
+            val raw = cell(r, spec.range.column + field)?.value ?: ""
+            val value = if (raw == "") "(blank)" else raw
+            val upper = value.uppercaseAscii()
+            if (seen.containsKey(upper)) continue
+            seen[upper] = true
+            labels.add(value)
+            if (labels.size >= 30L) break
+        }
+        val result = labels.toArray()
+        members[key] = result
+        return result
+    }
+
     private val store = HashMap<Long, XlsxCell>()
     private var highlights = HashMap<Long, XlsxHighlight>()
     fun highlight(r: Long, c: Long): XlsxHighlight? = highlights[sheetKey(r, c)]
@@ -236,9 +287,13 @@ internal class SheetPage(initial: XlsxSheet) {
     fun dimensions() {
         x = SheetAxis(sheetCols, 112.0)
         x.columns(info.columns)
-        y = SheetAxis(sheetRows, 30.0)
-        y.rows(info.rows)
         includeMerges()
+        rowDimensions(info.rows)
+    }
+
+    fun rowDimensions(rows: Array<XlsxRow>) {
+        y = SheetAxis(sheetRows, 30.0)
+        y.rows(rows)
         artWidth = 0.0
         artHeight = 0.0
         for (item in info.drawings) {
@@ -295,6 +350,7 @@ internal class SheetPage(initial: XlsxSheet) {
     fun cell(r: Long, c: Long): XlsxCell? = store[sheetKey(r, c)]
     fun put(key: Long, value: XlsxCell?) {
         captured = None
+        if (members.size > 0L) members.clear()
         when (value) {
             case None -> {
                 store.remove(key)
@@ -312,6 +368,7 @@ internal class SheetPage(initial: XlsxSheet) {
     }
     fun calculated(key: Long, value: XlsxCell) {
         captured = None
+        if (members.size > 0L) members.clear()
         store[key] = value
     }
 

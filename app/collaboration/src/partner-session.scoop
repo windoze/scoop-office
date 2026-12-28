@@ -1,0 +1,105 @@
+package scoop.office.app
+
+import scoop.collections.*
+import scoop.json.*
+import scoop.text.*
+
+private class PartnerReceipt(val args: String, val reply: JsonValue)
+
+internal fun partnerFailure(message: String): JsonValue = jsonObject {
+    add("ok", aiFlag(false))
+    add("message", aiText(message))
+}
+
+/** Conversation state never enters document history. Duplicate transport calls
+ * receive the original receipt without applying the operation again. */
+internal class PartnerSession {
+    private var serial = 0L
+    private var active = false
+    private var question = ""
+    private val calls = HashMap<String, PartnerReceipt>()
+    private val dialogue = ArrayList<JsonValue>()
+
+    val running: Boolean get() = active
+    fun request(
+        action: String,
+        data: JsonValue,
+        prompt: () -> String,
+        tools: () -> JsonValue,
+        dispatch: (String, JsonValue) -> JsonValue
+    ): JsonValue {
+        if (action == "forget") {
+            requireWork(!active, "请先停止当前协作")
+            dialogue.clear()
+            return jsonObject { add("ok", aiFlag(true)) }
+        }
+        if (action == "reset") {
+            active = false
+            dialogue.clear()
+            calls.clear()
+            question = ""
+            serial += 1L
+            return jsonObject { add("ok", aiFlag(true)) }
+        }
+        if (action == "stop" || action == "finish") {
+            requireWork(active && data.aiLong("turn") == serial, "本轮已结束")
+            if (action == "finish") {
+                dialogue.add(chat("user", question))
+                dialogue.add(chat("assistant", shortPart(data.aiString("text"), 0L, 3000L)))
+                while (dialogue.size > 8L)
+                    dialogue.removeAt(0L)
+            }
+            active = false
+            calls.clear()
+            question = ""
+            return jsonObject { add("ok", aiFlag(true)) }
+        }
+        if (action == "start") {
+            requireWork(!active, "正在协作编辑")
+            val input = data.aiString("input").trim()
+            requireWork(input != "" && input.byteLength <= 32768L, "请输入简短的编辑要求")
+            serial += 1L
+            active = true
+            question = input
+            calls.clear()
+            val id = serial
+            val previous = dialogue
+            return jsonObject {
+                add("ok", aiFlag(true))
+                add("turn", aiNumber(id))
+                add("system", aiText(prompt()))
+                add("tools", tools())
+                add(
+                    "messages",
+                    jsonArray {
+                        for (entry in previous)
+                            add(entry)
+                        add(chat("user", input))
+                    }
+                )
+            }
+        }
+        requireWork(action == "call" && active && data.aiLong("turn") == serial, "旧任务已经停止")
+        val id = data.aiString("id")
+        val name = data.aiString("name")
+        val args = data["args"] ?: throw IllegalArgumentException(Some("缺少工具参数"))
+        val identity = name + Json.stringify(args)
+        requireWork(id != "" && identity.byteLength <= 196608L, "参数太长，请分批处理")
+        when (calls[id]) {
+            case Some(val old) -> {
+                requireWork(identity == old.args, "该请求编号已使用")
+                return old.reply
+            }
+
+            case None -> Unit
+        }
+        requireWork(calls.size < 48L, "本轮操作次数已达上限")
+        val result = try {
+            dispatch(name, args)
+        } catch (e: Exception) {
+            partnerFailure(e.message ?: "未执行，请检查参数并重新读取")
+        }
+        calls[id] = PartnerReceipt(identity, result)
+        return result
+    }
+}

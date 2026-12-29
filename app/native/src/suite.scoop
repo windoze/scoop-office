@@ -31,6 +31,13 @@ internal fun mountSuite(desktop: Desktop, smoke: Boolean, reading: Boolean): Sui
         }
     }
     desktop.refresh = { suite.redraw() }
+    desktop.recoverOpen = {
+        if (suite.recoverOpening()) {
+            desktop.ui = desktop.host.attach(desktop.window, { mount -> SuiteRoot(suite, mount) })
+            true
+        } else
+            false
+    }
     desktop.mountRoot { mount -> SuiteRoot(suite, mount) }
     return suite
 }
@@ -44,6 +51,8 @@ internal class OfficeTab(
     val manuscript: WordPane? = None
 ) {
     val id: Long get() = bridge.documentId
+    var opening: Path? = None
+    val awaitingFrame: Boolean get() = opening != None
     var revisions: WorkspaceRevisions? = None
     var assistant: AssistantUi? = None
     var panel: CollaborationUi? = None
@@ -149,6 +158,50 @@ internal class Suite(
         desktop.titleChanged(name)
         redraw()
     }
+
+    private fun openFailed(name: String, reason: String) {
+        clearNotice()
+        explain("无法打开文件", "无法打开“" + name + "”。" + reason)
+    }
+
+    // Finishing the import can precede both layout and the first real
+    // frame. Never record the loading placeholder as a successful open.
+    fun presented(doc: OfficeTab) {
+        val path = doc.opening ?: return
+        if (tab?.id != Some(doc.id)) return
+        if (doc.kind == 0L) {
+            val book = doc.manuscript!!.displayed ?: return
+            if (book.waiting) return
+            if (book.unavailable && recoverOpening()) return
+        }
+        doc.opening = None
+        desktop.documentUsed(path)
+    }
+
+    fun recoverOpening(): Boolean {
+        val doc = tab ?: return false
+        val path = doc.opening ?: return false
+        if (doc.dirty || busy || exiting) return false
+        doc.opening = None
+        when (doc.kind) {
+            case 0L -> {
+                word = None
+                textEvents = None
+            }
+
+            case 1L -> sheet = None
+
+            case _ -> {
+                slides = None
+                slideEvents = None
+            }
+        }
+        show = -1L
+        doc.close()
+        title()
+        openFailed(path.fileName?.decodeUtf8Lossy() ?: doc.name, "无法显示文件内容，原文件未修改。")
+        return true
+    }
     private fun clearNotice() {
         when (notice) {
             case Some(val id) -> {
@@ -200,6 +253,22 @@ internal class Suite(
     }
     private fun protect(k: Long, task: () -> Unit) {
         if (at(k)?.dirty == Some(true)) confirm("要放弃对“" + at(k)!!.name + "”的更改吗？", task) else task()
+    }
+
+    // A confirmation can defer installation until after the IO job has
+    // finished. Keep the error boundary around the deferred action too.
+    private fun finishOpen(path: Path, task: () -> Unit) {
+        try {
+            task()
+        } catch (_: Throwable) {
+            val current = tab
+            if (current?.id == None || current!!.opening != Some(path) || !recoverOpening())
+                openFailed(path.fileName?.decodeUtf8Lossy() ?: path.display(), "无法载入文件内容。")
+        }
+    }
+
+    private fun protectOpen(k: Long, path: Path, install: () -> Unit) {
+        protect(k) { finishOpen(path, install) }
     }
     private fun install(
         k: Long,
@@ -455,7 +524,7 @@ internal class Suite(
     val canDrop: Boolean
         get() = !busy && prompt == "" && !playing && !exiting && tab?.previewing != Some(true)
     fun openDrop(path: Path): Boolean {
-        if (!canDrop || officeKind(officeSuffix(path)) < 0L) return false
+        if (!canDrop) return false
         finishDraft()
         open(path)
         return true
@@ -570,11 +639,6 @@ internal class Suite(
     fun open(path: Path) {
         if (busy) return
         val suffix = officeSuffix(path)
-        val k = officeKind(suffix)
-        if (k < 0L) {
-            announce("不支持的文件格式");
-            return
-        }
         if (desktop.fileInUse(path, true)) return
         if (spawn { next -> next.open(path) }) return
         val faces = desktop.studio.faces
@@ -583,23 +647,42 @@ internal class Suite(
                 { result ->
                     when (result) {
                         case Collaboration(val edits) ->
-                            protect(k) {
-                                val name = path.fileName?.decodeUtf8Lossy() ?: officeNames[k]
-                                install(k, name, Some(path)) { link -> textPane(link, edits) }
-                                desktop.documentUsed(path)
+                            protectOpen(0L, path) {
+                                val name = path.fileName?.decodeUtf8Lossy() ?: officeNames[0L]
+                                val copy = suffix != collaborationSuffix
+                                install(
+                                    0L, if (copy)
+                                        officeCopyName(name, collaborationSuffix)
+                                    else
+                                        name,
+                                    if (copy) None else Some(path)
+                                ) { link -> textPane(link, edits) }
+                                tab!!.opening = Some(path)
+                                if (copy) announce("文件内容为 Word Lite 协作稿，已作为副本打开")
                                 if (!initiallyReading) textEvents?.toggleCollaboration()
                             }
 
-                        case Opened(val source, val edits) ->
-                            protect(k) {
+                        case Opened(val source, val edits) -> {
+                            val format = if (source.copyFormat == "")
+                                officeDocumentFormat(suffix)
+                            else
+                                source.copyFormat
+                            val k = officeKind(format)
+                            protectOpen(k, path) {
                                 val model = source.model
                                 val name = path.fileName?.decodeUtf8Lossy() ?: officeNames[k]
-                                val template = officeDocumentFormat(suffix) != suffix
-                                val title = if (template) officeCopyName(name, suffix) else name
+                                val partial = when (model) {
+                                    case Document(val doc) ->
+                                        (format == "doc" || format == "wps") &&
+                                            hasDrawingPlaceholder(doc)
+                                    case _ -> false
+                                }
+                                val copy = format != suffix || partial
+                                val title = if (copy) officeCopyName(name, format) else name
                                 install(
                                     k,
                                     title,
-                                    if (template) None else Some(path),
+                                    if (copy) None else Some(path),
                                     source.archive
                                 ) { link ->
                                     when (model) {
@@ -624,8 +707,19 @@ internal class Suite(
                                         }
                                     }
                                 }
-                                desktop.documentUsed(path)
+                                tab!!.opening = Some(path)
+                                if (partial)
+                                    announce("部分旧版图形只能显示占位符，已作为副本打开，请保留原文件。")
+                                else if (source.copyFormat != "")
+                                    announce("文件内容为 " + format.uppercaseAscii() + "，已作为副本打开")
                             }
+                        }
+
+                        case UnknownFormat ->
+                            openFailed(
+                                path.fileName?.decodeUtf8Lossy() ?: path.display(),
+                                "无法确定文件的实际格式。请检查文件是否完整，或用原应用另存为支持的格式。"
+                            )
 
                         case ReadError(val kind) -> {
                             desktop.documentUnavailable()
@@ -635,18 +729,21 @@ internal class Suite(
                                 kind ==
                                 PlatformErrorKind.NotDirectory
                             )
-                                announce("找不到“" + name + "”，文件可能已移动或删除。请从“文件”重新打开。")
+                                openFailed(name, "文件可能已移动或删除。请从“文件”重新打开。")
                             else if (kind == PlatformErrorKind.PermissionDenied)
-                                announce("没有权限读取“" + name + "”，请检查文件权限。")
+                                openFailed(name, "没有读取权限，请检查文件权限。")
                             else
-                                announce("无法读取“" + name + "”，请检查文件是否可用。")
+                                openFailed(name, "请检查文件是否可用。")
                         }
 
                         case _ ->
-                            if (suffix == collaborationSuffix)
-                                announce("协作稿无法读取，请检查文件格式和版本记录")
-                            else
-                                announce("文件打开失败，请检查格式和大小（最大 128 MiB）")
+                            openFailed(
+                                path.fileName?.decodeUtf8Lossy() ?: path.display(),
+                                if (suffix == collaborationSuffix)
+                                    "请检查协作稿格式和版本记录。"
+                                else
+                                    "请检查文件格式和大小（最大 128 MiB）。"
+                            )
                     }
                 },
                 { openOfficeDocument(path, suffix, faces) },
@@ -654,7 +751,7 @@ internal class Suite(
             )
         )
         desktop.pendingFile = Some(path)
-        announce(if (k == 0L) "" else "正在打开文件…")
+        announce(if (officeKind(suffix) == 0L) "" else "正在打开文件…")
     }
     fun save(asCopy: Boolean, workingCopy: Boolean = false) {
         finishDraft()
@@ -918,13 +1015,18 @@ internal class Suite(
                 when (job) {
                     case Some(val j) ->
                         if (j.ready) {
+                            val opening = if (saving) None else desktop.pendingFile
                             job = None
                             desktop.pendingFile = None
                             saving = false
-                            try {
-                                j.finish(j.join())
-                            } catch (_: Throwable) {
-                                announce("无法完成文件操作")
+                            when (opening) {
+                                case Some(val path) -> finishOpen(path) { j.finish(j.join()) }
+                                case None ->
+                                    try {
+                                        j.finish(j.join())
+                                    } catch (_: Throwable) {
+                                        announce("无法完成文件操作")
+                                    }
                             }
                         }
                     case None -> Unit
@@ -950,7 +1052,11 @@ internal class Suite(
 
             case _ -> Unit
         }
-        textEvents?.event(active, event)
+        try {
+            textEvents?.event(active, event)
+        } catch (error: Throwable) {
+            if (!recoverOpening()) throw error
+        }
     }
     fun close() {
         redraw = {}

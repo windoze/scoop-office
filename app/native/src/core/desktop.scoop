@@ -23,7 +23,7 @@ internal class WindowStart(doc: Story) : Closeable {
     private val loading = Thread
         .start {
             try {
-                fonts = Some(officeFonts(doc))
+                fonts = Some(officeFonts(Some(doc)))
             } catch (error: Throwable) {
                 failure = Some(error)
             }
@@ -78,7 +78,7 @@ internal class WindowStart(doc: Story) : Closeable {
         wake: () -> Unit,
         mount: (Desktop, ActiveApplication) -> Unit
     ) {
-        val view = Studio(platform = Some(fonts!!))
+        val view = Studio(decodeExtra = ::officePicture, platform = Some(fonts!!))
         studio = Some(view)
         fonts = None
         val pages = BackgroundPages(view.faces)
@@ -93,6 +93,13 @@ internal class WindowStart(doc: Story) : Closeable {
         tryAttach(active)
         val owner = desktop ?: return
         owner.event(active, event)
+    }
+
+    // UI reports a failed root after retiring its surface. Reattach only
+    // the affected window, and only if the pending document can be dropped.
+    fun recoverOpen(error: Throwable) {
+        val owner = desktop ?: throw error
+        if (!owner.recoverOpen()) throw error
     }
 
     public override fun close() {
@@ -143,6 +150,7 @@ internal class Desktop(
     var fileInUse: (Path, Boolean) -> Boolean = { _, _ -> false }
     var documentUnavailable: () -> Unit = {}
     var documentUsed: (Path) -> Unit = { _ -> Unit }
+    var recoverOpen: () -> Boolean = { false }
     var openAtHome: (Path) -> Boolean = { _ -> false }
     var titleChanged: (String) -> Unit = { _ -> Unit }
     var suggestName: (String, String) -> String = { base, ext -> base + ext }

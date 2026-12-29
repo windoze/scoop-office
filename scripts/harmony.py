@@ -10,7 +10,7 @@ import tempfile
 import tomllib
 import zipfile
 
-from native import DRIVER, ROOT, prepare_sdk, run, stage, toolchain_info
+from native import DRIVER, ROOT, copy_font_licenses, prepare_sdk, run, stage, toolchain_info
 
 TARGET = "aarch64-unknown-linux-ohos"
 APP = ROOT / "app/hmos"
@@ -55,6 +55,7 @@ def stage_harmony(executable):
     update(module, module=settings)
     licenses = HOST / "entry/src/main/resources/rawfile/licenses"
     licenses.mkdir(parents=True, exist_ok=True)
+    copy_font_licenses(licenses)
     for name in ["NOTICE.md", "packaging/Lucide-LICENSE.txt"]:
         shutil.copy(ROOT / name, licenses)
     major, minor, patch = map(int, version.split("."))

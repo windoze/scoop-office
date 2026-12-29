@@ -10,6 +10,8 @@ import sys
 import tempfile
 import tomllib
 
+from office_graphics import word_graphics
+
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "app/native"
 TEXT = ROOT / "vendor/scoop-text"
@@ -43,7 +45,7 @@ def write_glyphs(destination):
         + cases + '    else -> ""\n}\n', "utf-8")
 
 
-def stage(project, pane=None, local_window=None):
+def stage(project, pane=None, local_window=None, ui=ROOT.parent / "scoop-ui"):
     """Stage Office host code. The editor is a regular library dependency."""
     project.mkdir(parents=True, exist_ok=True)
     for name in ("src", "tests"):
@@ -75,7 +77,7 @@ def stage(project, pane=None, local_window=None):
             shutil.copytree(ROOT / "app/shared" / part, project / "src/shared" / part)
     if pane:
         (project / "src/probe.scoop").write_text("package scoop.office.app\nfun main() {}\n")
-    manifest = (APP / "Cone.toml").read_text(encoding="utf-8")
+    manifest = word_graphics(project, (APP / "Cone.toml").read_text(encoding="utf-8"), ui)
     if local_window:
         window = local_window.resolve()
         if not (window / "Cone.toml").is_file():
@@ -155,17 +157,24 @@ def prepare_sdk(root, host, cache, work, ui, offline, project, gtk_headers=None)
     return sdk
 
 
+def copy_font_licenses(output):
+    fonts = TEXT / "src/scoop.document.editor/src/fonts"
+    for family in ("Liberation", "Carlito"):
+        shutil.copyfile(fonts / f"LICENSE-{family}.txt", output / f"LICENSE-{family}.txt")
+
+
 def bundle_config(project, host):
     source = ROOT / "packaging/Bundle.toml"
-    if not host.endswith("-apple-darwin"):
-        return source
-    # The macOS application menu uses CFBundleName, which scoop-bundle
-    # derives from the executable name. Keep the CLI and other platforms intact.
     output = project / "packaging"
     shutil.copytree(source.parent, output, dirs_exist_ok=True)
+    copy_font_licenses(output)
+    dest = output / source.name
+    if not host.endswith("-apple-darwin"):
+        return dest
+    # The macOS application menu uses CFBundleName, which scoop-bundle
+    # derives from the executable name. Keep the CLI and other platforms intact.
     text = source.read_text(encoding="utf-8")
     meta = tomllib.loads(text)["bundle"]
-    dest = output / source.name
     dest.write_text(text.replace(f'\nname = "{meta["name"]}"', f'\nname = "{meta["display-name"]}"', 1),
                     encoding="utf-8")
     return dest
@@ -190,7 +199,7 @@ def main():
     host = args.target or default_target(info["Host"])
     cache = Path(os.environ.get("SCOOP_PACKAGE_CACHE_DIR", Path.home() / ".scoop/packages")).resolve()
     project = ROOT / "build" / ("native-" + (args.pane or host))
-    stage(project, args.pane, args.ui / "src/scoop.window" if args.local_window else None)
+    stage(project, args.pane, args.ui / "src/scoop.window" if args.local_window else None, args.ui)
     if args.stage:
         return
     target = ["--target", host]

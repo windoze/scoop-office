@@ -1,5 +1,6 @@
 package scoop.office.app
 
+import scoop.office.format.inspectOfficeInput
 import scoop.asyncio.currentEventLoop
 import scoop.document.editor.*
 import scoop.platform.fs.*
@@ -12,7 +13,9 @@ import scoop.text.*
 
 private fun convertPdf(file: OfficeFile): Array<Byte> = when (file) {
     case Document(val doc) ->
-        Studio()
+    // Use the same font set as a document opened from the desktop.
+    // Import, pagination and printing must agree on glyph widths.
+        Studio(decodeExtra = ::officePicture, platform = Some(officeFonts()))
             .use { studio ->
                 val story = importDocument(doc, Some(studio.layout))
                 studio.printDocument(Typesetter(studio.layout, story).layout()).pdf()
@@ -178,7 +181,12 @@ fun main(args: Array<String>) {
         val source = Path.fromString(args[2L])
         val target = Path.fromString(args[3L])
         if (source == target || target.exists()) throw IllegalArgumentException(Some("请选择不同的新文件"))
-        val file = readWorkspace(officeRead(source, officeImportLimit), officeSuffix(source)).model
+        val suffix = officeSuffix(source)
+        val input = inspectOfficeInput(officeRead(source, officeImportLimit), suffix)
+        val file = if (input.format == collaborationSuffix)
+            OfficeFile.Document(documentModel(readStory(String.fromUtf8(input.bytes))))
+        else
+            input.openWorkspace(suffix).model
         if (officeSuffix(target) == "pdf")
             saveOfficePdf(convertPdf(file), target, false)
         else
@@ -195,7 +203,7 @@ fun main(args: Array<String>) {
                 if (Path.fromString(prefix + ext) == source)
                     throw IllegalArgumentException(Some("preview must not replace the input file"))
         }
-        Studio(platform = Some(documentFonts(doc)))
+        Studio(decodeExtra = ::officePicture, platform = Some(documentFonts(doc)))
             .use { studio ->
                 val book = Typesetter(studio.layout, doc).layout()
                 Path.fromString(prefix + ".layout.json").writeText(layoutReport(book))

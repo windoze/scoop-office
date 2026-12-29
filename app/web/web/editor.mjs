@@ -1333,14 +1333,13 @@ document.addEventListener("pointerdown", e => {
   if (!e.target.closest("#files,#fileMenu")) menu(false);
 });
 const maxFileBytes = 128 * 1024 * 1024;
-async function replaceDocument(kind, file, ext = "", handle) {
+async function replaceDocument(kind, file, ext = "", handle, data = "") {
   if (!state || fileBusy) return false;
   if (file && file.size > maxFileBytes) { notify("请选择不超过 128 MiB 的文件"); return false; }
   if (changed && !confirm("当前文档的更改尚未保存，继续打开会丢失这些更改。继续吗？")) return false;
   fileBusy = true;
   status();
   try {
-    const data = file ? new Uint8Array(await file.arrayBuffer()) : "";
     const next = await call(kind, ext, [], data);
     wordSources.revoke(true);
     if (workspace.current !== "text") workspace.show("text");
@@ -1351,8 +1350,14 @@ async function replaceDocument(kind, file, ext = "", handle) {
       kind === "new" ? "未命名文档" : "河岸街区观察笔记";
     workspace.setSample(kind === "example");
     wordLiteFile = kind === "load";
+    if (next.source === "partial") {
+      handle = undefined;
+      if (!$("name").value.endsWith(" - 副本")) $("name").value += " - 副本";
+      notify("部分旧版图形只能显示占位符，已作为副本打开，请保留原文件。");
+    }
     workspace.bindWordFile(fileTarget(handle, file, ext));
     apply(next, true);
+    return true;
   } catch (error) {
     notify("无法打开该文件。请检查文件格式，原文档仍然保留。");
     return false;
@@ -1362,19 +1367,40 @@ async function replaceDocument(kind, file, ext = "", handle) {
     focusEditor();
   }
 }
-function openFile(file, handle) {
+async function openFile(file, handle) {
   if (!file) return;
   if (!state || fileBusy || workspace.busy) { notify("请稍等，准备就绪后再打开文件"); return false; }
   if (file.size > maxFileBytes) { notify("请选择不超过 128 MiB 的文件"); return false; }
-  const ext = file.name.split(".").pop().toLowerCase();
+  const dot = file.name.lastIndexOf(".");
+  const hint = dot < 0 ? "" : file.name.slice(dot + 1).toLowerCase();
+  // Determine the destination before asking to replace any unsaved editor.
+  let data, ext;
+  fileBusy = true;
+  status();
+  try {
+    data = new Uint8Array(await file.arrayBuffer());
+    ext = (await call("inspect", hint, [], data)).source;
+    if (!familyOf(ext)) throw new Error("unknown format");
+  } catch {
+    notify("无法确定文件的实际格式。请检查文件是否完整，或用原应用另存为支持的格式。");
+    return false;
+  } finally {
+    fileBusy = false;
+    status();
+  }
   const family = familyOf(ext);
-  const workingCopy = ext === "json" || ext === "wordlite";
-  if ((workingCopy || family) && workspace.current !== "text") document.activeElement.blur();
-  if (workingCopy) return replaceDocument("load", file, ext, handle);
-  if (family === "text") return replaceDocument("open", file, ext, handle);
-  if (family) return workspace.open(family, file, ext, handle);
-  notify("支持 .wordlite、.sheetlite、.slidelite、DOCX、XLSX、PPTX、DOC、XLS、PPT、ODT、ODS、ODP、WPS、ET、DPS、WPT、ETT、DPT 与 Word Lite 源文件");
-  return false;
+  const copy = ext !== hint && !(hint === "json" && ext === "wordlite");
+  if (copy) {
+    const base = dot > 0 ? file.name.slice(0, dot) : file.name;
+    file = { name: base + (documentFormat(ext) === ext ? " - 副本." : ".") + ext, size: file.size };
+    handle = undefined;
+  } else if (hint === "json") handle = undefined;
+  if (workspace.current !== "text") document.activeElement.blur();
+  const opened = family === "text"
+    ? await replaceDocument(ext === "wordlite" ? "load" : "open", file, ext, handle, data)
+    : await workspace.open(family, file, ext, handle, data);
+  if (opened && copy) notify("文件内容为 " + ext.toUpperCase() + "，已作为副本打开");
+  return opened;
 }
 function saveCurrent(as) {
   const mode = as ? "save-as" : "write";

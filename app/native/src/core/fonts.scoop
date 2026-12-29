@@ -70,7 +70,7 @@ internal fun familyLabel(name: String): String = when (name) {
     else -> name
 }
 
-internal fun officeFonts(doc: Story): SkiaFonts {
+internal fun officeFonts(doc: Story? = None): SkiaFonts {
     val requests = ArrayList<PlatformFontRequest>()
     for (base in fontRequests())
         requests.add(base)
@@ -84,22 +84,33 @@ internal fun officeFonts(doc: Story): SkiaFonts {
         }
     }
     val other = ArrayList<FontEntry>()
-    if (doc.paper.decor?.title != None) {
-        documentFonts(doc)
-            .use { archive ->
-                for (entry in archive.pack.entries)
-                    if (!entry.fallback && entry.family != "sans-serif") other.add(entry)
+    when (doc) {
+        case Some(val story) -> {
+            if (story.paper.decor?.title != None) {
+                // Resolve substitutes once, after the full system catalog is known.
+                documentFonts(story, resolve = { entries -> entries })
+                    .use { archive ->
+                        for (entry in archive.pack.entries)
+                            if (!entry.fallback && entry.family != "sans-serif") other.add(entry)
+                    }
             }
+        }
+
+        case None -> Unit
     }
     try {
         return openPlatformFonts(
             requests.toArray(),
             MissingGlyphPolicy.Placeholder,
-            other.toArray()
+            other.toArray(),
+            resolve = ::documentFontEntries
         )
     } catch (_: Exception) {
         // An unreadable optional system collection must not block startup.
-        return documentFonts(doc)
+        return when (doc) {
+            case Some(val story) -> documentFonts(story)
+            case None -> defaultDocumentFonts()
+        }
     }
 }
 

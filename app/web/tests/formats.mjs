@@ -12,10 +12,13 @@ export async function checkFormats(run, base) {
   };
   const open = (data, ext) => JSON.parse(run("panelOpen", ext, [], data).source);
 
+  assert.throws(() => run("inspect", "docx", [], new Uint8Array([80, 75, 3, 4])));
   for (const ext of ["docx", "odt", "doc", "wps"]) {
     run("new");
     run("type", "文字与表格 2026");
     const data = run("export", ext).bytes;
+    assert.equal(run("inspect", "xlsx", [], data).source, ext);
+    assert.equal(run("inspect", "", [], data).source, ext);
     run("new");
     const state = run("open", ext, [], data);
     const pages = run("paginate", "", [0, state.generation]);

@@ -1,5 +1,7 @@
 package scoop.office.app
 
+import scoop.office.format.inspectOfficeInput
+import scoop.office.format.officePayload
 import scoop.document.editor.*
 import scoop.document.layout.emptyDocumentLayout
 import scoop.json.Json
@@ -35,20 +37,24 @@ private fun sendBox(kind: Int, page: Long, r: LayoutRect) {
  * carry a generation so scrolling cannot paint a page from a previous edit. */
 internal class WebEditor {
     private val pack = fontPack(
-        [
-            FontEntry("sans-serif", incoming(2)),
-            FontEntry("DejaVu Sans", incoming(3)),
-            FontEntry("DejaVu Serif", incoming(4)),
-            FontEntry("DejaVu Sans Mono", incoming(5))
-        ]
+        documentFontEntries(
+            [
+                FontEntry("sans-serif", incoming(2)),
+                FontEntry("DejaVu Sans", incoming(3)),
+                FontEntry("DejaVu Serif", incoming(4)),
+                FontEntry("DejaVu Sans Mono", incoming(5))
+            ]
+        )
     )
-    private val studio: Studio = Studio(Some(pack))
+    private val studio: Studio = Studio(Some(pack), decodeExtra = ::officePicture)
     private val pages: WebPages = WebPages(studio)
     private val panels = Panels()
     private val jobs = WordRequests()
     private var actions: Actions = Actions(officeEditor(sample()), Some(studio.layout))
     private val editor: Editor get() = actions.editor
     private var generation = 1
+    private var sectionWidth = 0.0
+    private var sectionHeight = 0.0
 
     fun close() {
         studio.close()
@@ -56,11 +62,29 @@ internal class WebEditor {
 
     private fun open(doc: Story, source: String? = None) {
         // Validate before replacing the current editor and its undo history.
-        if (doc.paper.width > 3000.0 || doc.paper.height > 3000.0)
+        var width = 0.0
+        var height = 0.0
+        for (rule in doc.formats) {
+            val decoration = rule.section ?: continue
+            val page = decoration.page ?: continue
+            if (page.width > width) width = page.width
+            if (page.height > height) height = page.height
+        }
+        if (doc.paper.width >
+            3000.0 ||
+            doc.paper.height >
+            3000.0 ||
+            width >
+            3000.0 ||
+            height >
+            3000.0
+        )
             throw IllegalArgumentException(Some("此页面超出浏览器栅格尺寸限制"))
         val next = officeEditor(doc)
         if (source != None) next.loadCollaboration(source!!, Some(studio.layout))
         jobs.reset()
+        sectionWidth = width
+        sectionHeight = height
         actions = Actions(next, Some(studio.layout))
         pages.reset(true)
         generation += 1
@@ -77,7 +101,7 @@ internal class WebEditor {
             case None -> Unit
         }
         boxes(book, editor.range)
-        reply(10, book.story.paper.margin.toString())
+        reply(10, book.paperAt(page).margin.toString())
         editor
             .contributions
             .presence(book, maxSize(0L, page - 2L), page + 3L) { tone, name, cursor, index, box ->
@@ -114,7 +138,11 @@ internal class WebEditor {
         @Unsafe {
             state(
                 generation, editor.doc.input.text.charLength.toInt(),
-                paper.width, paper.height, wordPointSize(style) / 0.75,
+                if (paper.width > sectionWidth) paper.width else sectionWidth,
+                if (paper.height > sectionHeight) paper.height else sectionHeight, wordPointSize(
+                    style
+                ) /
+                    0.75,
                 if (style.font.weight >= 600) 1 else 0,
                 if (style.font.slant == Slant.Italic) 1 else 0,
                 (style.paintId and 2147483647L).toInt(), (if (editor.tracking) 1 else 0) +
@@ -134,13 +162,19 @@ internal class WebEditor {
         val before = e.documentVersion
         when (command) {
             case 0 -> Unit
-            case 1 ->
-                open(
-                    importDocument(
-                        officeText(incoming(0), if (text == "") "docx" else text),
-                        Some(studio.layout)
-                    )
-                )
+
+            case 1 -> {
+                val ext = if (text == "") "docx" else text
+                val doc = officeText(officePayload(incoming(0)), ext)
+                open(importDocument(doc, Some(studio.layout)))
+                if ((ext == "doc" || ext == "wps") && hasDrawingPlaceholder(doc))
+                    reply(3, "partial")
+            }
+
+            case 40 -> {
+                reply(3, inspectOfficeInput(incoming(0), text).format)
+                return
+            }
 
             case 2 -> {
                 reply(4, e.saveHistory.currentPoint.id.toString())

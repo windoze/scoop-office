@@ -28,7 +28,7 @@ internal fun Studio.screen(
     limit: Int = 0,
     marks: Array<scoop.document.editing.SourceMark> = []
 ) {
-    val p = book.story.paper
+    val p = book.canvasPaper
     // Keep very large custom paper sizes within a bounded frame budget.
     val scale = if (p.width * p.height > 1500000.0) 1 else 2
     val w = p.width.toInt() * scale

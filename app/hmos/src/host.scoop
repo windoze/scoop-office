@@ -6,7 +6,11 @@ import scoop.window.*
 /** The generated desktop host connects one scene per native window. */
 internal class AppScene : Closeable {
     private val state = WindowStart(wordExample(true))
-    val content = UiHost(onRootError = { _, error -> throw error }) { ui, active, event ->
+    val content = UiHost(onRootError = { _, error -> state.recoverOpen(error) }) {
+        ui,
+        active,
+        event
+        ->
         when (event) {
             case SceneConnected(val target) ->
                 state

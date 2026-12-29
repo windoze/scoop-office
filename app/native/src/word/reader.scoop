@@ -24,8 +24,12 @@ internal class Reader(
     fun advance(next: Book, repaint: Boolean = true) {
         if (!sameStory(current.story, next.story))
             throw IllegalStateException(Some("wrong document"))
-        val paper = next.story.paper
-        if (next.layout.extendsPrefix(current.layout) &&
+        val paper = next.canvasPaper
+        if (records.size.width ==
+            paper.width &&
+            records.size.height ==
+            paper.height &&
+            next.layout.extendsPrefix(current.layout) &&
             !paper.header.contains("{PAGEREF:") &&
             !paper.footer.contains("{PAGEREF:")
         ) {
@@ -44,7 +48,7 @@ internal class Reader(
     }
     private fun makePages(book: Book): ReadOnlyPages = ReadOnlyPages(
         book.layout,
-        Size(book.story.paper.width, book.story.paper.height)
+        Size(book.canvasPaper.width, book.canvasPaper.height)
     ) { canvas, number -> studio.sheet(canvas, book, number, None, None, true) }
     val start: Position get() = anchor
     val end: Position get() = cursor
@@ -83,7 +87,7 @@ internal class Reader(
                         Rect(
                             view.x,
                             view.y,
-                            book.story.paper.width * view.scale,
+                            book.canvasPaper.width * view.scale,
                             view.viewport.extent
                         )
                     )
@@ -97,7 +101,7 @@ internal class Reader(
                             Rect(
                                 0.0,
                                 0.0,
-                                book.story.paper.width * view.scale,
+                                book.canvasPaper.width * view.scale,
                                 view.viewport.extent
                             )
                         )

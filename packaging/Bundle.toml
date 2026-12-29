@@ -14,6 +14,16 @@ from = "Lucide-LICENSE.txt"
 to = "licenses/Lucide-LICENSE.txt"
 kind = "resource"
 
+[[bundle.files]]
+from = "LICENSE-Liberation.txt"
+to = "licenses/LICENSE-Liberation.txt"
+kind = "resource"
+
+[[bundle.files]]
+from = "LICENSE-Carlito.txt"
+to = "licenses/LICENSE-Carlito.txt"
+kind = "resource"
+
 [bundle.macos]
 formats = ["app"]
 

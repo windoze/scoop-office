@@ -45,7 +45,7 @@ internal class FilePages(
                         .use { owner -> checkOpening(WordLayout(owner), doc, { stopping.load() }) }
                     opened = Some(doc)
                 } else {
-                    Studio(platform = Some(faces), ownsFaces = false)
+                    Studio(decodeExtra = ::officePicture, platform = Some(faces), ownsFaces = false)
                         .use { studio ->
                             val control = WorkControl({ stopping.load() })
                             val book = WordLayout(studio.layout)

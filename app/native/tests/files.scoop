@@ -1,5 +1,7 @@
 package scoop.office.app
 
+import scoop.office.format.inspectOfficeInput
+import scoop.office.format.officePayload
 import scoop.document.editor.*
 import scoop.collections.*
 import scoop.office.*
@@ -9,6 +11,64 @@ import scoop.test.*
 
 @Test
 private class NativeFiles {
+    @Test
+    fun contentDeterminesTheParserAndMismatchesHaveNoOriginalWriteTarget() {
+        val word = WordEdits(wordExample(true)).editor
+        word.type("测试")
+        val docx = exportDocument(word.doc)
+        val input = inspectOfficeInput(docx, "doc")
+        assertEquals("docx", input.format)
+        assertEquals("docx", inspectOfficeInput(docx, "wps").format)
+        assertEquals("docx", input.openWorkspace("doc").copyFormat)
+        assertEquals("", inspectOfficeInput(docx, "DOCX").openWorkspace("DOCX").copyFormat)
+        assertEquals("无后缀 - 副本.docx", officeCopyName("无后缀", "docx"))
+        val book = OfficeFile.Workbook(sheetExample(false))
+        val deck = OfficeFile.Presentation(slidesExample(false))
+        for (format in ["xls", "xlsx", "ods"]) {
+            val file = inspectOfficeInput(writeOffice(book, format), "docx")
+            assertEquals(format, file.format)
+            when (file.openWorkspace("docx").model) {
+                case Workbook(_) -> Unit
+                case _ -> throw IllegalStateException(Some("wrong family"))
+            }
+        }
+        // Without ET-specific records, the binary payload is a normal BIFF workbook.
+        val et = writeOffice(book, "et")
+        assertEquals("xls", inspectOfficeInput(et, "doc").format)
+        assertEquals("et", inspectOfficeInput(et, "et").format)
+        for (format in ["ppt", "pptx", "odp"])
+            assertEquals(format, inspectOfficeInput(writeOffice(deck, format), "xls").format)
+        for (format in ["odt", "doc", "wps"])
+            assertEquals(format, inspectOfficeInput(exportText(word.doc, format), "").format)
+        val native = writeWorkspace(book, workbookSuffix, OfficePosition())
+        assertEquals(workbookSuffix, inspectOfficeInput(native, "pptx").format)
+        assertEquals(
+            collaborationSuffix,
+            inspectOfficeInput(word.saveCollaboration().toByteArray(), "doc").format
+        )
+        for (hint in ["json", collaborationSuffix])
+            assertFailsWith<IllegalArgumentException> {
+                inspectOfficeInput("{}".toByteArray(), hint)
+            }
+    }
+
+    @Test
+    fun onlyRecognizedTrailingStampsCanFollowAnIntactCompoundFile() {
+        val doc = exportText(wordExample(true), "doc")
+        fun append(stamp: String): Array<Byte> {
+            val suffix = stamp.toByteArray()
+            return Array<Byte>(doc.size + suffix.size) { i ->
+                if (i < doc.size) doc[i] else suffix[i - doc.size]
+            }
+        }
+        val signed = append("from wenku.baidu.com sign 20221228123456")
+        assertTrue(samePayload(doc, officePayload(signed)))
+        assertEquals("doc", inspectOfficeInput(signed, "docx").format)
+        val corrupt = append("from wenku.baidu.com sign 2022122812345X")
+        assertTrue(officePayload(corrupt) === corrupt)
+        assertFailsWith<IllegalArgumentException> { inspectOfficeInput(corrupt, "doc") }
+    }
+
     @Test
     fun exportPdfLeavesTheDocumentAndSavePointAlone() {
         assertEquals("预算.v2.pdf", officePdfName("预算.v2.XLSX"))

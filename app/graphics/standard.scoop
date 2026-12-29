@@ -1,0 +1,6 @@
+package scoop.office.app
+
+import scoop.document.editor.Studio
+import scoop.graphics.Image
+
+internal fun officePicture(studio: Studio, data: Array<Byte>): Image? = None

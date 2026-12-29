@@ -172,7 +172,7 @@ internal class WebPages(private val studio: Studio) {
                 if (y + ink!!.height > bottom) bottom = y + ink!!.height
             }
         }
-        val height = story.paper.height.toLong()
+        val height = book.canvasPaper.height.toLong()
         val from = maxSize(0L, top.toLong() - 3L)
         val until = minSize(height, bottom.toLong() + 4L)
         if (from >= until || until - from > height / 2L) return None

@@ -12,6 +12,25 @@ import scoop.text.layout.skia.SkiaFonts
 internal fun usePager(doc: Story): Boolean = (doc.formats.size >= 64L || doc.length >= 24576L) &&
     canStream(doc)
 
+// Measuring inline controls can replace the input without changing its
+// text. A caret in the new revision may bisect a UTF-8 character in the
+// previous one, particularly after undo or several edits in one frame.
+internal fun previousFocus(doc: Story, prior: Story, cursor: Position): Position? {
+    val previous = prior.input
+    val candidate = when (doc.edit) {
+        case Some(val edit) ->
+            if (edit.before ===
+                previous ||
+                (edit.before.stamp == previous.stamp && edit.before.text == previous.text)
+            )
+                Position(edit.cut.start)
+            else
+                cursor
+        case None -> cursor
+    }
+    return if (previous.index.isGrapheme(candidate.offset)) Some(candidate) else None
+}
+
 private class PageJob(val doc: Story, val through: Long) {
     val cancelled = AtomicBoolean(false)
 }
@@ -87,7 +106,7 @@ internal class BackgroundPages(private val faces: SkiaFonts) : Closeable {
         try {
             engine(faces)
                 .use { owned ->
-                    val pages = WordLayout(owned)
+                    var pages = WordLayout(owned)
                     while (true) {
                         val job = next() ?: break
                         val control = WorkControl({ job.cancelled.load() })
@@ -104,7 +123,9 @@ internal class BackgroundPages(private val faces: SkiaFonts) : Closeable {
                         } catch (error: LayoutException) {
                             if (error.kind != LayoutError.Cancelled)
                                 deliver(job, pages.unavailable(job.doc))
-                        } catch (_: IllegalArgumentException) {
+                        } catch (_: Exception) {
+                            // Keep the window's worker available to the next document.
+                            pages = WordLayout(owned)
                             deliver(job, pages.unavailable(job.doc))
                         }
                     }
@@ -360,7 +381,9 @@ internal class BackgroundPages(private val faces: SkiaFonts) : Closeable {
                         } catch (_: LayoutException) {
                             // A failed preview leaves the independent pager running.
                             completed(job, None)
-                        } catch (_: IllegalArgumentException) {
+                        } catch (_: Exception) {
+                            pages = None
+                            owner = None
                             completed(job, None)
                         }
                     }
@@ -418,15 +441,9 @@ internal class BackgroundPages(private val faces: SkiaFonts) : Closeable {
             case Some(val b) -> {
                 when (focus) {
                     case Some(val position) -> {
-                        val at = when (doc.edit) {
-                            case Some(val edit) ->
-                                if (edit.before === b.story.input)
-                                    Position(edit.cut.start)
-                                else
-                                    position
-                            case None -> position
-                        }
-                        priority = maxSize(through, (b.locate(at)?.page ?: 0L) + 2L)
+                        val at = previousFocus(doc, b.story, position)
+                        if (at != None)
+                            priority = maxSize(through, (b.locate(at!!)?.page ?: 0L) + 2L)
                     }
 
                     case None -> Unit

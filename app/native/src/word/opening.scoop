@@ -1,5 +1,6 @@
 package scoop.office.app
 
+import scoop.office.format.inspectOfficeInput
 import scoop.document.editor.*
 import scoop.office.*
 import scoop.platform.fs.Path
@@ -27,12 +28,17 @@ internal fun openOfficeDocument(path: Path, suffix: String, faces: SkiaFonts): O
 // OfficeIO creates the layout engine on its own thread and closes it before
 // publishing the result. Neither the live Studio nor its caches are shared.
 internal fun prepareOfficeFile(data: Array<Byte>, suffix: String, faces: SkiaFonts): OfficeResult {
-    if (suffix == collaborationSuffix)
+    val input = try {
+        inspectOfficeInput(data, suffix)
+    } catch (_: Exception) {
+        return OfficeResult.UnknownFormat
+    }
+    if (input.format == collaborationSuffix)
         return engine(faces)
             .use { layout ->
                 OfficeResult.Collaboration(readCollaboration(String.fromUtf8(data), layout))
             }
-    val source = readWorkspace(data, suffix)
+    val source = input.openWorkspace(suffix)
     val manuscript = when (source.model) {
         case Document(val doc) ->
             Some(engine(faces).use { layout -> WordEdits(importDocument(doc, Some(layout))) })

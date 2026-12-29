@@ -105,7 +105,8 @@ internal fun officeDropArea(
             return false
         }
         val path = paths[0L]
-        if (open(path)) return true
+        // Keep image insertion ahead of document identification. The latter
+        // can accept files with any extension and reads asynchronously.
         val name = path.fileName?.decodeUtf8Lossy()?.lowercaseAscii() ?: ""
         if (!(
             name.endsWith(".png") ||
@@ -114,6 +115,7 @@ internal fun officeDropArea(
                 name.endsWith(".webp")
         )
         ) {
+            if (open(path)) return true
             notify("不支持的文件格式")
             return false
         }

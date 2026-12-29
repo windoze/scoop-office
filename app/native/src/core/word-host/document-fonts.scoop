@@ -19,18 +19,42 @@ private fun officeFile(family: String, bold: Boolean, italic: Boolean): String {
         case "cambria" -> if (suffix == "") "Cambria.ttc" else "Cambria" + suffix + ".ttf"
         case "aptos" ->
             "Aptos" + (if (bold) "-Bold" else "") + (if (italic) "-Italic" else "") + ".ttf"
+        case "宋体" -> "Simsun.ttc"
+        case "simsun" -> "Simsun.ttc"
+        case "仿宋" -> "Fangsong.ttf"
+        case "fangsong" -> "Fangsong.ttf"
+        case "黑体" -> "SimHei.ttf"
+        case "simhei" -> "SimHei.ttf"
+        case "楷体" -> "Kaiti.ttf"
+        case "kaiti" -> "Kaiti.ttf"
+        case "微软雅黑" -> if (bold) "msyhbd.ttc" else "msyh.ttc"
+        case "microsoft yahei" -> if (bold) "msyhbd.ttc" else "msyh.ttc"
+        case "等线" -> if (bold) "Dengb.ttf" else "Deng.ttf"
         case "dengxian" -> if (bold) "Dengb.ttf" else "Deng.ttf"
         else -> ""
     }
 }
 
-internal fun documentFonts(doc: Story): SkiaFonts {
-    if (doc.paper.decor?.title == None) return openFonts()
+internal fun defaultDocumentFonts(
+    resolve: (Array<FontEntry>) -> Array<FontEntry> = ::documentFontEntries
+): SkiaFonts = openPlatformFonts(
+    fontRequests(),
+    MissingGlyphPolicy.Placeholder,
+    resolve = resolve
+)
+
+internal fun documentFonts(
+    doc: Story,
+    resolve: (Array<FontEntry>) -> Array<FontEntry> = ::documentFontEntries
+): SkiaFonts {
+    if (doc.paper.decor?.title == None) return defaultDocumentFonts(resolve)
     val requests = ArrayList<PlatformFontRequest>()
     for (base in fontRequests())
         requests.add(base)
     val seen = HashMap<String, Boolean>()
     val additional = ArrayList<FontEntry>()
+    val loaded = HashMap<String, Array<Byte>>()
+    val registered = HashMap<String, Boolean>()
     val local = "/Applications/Microsoft Word.app/Contents/Resources/DFonts/"
     for (run in doc.input.runs) {
         val style = run.style
@@ -43,14 +67,20 @@ internal fun documentFonts(doc: Story): SkiaFonts {
             seen[key] = true
             val filename = officeFile(family, bold, italic)
             if (filename != "") {
-                val path = Path.fromString(local + filename)
-                if (path.exists()) {
-                    try {
-                        additional.add(FontEntry(family, path.readAllBytes()))
+                // Several weights and aliases can share one large CJK collection.
+                val id = family + "/" + filename
+                if (registered[id] == Some(true)) continue
+                try {
+                    val path = Path.fromString(local + filename)
+                    if (path.exists()) {
+                        val data = loaded[filename] ?: path.readAllBytes()
+                        loaded[filename] = data
+                        registered[id] = true
+                        additional.add(FontEntry(family, data))
                         continue
-                    } catch (_: Exception) {
-                        // A sandboxed host can still request the installed system family.
                     }
+                } catch (_: Exception) {
+                    // A sandboxed host can still request the installed system family.
                 }
             }
             requests
@@ -63,9 +93,15 @@ internal fun documentFonts(doc: Story): SkiaFonts {
                 )
         }
     }
-    return openPlatformFonts(
-        requests.toArray(),
-        MissingGlyphPolicy.Placeholder,
-        additional.toArray()
-    )
+    try {
+        return openPlatformFonts(
+            requests.toArray(),
+            MissingGlyphPolicy.Placeholder,
+            additional.toArray(),
+            resolve = resolve
+        )
+    } catch (_: Exception) {
+        // Optional fonts can be unavailable or unreadable on another machine.
+        return defaultDocumentFonts(resolve)
+    }
 }

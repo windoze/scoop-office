@@ -71,7 +71,8 @@ internal class DocumentWindow(val window: Window, val start: WindowStart, var na
     fun destroy() {
         if (closing) return
         closing = true
-        if (ui?.isClosed == Some(false)) ui!!.close()
+        val view = owner?.ui ?: ui
+        if (view?.isClosed == Some(false)) view!!.close()
         window.requestDestroy()
     }
 }
@@ -90,6 +91,15 @@ private class DocumentWindows(
     private var launched = false
     private var quitting = false
     private var focused: WindowId? = None
+
+    fun rootError(id: WindowId, error: Throwable) {
+        for (doc in windows)
+            if (!doc.closing && doc.window.id == id) {
+                doc.start.recoverOpen(error)
+                return
+            }
+        throw error
+    }
 
     private fun refresh() {
         for (entry in windows)
@@ -362,7 +372,13 @@ internal fun runDesktop(
     DocumentWindows(caption, initialStory, mount)
         .use { documents ->
             context(officeTheme) {
-                UiHost { host, active, event -> documents.dispatch(host, active, event) }
+                UiHost(onRootError = { id, error -> documents.rootError(id, error) }) {
+                    host,
+                    active,
+                    event
+                    ->
+                    documents.dispatch(host, active, event)
+                }
                     .use { host -> app.runWithAsyncio(host) }
             }
         }

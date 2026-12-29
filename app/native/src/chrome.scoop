@@ -256,10 +256,14 @@ private class SuiteChrome(private val props: Props<OfficeFrame>, scope: Componen
                         .label(frame.canvas, "松开打开文档", box.x + 52.0, 15.0, 14.0, Color.White, true)
                 }
         }
-        if (app.smoke)
+        val document = app.tab
+        if (app.smoke || document?.awaitingFrame == Some(true))
             context
                 .onFrameComplete { frame ->
-                    if (frame.submission == FrameSubmission.Accepted) app.frames += 1L
+                    if (frame.submission == FrameSubmission.Accepted) {
+                        if (app.smoke) app.frames += 1L
+                        if (document?.awaitingFrame == Some(true)) app.presented(document!!)
+                    }
                 }
     }
     private fun paint(c: Canvas, size: Size) {

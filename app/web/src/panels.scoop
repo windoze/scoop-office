@@ -1,5 +1,6 @@
 package scoop.office.app
 
+import scoop.office.format.officePayload
 import scoop.document.editor.Studio
 import scoop.office.*
 import scoop.office.editing.*
@@ -72,7 +73,7 @@ internal class Panels {
     private var deckPartner: WorkspacePartner? = None
 
     fun open(ext: String, data: Array<Byte>): String {
-        val file = readWorkspace(data, ext)
+        val file = readWorkspace(officePayload(data), ext)
         val source = Json.stringify(panelData(file.model, file.position))
         // A format-only caller may export immediately, without opening a
         // history panel. Retain media and opaque objects outside the JSON.

@@ -48,6 +48,7 @@ internal class WordNavigation(
     var top = 0.0
     var destination: Position? = None
     private var visible: Book? = None
+    val displayed: Book? get() = visible
     private var shared: ReadOnlyPages? = None
     var width = 0.0
     private val compactOpen = state(false)
@@ -120,7 +121,7 @@ internal class WordNavigation(
         shared = pages
         val rail = rail(size.width)
         this.top = top - 14.0
-        val paper = book.story.paper
+        val paper = book.canvasPaper
         val width = size.width - rail
         val maxScale = (width - 38.0) / paper.width
         val extent = max(0.0, size.height - top - statusHeight - 5.0)
@@ -166,7 +167,7 @@ internal class WordNavigation(
     fun preview(c: Canvas, size: Size, index: Long, active: Boolean) {
         val current = visible ?: return
         val source = current.backdrop ?: current
-        val paper = source.story.paper
+        val paper = source.paperAt(index)
         val scale = min((size.width - 16.0) / paper.width, (size.height - 32.0) / paper.height)
         if (scale <= 0.0) return
         val w = scale * paper.width
@@ -204,7 +205,7 @@ internal class WordNavigation(
             case None -> Unit
         }
         clearPreviews()
-        val paper = book.story.paper
+        val paper = book.canvasPaper
         val result = ReadOnlyPages(book.layout, Size(paper.width, paper.height), 8L) { c, i ->
             studio.sheet(c, book, i, None, None, true)
         }
@@ -215,7 +216,6 @@ internal class WordNavigation(
 
     fun background(c: Canvas, size: Size, view: Frame) {
         val rail = rail(size.width)
-        val paper = view.book.story.paper
         c.drawRect(Rect(rail, 0.0, size.width - rail, size.height), Paint(stageFace))
         val h = view.viewport.extent
         if (h > 0.0)
@@ -224,6 +224,7 @@ internal class WordNavigation(
                     layer.clipRect(Rect(rail, view.y - 3.0, size.width - rail, h + 7.0))
                     for (i in view.viewport.first..<view.viewport.limit) {
                         val y = view.screenTop(i)
+                        val paper = view.book.paperAt(i)
                         val w = paper.width * view.scale
                         val height = paper.height * view.scale
                         layer

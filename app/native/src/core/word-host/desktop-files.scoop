@@ -1,15 +1,15 @@
 package scoop.office.app
 
+import scoop.office.format.inspectOfficeInput
 import scoop.document.editor.*
 import scoop.office.*
 import scoop.platform.fs.*
 import scoop.text.*
 
 internal fun readDocument(path: Path): Story {
-    val name = path.decodeUtf8Lossy()
-    val ext = if (name.lowercaseAscii().endsWith(".wpt")) "wpt" else textFormat(name)
-    if (ext != "") return importDocument(officeText(path.readAllBytes(), ext))
-    return readStory(path.readText())
+    val source = inspectOfficeInput(path.readAllBytes(), textFormat(path.decodeUtf8Lossy()))
+    if (source.format == collaborationSuffix) return readStory(String.fromUtf8(source.bytes))
+    return importDocument(officeText(source.bytes, source.format))
 }
 
 internal fun loadDictionary(vocabulary: Vocabulary) {

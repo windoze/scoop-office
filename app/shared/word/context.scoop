@@ -68,7 +68,7 @@ private fun Book.contextHit(page: Long, point: LayoutPoint, selected: ByteRange)
         if (piece.repeated) continue
         for (obj in piece.fragment.objects) {
             if (!piece.rect(obj.rect).contains(point)) continue
-            val kind = story.objectKind(obj.key)
+            val kind = story.embedded(obj.key).kind
             val range = obj.source.plusBytes(piece.start)
             val target = if (kind == "math")
                 WordObject.Formula

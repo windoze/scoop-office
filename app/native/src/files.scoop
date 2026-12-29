@@ -26,8 +26,6 @@ internal val officeExtensions = [
 // editable format. Do not include them in the Save As filters.
 private val templateExtensions = ["wpt", "ett", "dpt"]
 
-internal const val collaborationSuffix = "wordlite"
-
 internal val officeNativeExtensions = [collaborationSuffix, workbookSuffix, presentationSuffix]
 
 internal val officeOpenExtensions = Array<String>(
@@ -81,10 +79,10 @@ internal fun officeKind(ext: String): Long {
     return -1L
 }
 
-internal fun officeCopyName(name: String, ext: String): String = name
-    .substring(0L, name.lastIndexOf('.')) +
-    " - 副本." +
-    officeDocumentFormat(ext)
+internal fun officeCopyName(name: String, ext: String): String {
+    val dot = name.lastIndexOf('.')
+    return (if (dot > 0L) name.substring(0L, dot) else name) + " - 副本." + officeDocumentFormat(ext)
+}
 
 internal fun officePdfName(name: String): String {
     val dot = name.lastIndexOf('.')
@@ -135,7 +133,7 @@ private fun saveOfficeBytes(bytes: Array<Byte>, path: Path, replace: Boolean) {
 internal enum OfficeResult {
     Opened(WorkspaceFile, WordEdits?), Collaboration(WordEdits), Written, Picture(
         Array<Byte>
-    ), ReadError(PlatformErrorKind), Failed
+    ), ReadError(PlatformErrorKind), UnknownFormat, Failed
 }
 
 /** The worker owns its entire result until join. UI resources never cross this boundary. */

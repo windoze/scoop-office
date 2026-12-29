@@ -1,0 +1,39 @@
+package scoop.office.app
+
+import scoop.office.*
+import scoop.office.docx.*
+import scoop.office.format.OfficeInput
+import scoop.text.*
+
+internal const val collaborationSuffix = "wordlite"
+
+// The binary DOC reader exposes unhandled drawing anchors as passive objects.
+// Saving them to DOC would flatten the placeholder into text.
+internal fun hasDrawingPlaceholder(doc: DocxDocument): Boolean {
+    fun missing(p: DocxParagraph): Boolean {
+        for (run in p.runs)
+            if (run.embedded?.kind == Some("drawing")) return true
+        return false
+    }
+    for (block in doc.blocks) {
+        when (block) {
+            case Paragraph(val p) -> if (missing(p)) return true
+
+            case Table(val t) -> {
+                for (row in t.rows)
+                    for (cell in row.cells)
+                        for (p in cell.paragraphs)
+                            if (missing(p)) return true
+            }
+        }
+    }
+    return false
+}
+
+internal fun OfficeInput.openWorkspace(hint: String): WorkspaceFile {
+    val file = readWorkspace(bytes, format)
+    return if (format == hint.lowercaseAscii())
+        file
+    else
+        file.{copyFormat: officeDocumentFormat(format)}
+}

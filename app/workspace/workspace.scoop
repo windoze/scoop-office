@@ -9,7 +9,8 @@ import scoop.text.*
 internal struct WorkspaceFile(
     val model: OfficeFile,
     val position: OfficePosition? = None,
-    val archive: WorkspaceHistory? = None
+    val archive: WorkspaceHistory? = None,
+    val copyFormat: String = ""
 )
 
 internal class WorkspaceHistory(val line: SnapshotHistory<WorkspaceFrame>, var name: String)

@@ -22,7 +22,7 @@
 
 桌面和网页可以互开 `.wordlite`、`.sheetlite` 和 `.slidelite`。这些格式保留署名、已提交的版本、引用和待提交修改。表格和演示还会记住选中的单元格或当前幻灯片。保存为 DOCX、XLSX、PPTX 等通用格式时，只写入当前稿。需要保留历史，请在关闭前通过「协作」保存或下载协作稿。
 
-桌面和网页都支持只读。文字工作区优先排版可见页，其余部分由后台任务继续处理。桌面使用系统字体，网页文字工作区内置 Noto Sans CJK SC、DejaVu Sans、DejaVu Serif 和 DejaVu Sans Mono。字体不同会影响换行和分页。网页还可以导入和下载 Word Lite 源文件、导出单页 PNG。可用 `?app=text`、`?app=sheet`、`?app=slide` 直达网页工作区，附加 `&readonly=1` 进入只读。
+桌面和网页都支持只读。文字工作区优先排版可见页，其余部分由后台任务继续处理。桌面优先使用文档指定的已安装字体。各端缺少 Times New Roman、Arial 或 Calibri 时，文字工作区分别使用 Liberation Serif、Liberation Sans 或 Carlito，保留文档原来的字体名。网页另带 Noto Sans CJK SC 和 DejaVu 系列。不同设备上的中文字体仍可能影响断行和分页。网页还可以导入和下载 Word Lite 源文件、导出单页 PNG。可用 `?app=text`、`?app=sheet`、`?app=slide` 直达网页工作区，附加 `&readonly=1` 进入只读。
 
 **请保留原件。** 保存会按模型重新生成文件，部分复杂样式、域、修订、嵌入对象和厂商扩展可能丢失。只处理可识别的 WPS 兼容格式，不执行宏或 ActiveX。浏览器显示下载请求并不代表文件已写入磁盘。会话保存在内存中，关闭前请保存。
 
@@ -100,6 +100,12 @@ scoop install scoop:scoop-bundle:0.1.1
 python3 scripts/native.py --bundle
 ```
 
+桌面版、网页版和命令行使用 [scoop.office.format](vendor/scoop-text/src/scoop.office.format/README.md) 根据内容选择解析器。无法确定格式时会报错。扩展名不匹配，或旧版 DOC 中存在无法完整读写的图形时，编辑器会打开副本，避免直接覆盖原文件。
+
+Word 97–2003 DOC 可以显示并另存正文中的浮动图片、文本框、直线和简单组合图，以及分节页脚里的页码框和装饰图片。保存为 DOC 时按编辑后的锚点重建 OfficeArt 索引。另存为 DOCX 时使用原始图片和 VML 图形。复杂绘图、分节和字体的兼容范围见 [DOC 读写说明](vendor/scoop-text/src/scoop.office.doc/README.md)。
+
+开发中的 TIFF、EMF 和 WMF 解码器来自相邻 `../scoop-ui` 仓库下的 `scoop.graphics.tiff` 和 `scoop.graphics.emf`。桌面构建可用 `--ui` 指定完整源码目录。仅有 Skia 头文件时，构建脚本会提示缺少这些解码器并继续使用标准图片格式。
+
 桌面版使用 `scoop.window` 0.1.13 或以上版本，另存为时可切换格式并自动更新扩展名。开发窗口库时可用 `python3 scripts/native.py --local-window --bundle` 直接编译相邻的 `../scoop-ui`。库在其他位置时加 `--ui 路径`。
 
 `--sample` 和 `--new` 接受 text、sheet、slides。`--convert` 支持同类 Office 格式互转和三种工作区导出 PDF，输出文件必须不存在。也可以从 `build/native-<target>` 直接启动程序。`--smoke` 会打开三个编辑器和只读视图，并测试第二个窗口的创建与关闭。
@@ -148,7 +154,7 @@ python3 -m http.server --directory build/web
 
 ## 界面资源
 
-桌面和网页使用同一组 [Lucide 图标](packaging/Lucide-LICENSE.txt)。源代码已包含生成后的路径，常规构建无需额外下载图标。需要更换图标时见 [生成脚本](scripts/lucide.cjs)。网页内置的 DejaVu 字体与[许可](app/web/fonts/LICENSE)一起存放。
+桌面和网页使用同一组 [Lucide 图标](packaging/Lucide-LICENSE.txt)。源代码已包含生成后的路径，常规构建无需额外下载图标。需要更换图标时见 [生成脚本](scripts/lucide.cjs)。文字工作区共用的[西文字体和许可](vendor/scoop-text/src/scoop.document.editor/src/fonts)随应用分发。网页内置的 DejaVu 字体与[许可](app/web/fonts/LICENSE)一起存放。
 
 ## 代码分层
 

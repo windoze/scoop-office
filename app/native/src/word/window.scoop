@@ -172,6 +172,7 @@ internal class WordPane(private val bridge: OfficeBridge, initial: WordEdits) : 
         ) { session.update(true) }
     }
     public override val history: SaveHistory get() = session.editor.saveHistory
+    val displayed: Book? get() = session.navigation.displayed
     val collaborationVersion: Long get() = session.editor.collaborationVersion
     val collaborationVisible: Boolean get() = session.collaboration.open
     val assistantVisible: Boolean get() = session.assistant.open
@@ -461,11 +462,11 @@ private class WordRoot(private val session: WordSession, scope: ComponentScope) 
                 case Text(val s) -> InlineKey.Text(s)
             }
             val item = doc.input.objects[i]
-            val kind = doc.objectKind(item.key)
-            if (kind == "badge")
+            val entry = doc.embedded(item.key)
+            if (entry.kind == "badge")
                 inlineView(key, element({ mount -> ReviewBadge(session, item.key, scope = mount) }))
             else {
-                val art = session.studio.art.resolve(kind, item.alternateText)
+                val art = session.studio.art.resolve(entry, item)
                 val view = element(
                     ArtProps(session.studio, art),
                     { props, mount -> ArtView(props, scope = mount) }
@@ -966,7 +967,7 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
                 val piece = view.book.pieces[index]
                 if (piece.repeated) continue
                 for (obj in piece.fragment.objects) {
-                    if (editor.doc.objectKind(obj.key) !=
+                    if (editor.doc.embedded(obj.key).kind !=
                         "math" ||
                         !piece.rect(obj.rect).contains(pt)
                     )
@@ -1329,22 +1330,26 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
             case Some(val pad) -> Some(FormulaPanel(pad, studio, width))
             case None -> None
         }
-        val selection = if ((
-            area!!.isFocusActive ||
-                (
-                    (finding || assistant.open || session.collaboration.open) &&
-                        editor.range.start <
-                        editor.range.end
-                )
-        ) &&
+        // Input can advance between layout and paint. Selections, IME spans
+        // and proofing marks belong to the text that produced them.
+        val current = layout.book.story.input.stamp == editor.doc.input.stamp
+        val selection = if (current &&
+            (
+                area!!.isFocusActive ||
+                    (
+                        (finding || assistant.open || session.collaboration.open) &&
+                            editor.range.start <
+                            editor.range.end
+                    )
+            ) &&
             input ===
             editor
         )
             Some(editor.selection)
         else
             None
-        val marks = session.actions.marks()
-        val mark = when (editor.marked) {
+        val marks = if (current) session.actions.marks() else []
+        val mark = when (if (current) editor.marked else None) {
             case Some(val v) -> Some(ByteRange(v.start, v.end))
             case None -> None
         }
@@ -1362,7 +1367,7 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
                                 .canvas
                                 .withState { c ->
                                     c.translate(0.0, layout.viewport.top(page) / layout.scale)
-                                    val paper = layout.book.story.paper
+                                    val paper = layout.book.paperAt(page)
                                     c.clipRect(Rect(0.0, 0.0, paper.width, paper.height))
                                     when (layout.book.backdrop) {
                                         case Some(val old) ->
@@ -1402,7 +1407,7 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
         scrolling!!.scene(context, layout)
         val revision = session.revision
         val p = editor.selection.cursor
-        val caret: LayoutRect? = when (layout.book.locate(p)) {
+        val caret: LayoutRect? = when (if (current) layout.book.locate(p) else None) {
             case Some(val piece) ->
                 if (piece.page >= layout.viewport.first && piece.page < layout.viewport.limit) {
                     when (piece.caret(p)) {
@@ -1437,7 +1442,7 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
                             layout,
                             width,
                             height,
-                            if (session.follow) Some(p.offset) else None
+                            if (current && session.follow) Some(p.offset) else None
                         )
                     if (autoFocus) {
                         autoFocus = false

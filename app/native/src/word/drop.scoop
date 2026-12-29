@@ -13,7 +13,7 @@ internal fun wordDropPosition(view: Frame, at: Point): Position? {
     if (at.y < view.y || at.y >= view.y + view.viewport.extent) return None
     val page = view.pageAt(at) ?: return None
     val point = view.point(at, page)
-    val paper = view.book.story.paper
+    val paper = view.book.paperAt(page)
     if (point.x < 0.0 || point.x >= paper.width || point.y < 0.0 || point.y >= paper.height)
         return None
     return view.book.hit(page, point)

@@ -1,13 +1,184 @@
 package scoop.office.app
 
 import scoop.document.editor.*
+import scoop.graphics.GraphicsException
+import scoop.graphics.Image
 import scoop.platform.concurrent.ConditionVariable
 import scoop.platform.concurrent.Mutex
 import scoop.test.*
 import scoop.text.*
+import scoop.text.layout.*
+import scoop.ui.Constraints
+import scoop.window.TextInputBatch
+import scoop.window.TextInputOperation
+import scoop.window.TextReplacement
 
 @Test
 private class WordOpeningTest {
+    @Test
+    fun picturesUsedByThumbnailsAreRetainedAndReleasedWithTheStudio() {
+        val seen = ArrayList<Image>()
+        Studio(
+            decodeExtra = { _, _ ->
+                val image = Image.fromRgba(1, 1, Array<Byte>(4L) { _ -> 255.toByte() })
+                seen.add(image)
+                Some(image)
+            }
+        )
+            .use { studio ->
+                val keys = [
+                    "AA==",
+                    "AQ==",
+                    "Ag==",
+                    "Aw==",
+                    "BA==",
+                    "BQ==",
+                    "Bg==",
+                    "Bw==",
+                    "CA==",
+                    "CQ=="
+                ]
+                for (_ in 0L..<2L)
+                    for (key in keys) {
+                        val _ = studio.picture(key)
+                    }
+                assertEquals(keys.size, seen.size)
+            }
+        for (image in seen)
+            assertTrue(image.isClosed)
+    }
+
+    @Test
+    fun nearlyFullWidthPictureKeepsBaselineInsideItsMeasuredBox() {
+        val original = LogicalSize(5274945.0 / 12700.0 * 4.0 / 3.0, 4243705.0 / 12700.0 * 4.0 / 3.0)
+        val width = 11906.0 / 20.0 * 4.0 / 3.0 - 240.0
+        Studio()
+            .use { studio ->
+                val kind = "image:" +
+                    original.inline.toString() +
+                    ":" +
+                    original.block.toString() +
+                    ":AA=="
+                val art = studio.art.resolve(kind, "")
+                val result = art.measure(Constraints(maxWidth = Some(width)))
+                assertTrue(result.size.width <= width && result.size.height < original.block)
+                assertEquals(Some(result.size.height), result.alphabeticBaseline)
+            }
+    }
+
+    @Test
+    fun damagedPicturesDoNotBreakLaterPagesOrRetryEveryFrame() {
+        val attempts = ArrayList<Long>()
+        Studio(
+            decodeExtra = { _, bytes ->
+                attempts.add(bytes.size)
+                throw GraphicsException("broken image")
+            }
+        )
+            .use { studio ->
+                val first = studio.picture("AQ==")
+                assertTrue(first === studio.picture("AQ=="))
+                assertEquals(1L, attempts.size)
+                assertTrue(first.width > 0 && first.height > 0)
+            }
+    }
+
+    @Test
+    fun previousPageUsesTheSpliceBeforeInsertionAndNeverSplitsACharacter() {
+        val editor = WordEdits(wordExample(true)).editor
+        editor.type("文字排版")
+        val old = editor.doc
+        val input = old.input
+        val measured = old.{input: plainParagraph(input.stamp, input.text, body)}
+        editor.move(Position(0L))
+        editor.type("验Q7")
+        val after = editor.doc
+        assertEquals(Some(Position(0L)), previousFocus(after, measured, Position(5L)))
+        assertEquals(None, previousFocus(after.{edit: None}, measured, Position(5L)))
+        assertEquals(None, previousFocus(after.{edit: None}, measured, Position(50L)))
+        assertEquals(Some(Position(6L)), previousFocus(after.{edit: None}, measured, Position(6L)))
+    }
+
+    @Test
+    fun firstKeystrokeBeforeChineseTextWithMeasuredInlineControl() {
+        Studio()
+            .use { studio ->
+                val editor = WordEdits(wordExample(false)).editor
+                val original = editor.doc
+                val input = original.input
+                val inline = input.objects[0L].{alignment: ObjectAlignment.Baseline(19.0)}
+                val measured = original.{
+                    input: resolvedParagraph(
+                        input.stamp, input.text,
+                        input.base, input.runs, [inline], input.style
+                    )
+                }
+                val old = Typesetter(studio.layout, measured).layout()
+                val key = TextInputOperation.Commit("a", TextReplacement.CurrentSelection)
+                editor.native(TextInputBatch(None, [key]), 1L)
+                val cursor = editor.selection.cursor
+                assertEquals(1L, cursor.offset)
+                assertFalse(input.index.isBoundary(cursor.offset))
+                assertTrue(old.locate(cursor)?.page == None)
+                val at = previousFocus(editor.doc, old.story, cursor)
+                assertEquals(Some(Position(0L)), at)
+                assertTrue(old.locate(at!!)?.page != None)
+                assertTrue(
+                    Typesetter(studio.layout, editor.doc).layout().locate(cursor)?.page != None
+                )
+                editor.undo()
+                assertEquals(input.text, editor.doc.input.text)
+            }
+    }
+
+    @Test
+    fun rapidImeChangesWhileThePreviousPageIsVisible() {
+        Studio()
+            .use { studio ->
+                val editor = WordEdits(wordExample(true)).editor
+                editor.type("中文输入测试")
+                val prior = Typesetter(studio.layout, editor.doc).layout()
+                val target = TextReplacement.CurrentSelection
+                for (at in [3L, 9L, 0L, 6L]) {
+                    editor.move(Position(at))
+                    editor
+                        .native(
+                            TextInputBatch(None, [TextInputOperation.Preedit("z", None, target)]),
+                            1L
+                        )
+                    editor
+                        .native(
+                            TextInputBatch(None, [TextInputOperation.Preedit("zh", None, target)]),
+                            2L
+                        )
+                    val cursor = editor.selection.cursor
+                    assertEquals(at + 2L, cursor.offset)
+                    assertTrue(prior.locate(cursor)?.page == None)
+                    assertEquals(None, previousFocus(editor.doc, prior.story, cursor))
+                    editor
+                        .native(TextInputBatch(None, [TextInputOperation.Commit("中", target)]), 3L)
+                    assertEquals(at + 3L, editor.selection.cursor.offset)
+                    editor.undo()
+                    assertEquals("中文输入测试", editor.doc.text())
+                }
+            }
+    }
+
+    @Test
+    fun invalidOrIncompatibleBytesReportAnOpenFailure() {
+        Studio()
+            .use { studio ->
+                for (
+                    bytes in ["%PDF-1.7".toByteArray(), "PK".toByteArray(), "unknown".toByteArray()]
+                ) {
+                    when (open(studio, bytes, "doc")) {
+                        case UnknownFormat -> Unit
+                        case _ -> throw IllegalStateException(Some("unknown file was accepted"))
+                    }
+                }
+            }
+    }
+
     @Test
     fun firstDeliveryReplacesLoadingInBothModesAndNextEditKeepsTheOldPage() {
         val lock = Mutex()
@@ -106,7 +277,7 @@ private class WordOpeningTest {
                     assertEquals(text, item.editor.doc.text())
                 }
                 when (open(studio, "{".toByteArray(), collaborationSuffix)) {
-                    case Failed -> Unit
+                    case UnknownFormat -> Unit
                     case _ -> throw IllegalStateException(Some("malformed archive accepted"))
                 }
             }

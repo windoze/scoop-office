@@ -343,12 +343,12 @@ export function createWorkspace({ notify, ask, call, status, focus, reading, wor
       sample: !blank, model: families[k].example(blank), undo: [], redo: [] };
   }
   const canReplace = k => !dirty(k) || confirm("当前" + families[k].label + "的更改尚未保存，继续打开会丢失更改。继续吗？");
-  async function open(k, file, ext, handle) {
+  async function open(k, file, ext, handle, data) {
     if (busy || !canReplace(k)) return false;
     busy = true;
     status();
     try {
-      const value = await call("panelOpen", ext, [], new Uint8Array(await file.arrayBuffer()));
+      const value = await call("panelOpen", ext, [], data ?? new Uint8Array(await file.arrayBuffer()));
       const model = JSON.parse(value.source);
       show(k, { target: fileTarget(handle, file, ext), name: documentName(file, ext), format: documentFormat(ext), model, media: value.media, undo: [], redo: [] });
       return true;

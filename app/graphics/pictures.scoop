@@ -1,0 +1,23 @@
+package scoop.office.app
+
+import scoop.document.editor.Studio
+import scoop.graphics.*
+import scoop.graphics.tiff.*
+import scoop.graphics.emf.*
+
+// Keep the original bytes in the document. Decoded images belong to the
+// rendering Studio, including those used by the thumbnails and PDF output.
+internal fun officePicture(studio: Studio, data: Array<Byte>): Image? {
+    if (isTiff(data)) return Some(decodeTiff(data))
+    if (!isEmf(data) && !isWmf(data)) return None
+    val paint: (Canvas, String, Point, Double, Color) -> Unit = {
+        canvas,
+        text,
+        point,
+        size,
+        color
+        ->
+        studio.label(canvas, text, point.x, point.y - size, size, color)
+    }
+    return Some(if (isEmf(data)) decodeEmf(data, paint) else decodeWmf(data, paint))
+}

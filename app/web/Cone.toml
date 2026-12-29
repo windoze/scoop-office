@@ -3,7 +3,7 @@ schema = 1
 [cone]
 group = "scoop"
 name = "scoop-office"
-version = "0.5.0"
+version = "0.6.0"
 kind = "executable"
 supported-targets = ["wasm32-unknown-wasmgc"]
 

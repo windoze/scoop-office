@@ -1,0 +1,38 @@
+package scoop.office.app
+
+import scoop.test.*
+import scoop.text.*
+import scoop.window.*
+
+@Test
+private class WordMenuCommandsTest {
+    @Test
+    fun editingAndReadingFollowSelectionAndHistory() {
+        val e = WordEdits(wordExample(true)).editor
+        assertEquals(TextCommandAvailability(paste = true), e.textCommands(true))
+        assertEquals(TextCommandAvailability(), e.textCommands(false))
+        e.type("正文")
+        assertEquals(
+            TextCommandAvailability(paste = true, selectAll = true, undo = true),
+            e.textCommands(true)
+        )
+        e.select(ByteRange(0L, e.doc.length))
+        assertEquals(
+            TextCommandAvailability(
+                cut = true,
+                copy = true,
+                paste = true,
+                selectAll = true,
+                undo = true,
+                deleteSelection = true
+            ),
+            e.textCommands(true)
+        )
+        assertEquals(TextCommandAvailability(copy = true, selectAll = true), e.textCommands(false))
+        e.undo()
+        assertEquals(TextCommandAvailability(paste = true, redo = true), e.textCommands(true))
+        e.redo()
+        assertTrue(e.textCommands(true).undo)
+        assertFalse(e.textCommands(true).redo)
+    }
+}

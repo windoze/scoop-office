@@ -1,0 +1,29 @@
+package scoop.office.app
+
+import scoop.document.editor.Editor
+import scoop.text.ByteRange
+import scoop.window.*
+
+internal fun readingCommands(length: Long, selection: ByteRange): TextCommandAvailability =
+    TextCommandAvailability(copy = selection.start < selection.end, selectAll = length > 0L)
+
+internal fun Editor.textCommands(editable: Boolean): TextCommandAvailability {
+    val commands = readingCommands(doc.length, range)
+    if (!editable) return commands
+    return commands.{
+        cut: commands.copy,
+        paste: true,
+        deleteSelection: commands.copy,
+        undo: canUndo,
+        redo: canRedo
+    }
+}
+
+// The native backend can send either a menu command or the original key event.
+internal fun KeyEvent.selectAllKey(): Boolean = state ==
+    ElementState.Pressed &&
+    !synthetic &&
+    !modifiers.alt &&
+    !modifiers.shift &&
+    (modifiers.control || modifiers.superKey) &&
+    (logicalKey == LogicalKey.Character("a") || logicalKey == LogicalKey.Character("A"))

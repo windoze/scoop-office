@@ -1,6 +1,10 @@
 package scoop.office.app
 
+import scoop.collections.*
 import scoop.document.editor.*
+import scoop.platform.fs.Path
+import scoop.platform.system.OperatingSystem
+import scoop.platform.system.operatingSystem
 import scoop.ui.*
 import scoop.window.*
 import scoop.window.asyncio.runWithAsyncio
@@ -52,32 +56,314 @@ internal fun officeControls(window: Window): OfficeFrameControls? {
     return if (mode == TitleMode.Standard) None else Some(SystemFrame(mode))
 }
 
+internal class DocumentWindow(val window: Window, val start: WindowStart, var name: String) {
+    var owner: Desktop? = None
+    var ui: UiWindow? = None
+    var closing = false
+
+    fun focus() {
+        if (closing) return
+        window.requestMinimized(false)
+        window.setVisible(true)
+        window.requestFocus()
+    }
+
+    fun destroy() {
+        if (closing) return
+        closing = true
+        if (ui?.isClosed == Some(false)) ui!!.close()
+        window.requestDestroy()
+    }
+}
+
+/** Windows share the native event loop. Editors, undo stacks and file pickers
+ * have the lifetime of their own window, including during application quit. */
+private class DocumentWindows(
+    private val caption: String,
+    private val initial: Story,
+    private val mount: (Desktop, ActiveApplication) -> Unit
+) : Closeable {
+    private val windows = ArrayList<DocumentWindow>()
+    private val pending = ArrayList<(Desktop) -> Unit>()
+    private val requestedFiles = ArrayList<Path>()
+    private var recent = OfficeRecentDocuments()
+    private var launched = false
+    private var quitting = false
+    private var focused: WindowId? = None
+
+    private fun refresh() {
+        for (entry in windows)
+            if (!entry.closing) entry.owner?.refresh()
+    }
+
+    private fun inUse(name: String): Boolean {
+        for (doc in windows)
+            if (doc.name == name || doc.name == "• " + name) return true
+        return false
+    }
+
+    private fun uniqueName(base: String, ext: String): String {
+        var name = base + ext
+        var number = 1L
+        while (inUse(name)) {
+            number += 1L
+            name = base + " " + number.toString() + ext
+        }
+        return name
+    }
+
+    // A save-as keeps the old path until the write succeeds. Reserve both
+    // paths so that another window cannot open or replace the pending file.
+    private fun fileInUse(requester: DocumentWindow?, path: Path, opening: Boolean): Boolean {
+        val target = officeAbsolutePath(path).normalizeLexically()
+        for (doc in windows) {
+            if (doc.closing || (!opening && Some(doc.window.id) == requester?.window?.id)) continue
+            val owner = doc.owner ?: continue
+            if (owner.currentFile?.normalizeLexically() ==
+                Some(target) ||
+                owner.pendingFile?.normalizeLexically() ==
+                Some(target)
+            ) {
+                if (opening) {
+                    doc.focus()
+                    if (owner.currentFile?.normalizeLexically() == Some(target))
+                        recent.record(target)
+                }
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun requestFile(path: Path) {
+        if (!quitting && !requestedFiles.contains(path)) requestedFiles.add(path)
+    }
+
+    // Finder may deliver several paths while the first window is still loading fonts.
+    // Let that window mount first so it can open the first file in place.
+    private fun openRequestedFiles(host: UiHost, active: ActiveApplication) {
+        while (!quitting && requestedFiles.size > 0L) {
+            for (doc in windows)
+                if (!doc.closing && doc.owner?.window?.id == None) return
+            val path = requestedFiles.removeAt(0L)
+            if (fileInUse(None, path, true)) continue
+            var reused = false
+            for (doc in windows) {
+                val owner = doc.owner ?: continue
+                if (!doc.closing && owner.openAtHome(path)) {
+                    doc.focus()
+                    reused = true
+                    break
+                }
+            }
+            if (!reused)
+                create(host, active) { desktop, _ -> mountSuite(desktop, false, false).open(path) }
+        }
+    }
+
+    private fun create(
+        host: UiHost,
+        active: ActiveApplication,
+        start: (Desktop, ActiveApplication) -> Unit
+    ) {
+        val label = caption
+        val window = active
+            .createWindow(
+                windowAttributes {
+                    title = label
+                    size = WindowSize(1280.0, 840.0)
+                    // The initial Metal layer has no drawable yet.
+                    transparent = operatingSystem == OperatingSystem.Darwin
+                    if (active.desktopCapabilities().frame.extendedContent) officeFrame()
+                }
+            )
+        val doc = DocumentWindow(window, WindowStart(initial), caption)
+        val launch = OfficeLaunch(caption, windows.size == 0L)
+        windows.add(doc)
+        doc.ui = host.attach(window, { scope -> OfficeLaunchRoot(launch, scope) })
+        doc
+            .start
+            .connect(host, active, window, OfficeShell(window)) { owner, app ->
+                doc.owner = Some(owner)
+                owner.ui = doc.ui
+                owner.mountRoot = { create -> launch.show(component(create)) }
+                owner.openWindow = { init ->
+                    if (!quitting) {
+                        pending.add(init)
+                        owner.wake()
+                    }
+                    true
+                }
+                owner.fileInUse = { path, opening -> fileInUse(Some(doc), path, opening) }
+                owner.documentUnavailable = { recent.reload() }
+                owner.documentUsed = { path -> recent.record(path) }
+                owner.titleChanged = { name ->
+                    if (doc.name != name) {
+                        doc.name = name
+                        refresh()
+                    }
+                }
+                owner.suggestName = { base, ext -> uniqueName(base, ext) }
+                owner.closeCancelled = { quitting = false }
+                owner.closeWindow = { _ -> doc.destroy() }
+                owner.quit = { quit() }
+                if (operatingSystem == OperatingSystem.Darwin)
+                    owner.menu = { content, state ->
+                        officeMacMenu(content, state, doc, windows.toArray(), recent)
+                    }
+                start(owner, app)
+                refresh()
+            }
+    }
+
+    private fun applicationCommand(host: UiHost, active: ActiveApplication, id: String) {
+        if (id == "quit") {
+            if (windows.size == 0L) active.requestExit() else quit()
+            return
+        }
+        if (quitting) return
+        create(host, active) { owner, _ ->
+            val suite = mountSuite(owner, false, false)
+            if (id != "new") suite.command(id)
+        }
+    }
+
+    private fun quit() {
+        if (quitting) return
+        quitting = true
+        closeNext()
+    }
+
+    private fun closeNext() {
+        if (!quitting || windows.size == 0L) return
+        var selected = windows[windows.size - 1L]
+        for (doc in windows) {
+            if (doc.closing) return
+            if (Some(doc.window.id) == focused) selected = doc
+        }
+        val owner = selected.owner
+        when (owner) {
+            case Some(val desktop) -> {
+                selected.focus()
+                desktop.closeRequested()
+            }
+
+            case None -> selected.destroy()
+        }
+    }
+
+    fun dispatch(host: UiHost, active: ActiveApplication, event: ApplicationEvent) {
+        when (event) {
+            case Resumed ->
+                if (!launched) {
+                    launched = true
+                    recent = officeRecentDocuments(active)
+                    if (operatingSystem == OperatingSystem.Darwin) {
+                        recent.open = { path -> requestFile(path) }
+                        recent.reload()
+                        val _ = host
+                            .attachApplication(active) { scope ->
+                                OfficeApplicationMenu(
+                                    { id -> applicationCommand(host, active, id) },
+                                    recent,
+                                    scope
+                                )
+                            }
+                    }
+                    create(host, active, mount)
+                }
+
+            case ReopenRequested(_) -> {
+                recent.reload()
+                // A minimized window still owns its document. Let AppKit restore it.
+                if (windows.size == 0L && pending.size == 0L && requestedFiles.size == 0L)
+                    applicationCommand(host, active, "new")
+            }
+
+            case OpenFileRequested(val path) -> requestFile(path)
+
+            case ExitRequested(_) -> if (windows.size == 0L) active.requestExit() else quit()
+
+            case Window(val id, val value) -> {
+                for (i in 0L..<windows.size) {
+                    val doc = windows[i]
+                    if (doc.window.id != id) continue
+                    when (value) {
+                        case Destroyed -> {
+                            windows.removeAt(i)
+                            if (focused == Some(id)) focused = None
+                            doc.start.close()
+                            refresh()
+                            if (quitting && windows.size == 0L)
+                                active.requestExit()
+                            else
+                                closeNext()
+                            return
+                        }
+
+                        case Focused(true) -> {
+                            focused = Some(id)
+                            if (operatingSystem == OperatingSystem.Darwin) recent.reload()
+                        }
+
+                        case CloseRequested -> {
+                            if (quitting || doc.closing) return
+                            if (doc.owner?.window?.id == None) {
+                                doc.destroy()
+                                return
+                            }
+                        }
+
+                        else -> Unit
+                    }
+                    if (!doc.closing) doc.start.dispatch(active, event)
+                    return
+                }
+            }
+
+            case AboutToWait -> {
+                for (doc in windows)
+                    if (!doc.closing) doc.start.dispatch(active, event)
+                while (pending.size > 0L) {
+                    val init = pending[0L]
+                    pending.removeAt(0L)
+                    if (!quitting) create(host, active) { desktop, _ -> init(desktop) }
+                }
+                openRequestedFiles(host, active)
+            }
+
+            else ->
+                for (doc in windows)
+                    if (!doc.closing) doc.start.dispatch(active, event)
+        }
+    }
+
+    public override fun close() {
+        for (doc in windows)
+            doc.start.close()
+    }
+}
+
 internal fun runDesktop(
     caption: String,
     initialStory: Story,
     mount: (Desktop, ActiveApplication) -> Unit
 ) {
-    WindowStart(initialStory)
-        .use { state ->
-            val app = Application(applicationOptions { lastWindowPolicy = LastWindowPolicy.Exit })
-            UiHost { host, active, event ->
-                when (event) {
-                    case Resumed ->
-                        if (!state.connected) {
-                            val window = active
-                                .createWindow(
-                                    windowAttributes {
-                                        title = caption
-                                        size = WindowSize(1280.0, 840.0)
-                                        if (active.desktopCapabilities().frame.extendedContent)
-                                            officeFrame()
-                                    }
-                                )
-                            state.connect(host, active, window, OfficeShell(window), mount)
-                        }
-                    case _ -> state.dispatch(active, event)
-                }
+    val app = Application(
+        applicationOptions {
+            if (operatingSystem == OperatingSystem.Windows)
+                applicationId = Some("org.scooplang.office")
+            lastWindowPolicy = if (operatingSystem == OperatingSystem.Darwin)
+                LastWindowPolicy.KeepRunning
+            else
+                LastWindowPolicy.Exit
+        }
+    )
+    DocumentWindows(caption, initialStory, mount)
+        .use { documents ->
+            context(officeTheme) {
+                UiHost { host, active, event -> documents.dispatch(host, active, event) }
+                    .use { host -> app.runWithAsyncio(host) }
             }
-                .use { host -> app.runWithAsyncio(host) }
         }
 }

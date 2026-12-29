@@ -2,6 +2,7 @@ package scoop.office.app
 
 import scoop.document.editor.*
 import scoop.office.*
+import scoop.office.xlsx.xlsxAddress
 import scoop.document.editing.EditAccess
 import scoop.document.editing.SnapshotHistory
 import scoop.document.editing.EditSource
@@ -9,15 +10,28 @@ import scoop.graphics.Rect
 import scoop.graphics.text.FontCollection
 import scoop.platform.fs.Path
 import scoop.platform.fs.exists
+import scoop.platform.system.PlatformErrorKind
 import scoop.text.*
 import scoop.ui.*
+import scoop.ui.component.ToastId
+import scoop.ui.component.ToastState
 import scoop.window.*
 
 internal fun mountSuite(desktop: Desktop, smoke: Boolean, reading: Boolean): Suite {
     val suite = Suite(desktop, smoke, reading)
     desktop.release = { suite.close() }
     desktop.event = { app, event -> suite.event(app, event) }
-    val _ = desktop.host.attach(desktop.window, { mount -> SuiteRoot(suite, mount) })
+    desktop.closeRequested = { suite.command("close") }
+    desktop.openAtHome = { path ->
+        if (suite.show >= 0L || suite.busy || suite.prompt != "") {
+            false
+        } else {
+            suite.open(path)
+            true
+        }
+    }
+    desktop.refresh = { suite.redraw() }
+    desktop.mountRoot { mount -> SuiteRoot(suite, mount) }
     return suite
 }
 
@@ -31,6 +45,7 @@ internal class OfficeTab(
 ) {
     val id: Long get() = bridge.documentId
     var revisions: WorkspaceRevisions? = None
+    var assistant: AssistantUi? = None
     var panel: CollaborationUi? = None
     var preview: OfficePane? = None
     val previewing: Boolean get() = preview?.position != None
@@ -44,6 +59,11 @@ internal class OfficeTab(
     }
     fun close() {
         endPreview()
+        assistant?.host?.close()
+        assistant = None
+        bridge.publishEdit = { _, _ -> false }
+        bridge.acceptingEdits = { false }
+        bridge.activePosition = { OfficePosition() }
         bridge.recordRevision = { _, _, _, _ -> Unit }
         bridge.restoreRevision = { _, _ -> false }
         bridge.saveWorkingCopy = {}
@@ -52,7 +72,7 @@ internal class OfficeTab(
     val dirty: Boolean get() = pane.history.isDirty || (archive && version != savedVersion)
 }
 
-private class Request(val label: String, val action: () -> Unit)
+private class Request(val label: String, val action: () -> Unit, val title: String = "")
 
 internal class Suite(
     val desktop: Desktop,
@@ -78,11 +98,28 @@ internal class Suite(
     var show: Long = -1L
     private var nextId = 0L
     var redraw: () -> Unit = {}
-    var message = ""
+    val notifications = ToastState()
+    private var notice: ToastId? = None
+    var saving = false
     private var request: ((ActiveApplication) -> Unit)? = None
     private var pending: Request? = None
     val prompt: String get() = pending?.label ?: ""
+    val information: Boolean get() = (pending?.title ?: "") != ""
+    val dialogTitle: String get() = if (information) pending!!.title else "有未保存的更改"
+
+    private fun explain(title: String, description: String) {
+        if (pending?.label != None || busy) return
+        pending = Some(Request(description, {}, title))
+        redraw()
+    }
     private var job: OfficeIO? = None
+    val openingWord: String
+        get() {
+            if (saving || job?.ready == None) return ""
+            val path = desktop.pendingFile ?: return ""
+            if (officeKind(officeSuffix(path)) != 0L) return ""
+            return path.fileName?.decodeUtf8Lossy() ?: officeNames[0L]
+        }
     var printFonts: FontCollection? = None
     private var printing = false
     private var exiting = false
@@ -103,29 +140,52 @@ internal class Suite(
     }
     fun title() {
         val doc = tab
-        desktop
-            .shell
-            .title(
-                when (doc) {
-                    case Some(val d) -> (if (d.dirty) "• " else "") + d.name + "   ·   Scoop Office"
-                    case None -> "Scoop Office"
-                }
-            )
+        val name = when (doc) {
+            case Some(val d) -> (if (d.dirty) "• " else "") + d.name
+            case None -> "Scoop Office"
+        }
+        desktop.shell.title(if (show < 0L) name else name + "   ·   Scoop Office")
+        desktop.currentFile = doc?.path ?: None
+        desktop.titleChanged(name)
         redraw()
     }
+    private fun clearNotice() {
+        when (notice) {
+            case Some(val id) -> {
+                val _ = notifications.dismiss(id)
+                notice = None
+            }
+
+            case None -> Unit
+        }
+    }
     fun announce(text: String) {
-        message = text
+        if (text == "")
+            clearNotice()
+        else {
+            val updated = when (notice) {
+                case Some(val id) -> notifications.update(id, text)
+                case None -> false
+            }
+            if (!updated) notice = Some(notifications.show(text))
+        }
         redraw()
+    }
+    fun spawn(start: (Suite) -> Unit): Boolean {
+        if (show < 0L) return false
+        val observeFrames = smoke
+        return desktop.openWindow { owner -> start(mountSuite(owner, observeFrames, false)) }
     }
     fun navigate(k: Long) {
         if (pending?.label != None || busy) return
+        if (k < 0L && spawn { _ -> Unit }) return
         if (k >= 0L && at(k)?.id == None) {
             fresh(k, true)
             return
         }
         if (show == 0L && k != 0L) textEvents?.leaveWorkspace()
         show = k
-        message = ""
+        clearNotice()
         title()
     }
     private fun confirm(question: String, act: () -> Unit) {
@@ -135,14 +195,11 @@ internal class Suite(
     fun answer(discard: Boolean) {
         val question = pending ?: return
         pending = None
-        if (discard) question.action()
+        if (discard) question.action() else desktop.closeCancelled()
         redraw()
     }
     private fun protect(k: Long, task: () -> Unit) {
-        if (at(k)?.dirty == Some(true))
-            confirm("“" + at(k)!!.name + "”有未保存的更改。要放弃更改吗？", task)
-        else
-            task()
+        if (at(k)?.dirty == Some(true)) confirm("要放弃对“" + at(k)!!.name + "”的更改吗？", task) else task()
     }
     private fun install(
         k: Long,
@@ -153,16 +210,32 @@ internal class Suite(
     ) {
         nextId += 1L
         val link = OfficeBridge(
-            desktop, nextId, {
-                message = "";
-                title()
-            }, { redraw() }, { s -> announce(s) },
+            desktop, nextId, { title() }, { redraw() }, { s -> announce(s) },
             { chooseOpen() }, { asCopy -> save(asCopy) }, { navigate(-1L) }, { done ->
                 chooseImage(done)
             }
         )
         link.exportFile = { name, ext, done -> askDialog(Some(name), [ext], done) }
         link.reading = initiallyReading
+        link.showContext = { point, menu ->
+            if (tab?.id != Some(link.documentId) || busy || prompt != "" || exiting)
+                false
+            else {
+                request = Some(
+                    { active ->
+                        if (tab?.id == Some(link.documentId)) {
+                            try {
+                                desktop.shell.showMenu(active, PopupPlacement.Pointer(point), menu)
+                            } catch (_: WindowException) {
+                                announce("无法打开快捷菜单")
+                            }
+                        }
+                    }
+                )
+                desktop.wake()
+                true
+            }
+        }
         link.saveWorkingCopy = { save(false, true) }
         link.canDrop = { tab?.id == Some(link.documentId) && canDrop }
         link.openDrop = { path -> link.canDrop() && openDrop(path) }
@@ -185,7 +258,7 @@ internal class Suite(
         previous?.close()
         if (show == 0L && k != 0L) textEvents?.leaveWorkspace()
         show = k
-        message = ""
+        clearNotice()
         title()
     }
     private fun toggleVersions() {
@@ -200,6 +273,7 @@ internal class Suite(
             announce("请先结束当前输入或返回编辑模式")
             return
         }
+        if (current.assistant?.open == Some(true)) current.assistant?.hide()
         ui.toggle()
         redraw()
     }
@@ -234,6 +308,62 @@ internal class Suite(
         )
         doc.revisions = Some(versions)
         doc.panel = Some(ui)
+        val partner = WorkspacePartner(versions)
+        val owner = this
+        fun available(): Boolean = !bridge.reading &&
+            !playing &&
+            !busy &&
+            prompt ==
+            "" &&
+            tab?.id ==
+            Some(doc.id) &&
+            !doc.previewing &&
+            !ui.composing
+        val assistantHost = AssistantHost(
+            None, desktop.wake,
+            {
+                ui.invalidate();
+                bridge.changed();
+                redraw()
+            },
+            {
+                doc.assistant?.refresh();
+                redraw()
+            },
+            settings = officeAssistantSettings,
+            workspace = Some(
+                { action, data ->
+                    partner
+                        .request(action, data, bridge.activePosition(), workClock()) { edit, note ->
+                            available() && bridge.acceptingEdits() && bridge.publishEdit(edit, note)
+                        }
+                }
+            )
+        )
+        val panel = AssistantUi(
+            desktop.studio,
+            assistantHost,
+            { available() },
+            { redraw() },
+            doc.kind,
+            {
+                val at = bridge.activePosition()
+                if (doc.kind == 1L)
+                    "工作表 " + (at.page + 1L).toString() + " · " + xlsxAddress(at.row, at.column)
+                else
+                    "幻灯片 " + (at.page + 1L).toString()
+            }
+        )
+        panel.presenting = { ui.open = false }
+        panel.viewVersion = { id ->
+            if (available()) {
+                panel.hide()
+                owner.toggleVersions()
+                if (ui.open && id != "") ui.run("show", id)
+                redraw()
+            }
+        }
+        doc.assistant = Some(panel)
         bridge.recordRevision = { actor, summary, model, position ->
             versions.record(actor, summary, model, position)
             ui.invalidate()
@@ -266,7 +396,7 @@ internal class Suite(
         }
         doc.endPreview()
         doc.preview = Some(editor)
-        message = ""
+        clearNotice()
         redraw()
     }
     private fun textPane(link: OfficeBridge, edits: WordEdits): OfficePane {
@@ -276,12 +406,18 @@ internal class Suite(
         return pane
     }
     fun fresh(k: Long, blank: Boolean) {
+        if (busy || spawn { next -> next.populate(k, blank) }) return
+        populate(k, blank)
+    }
+    fun populate(k: Long, blank: Boolean) {
         if (busy) return
         protect(k) {
             val examples = ["河岸街区观察笔记", "河岸街区建设清单", "沿河而行"]
-            val name = (if (blank) "未命名" + officeNames[k] else examples[k]) +
-                "." +
-                officeNativeExtensions[k]
+            val name = desktop
+                .suggestName(
+                    if (blank) "未命名" + officeNames[k] else examples[k], "." +
+                        officeNativeExtensions[k]
+                )
             install(k, name, None) { link ->
                 when (k) {
                     case 0L -> textPane(link, WordEdits(wordExample(blank)))
@@ -293,6 +429,7 @@ internal class Suite(
     }
     fun changeMode() {
         val current = tab ?: return
+        current.assistant?.revoke()
         current.panel?.leavePreview()
         when (current.panel) {
             case Some(val ui) -> ui.open = false
@@ -332,7 +469,7 @@ internal class Suite(
         request = Some(
             { active ->
                 try {
-                    desktop.shell.menu(active, box)
+                    desktop.shell.menu(active, box) { id -> command(id) }
                 } catch (_: Throwable) {
                     announce("无法打开打印菜单，请使用打印快捷键")
                 }
@@ -438,34 +575,22 @@ internal class Suite(
             announce("不支持的文件格式");
             return
         }
-        announce("正在打开文件…")
+        if (desktop.fileInUse(path, true)) return
+        if (spawn { next -> next.open(path) }) return
+        val faces = desktop.studio.faces
         job = Some(
             OfficeIO(
                 { result ->
                     when (result) {
-                        case Collaboration(val data) -> {
-                            // Reject a damaged archive before disposing the current editor.
-                            val loaded = try {
-                                Some(openCollaboration(data, desktop.studio))
-                            } catch (_: Throwable) {
-                                announce("协作稿无法读取，请检查文件格式和版本记录")
-                                None
+                        case Collaboration(val edits) ->
+                            protect(k) {
+                                val name = path.fileName?.decodeUtf8Lossy() ?: officeNames[k]
+                                install(k, name, Some(path)) { link -> textPane(link, edits) }
+                                desktop.documentUsed(path)
+                                if (!initiallyReading) textEvents?.toggleCollaboration()
                             }
-                            when (loaded) {
-                                case Some(val edits) ->
-                                    protect(k) {
-                                        val name = path.fileName?.decodeUtf8Lossy() ?:
-                                            officeNames[k]
-                                        install(k, name, Some(path)) { link ->
-                                            textPane(link, edits)
-                                        }
-                                        if (!initiallyReading) textEvents?.toggleCollaboration()
-                                    }
-                                case None -> Unit
-                            }
-                        }
 
-                        case Opened(val source) ->
+                        case Opened(val source, val edits) ->
                             protect(k) {
                                 val model = source.model
                                 val name = path.fileName?.decodeUtf8Lossy() ?: officeNames[k]
@@ -478,13 +603,7 @@ internal class Suite(
                                     source.archive
                                 ) { link ->
                                     when (model) {
-                                        case Document(val doc) ->
-                                            textPane(
-                                                link,
-                                                WordEdits(
-                                                    importDocument(doc, Some(desktop.studio.layout))
-                                                )
-                                            )
+                                        case Document(_) -> textPane(link, edits!!)
 
                                         case Workbook(val book) -> {
                                             val pane = SheetPane(link, book)
@@ -505,20 +624,37 @@ internal class Suite(
                                         }
                                     }
                                 }
+                                desktop.documentUsed(path)
                             }
-                        case _ -> announce("文件打开失败，请检查格式和大小（最大 128 MiB）")
+
+                        case ReadError(val kind) -> {
+                            desktop.documentUnavailable()
+                            val name = path.fileName?.decodeUtf8Lossy() ?: path.display()
+                            if (kind ==
+                                PlatformErrorKind.NotFound ||
+                                kind ==
+                                PlatformErrorKind.NotDirectory
+                            )
+                                announce("找不到“" + name + "”，文件可能已移动或删除。请从“文件”重新打开。")
+                            else if (kind == PlatformErrorKind.PermissionDenied)
+                                announce("没有权限读取“" + name + "”，请检查文件权限。")
+                            else
+                                announce("无法读取“" + name + "”，请检查文件是否可用。")
+                        }
+
+                        case _ ->
+                            if (suffix == collaborationSuffix)
+                                announce("协作稿无法读取，请检查文件格式和版本记录")
+                            else
+                                announce("文件打开失败，请检查格式和大小（最大 128 MiB）")
                     }
                 },
-                {
-                    val data = officeRead(path, officeImportLimit)
-                    if (suffix == collaborationSuffix)
-                        OfficeResult.Collaboration(String.fromUtf8(data))
-                    else
-                        OfficeResult.Opened(readWorkspace(data, suffix))
-                },
+                { openOfficeDocument(path, suffix, faces) },
                 desktop.wake
             )
         )
+        desktop.pendingFile = Some(path)
+        announce(if (k == 0L) "" else "正在打开文件…")
     }
     fun save(asCopy: Boolean, workingCopy: Boolean = false) {
         finishDraft()
@@ -554,6 +690,10 @@ internal class Suite(
             announce("请选择与当前文档类型匹配的扩展名");
             return
         }
+        if (desktop.fileInUse(path, false)) {
+            announce("这个文件已在其他窗口打开，请换一个文件名")
+            return
+        }
         try {
             // Materialize on the UI thread. The worker never observes a live edit session.
             val version = doc.version
@@ -566,7 +706,9 @@ internal class Suite(
             val data = if (archive) doc.manuscript!!.saveCollaboration() else ""
             val history = doc.pane.history
             val ticket = history.beginSave()
-            announce("正在保存…")
+            clearNotice()
+            saving = true
+            redraw()
             job = Some(
                 OfficeIO(
                     { result ->
@@ -574,11 +716,12 @@ internal class Suite(
                             case Written -> true;
                             case _ -> false
                         }
+                        if (ok && doc.path != Some(path)) desktop.documentUsed(path)
                         if (history.finishSave(ticket, ok)) {
                             doc.savedVersion = version
                             doc.path = Some(path)
                             doc.name = path.fileName?.decodeUtf8Lossy() ?: doc.name
-                            message = if (doc.dirty) "已保存较早版本" else "已保存"
+                            if (doc.dirty) announce("已保存较早版本")
                             title()
                         } else if (ok) announce("已保存较早版本") else announce("保存失败，请检查文件权限或另存为")
                     },
@@ -592,13 +735,16 @@ internal class Suite(
                     desktop.wake
                 )
             )
+            desktop.pendingFile = Some(path)
         } catch (_: Throwable) {
+            saving = false
             announce("无法保存当前文件")
         }
     }
-    private fun quit() {
+    private fun requestClose() {
         finishDraft()
         if (busy) {
+            desktop.closeCancelled()
             announce("请等待当前操作完成");
             return
         }
@@ -606,7 +752,9 @@ internal class Suite(
         for (k in 0L..2L)
             if (at(k)?.dirty == Some(true)) count += 1L
         if (count > 0L)
-            confirm(count.toString() + " 个文件尚未保存。放弃更改并退出？") {
+            confirm(
+                if (count == 1L) "当前文件尚未保存。放弃更改并关闭窗口？" else count.toString() + " 个文件尚未保存。放弃更改并退出？"
+            ) {
                 exiting = true;
                 desktop.wake()
             }
@@ -623,7 +771,8 @@ internal class Suite(
     }
     fun command(id: String) {
         if (pending?.label == None) finishDraft()
-        if (tab?.previewing == Some(true) &&
+        if (tab?.previewing ==
+            Some(true) &&
             (id == "save" || id == "copy" || id == "pdf" || id == "print")
         ) {
             announce("正在预览，返回当前稿后再保存或打印")
@@ -633,19 +782,58 @@ internal class Suite(
             case "yes" -> answer(true)
             case "no" -> answer(false)
 
+            case "close" -> {
+                if (information) pending = None
+                if (pending?.label != None) desktop.closeCancelled() else requestClose()
+            }
+
+            case "quit" -> desktop.quit()
+            case "about" -> explain("Scoop Office", "文字、表格和演示文稿。每个文档在独立窗口中编辑。")
+            case "shortcuts" ->
+                explain(
+                    "常用快捷键",
+                    "⌘N 新建窗口　⌘O 打开　⌘S 保存　⇧⌘S 另存为\n⌘P 打印　⇧⌘P 导出 PDF　⌘W 关闭窗口\n⇧⌘A AI 助手　⇧⌘K 协作　⇧⌘H 起始页\n⇧⌘L 显示或隐藏文字文档导航窗格"
+                )
+
             case _ -> {
                 if (pending?.label != None) return
                 when (id) {
+                    case "navigation" ->
+                        if (show == 0L && !busy && !playing) {
+                            val current = tab ?: return
+                            current.bridge.toggleNavigation()
+                        }
                     case "home" -> navigate(-1L)
                     case "open" -> chooseOpen()
                     case "save" -> save(false)
                     case "copy" -> save(true)
                     case "print" -> printCurrent()
                     case "pdf" -> exportPdf()
+
+                    case "assistant" -> {
+                        if (show == 0L)
+                            textEvents?.toggleAssistant()
+                        else {
+                            val current = tab ?: return
+                            current.assistant?.toggle()
+                        }
+                    }
+
                     case "versions" -> toggleVersions()
                     case "live" -> (tab?.panel ?: None)?.leavePreview()
                     case "read" -> changeMode()
-                    case "new" -> fresh(if (show < 0L) 0L else show, true)
+
+                    case "new" -> {
+                        val observeFrames = smoke
+                        if (!busy &&
+                            !desktop
+                                .openWindow { owner ->
+                                    val _ = mountSuite(owner, observeFrames, false)
+                                }
+                        )
+                            navigate(-1L)
+                    }
+
                     case "text" -> navigate(0L)
                     case "sheet" -> navigate(1L)
                     case "slides" -> navigate(2L)
@@ -662,10 +850,12 @@ internal class Suite(
     }
     fun event(active: ActiveApplication, event: ApplicationEvent) {
         if (exiting) {
-            desktop.shell.exit(active);
+            desktop.closeWindow(active);
             return
         }
-        desktop.shell.event(event, { quit() }, { id -> command(id) }, { text -> announce(text) })
+        desktop
+            .shell
+            .event(event, { command("close") }, { text -> announce(text) })
         when (event) {
             case Window(_, WindowEvent.Keyboard(val key)) -> {
                 if (key.state == ElementState.Pressed && !key.synthetic && !key.isRepeat) {
@@ -676,9 +866,7 @@ internal class Suite(
                     )
                         answer(false)
                     else if (key.modifiers.superKey || key.modifiers.control) {
-                        if (show ==
-                            0L &&
-                            key.modifiers.shift &&
+                        if (key.modifiers.shift &&
                             !busy &&
                             pending?.label ==
                             None &&
@@ -689,12 +877,16 @@ internal class Suite(
                                     LogicalKey.Character("A")
                             )
                         )
-                            textEvents?.toggleAssistant()
+                            command("assistant")
                         when (key.logicalKey) {
-                            case Character("w") -> quit()
+                            case Character("w") -> command("close")
+                            case Character("l") ->
+                                if (key.modifiers.shift && !key.modifiers.alt) command("navigation")
+                            case Character("L") ->
+                                if (key.modifiers.shift && !key.modifiers.alt) command("navigation")
                             case Character("k") -> if (key.modifiers.shift) command("versions")
                             case Character("K") -> if (key.modifiers.shift) command("versions")
-                            case Character("q") -> if (key.modifiers.superKey) quit()
+                            case Character("q") -> if (key.modifiers.superKey) desktop.quit()
                             case Character("o") -> command("open")
                             case Character("p") ->
                                 command(if (key.modifiers.shift) "pdf" else "print")
@@ -708,7 +900,8 @@ internal class Suite(
                             case Character("1") -> command("text")
                             case Character("2") -> command("sheet")
                             case Character("3") -> command("slides")
-                            case Character("0") -> command("home")
+                            case Character("h") -> if (key.modifiers.shift) command("home")
+                            case Character("H") -> if (key.modifiers.shift) command("home")
                             case _ -> Unit
                         }
                     }
@@ -726,6 +919,8 @@ internal class Suite(
                     case Some(val j) ->
                         if (j.ready) {
                             job = None
+                            desktop.pendingFile = None
+                            saving = false
                             try {
                                 j.finish(j.join())
                             } catch (_: Throwable) {
@@ -733,6 +928,22 @@ internal class Suite(
                             }
                         }
                     case None -> Unit
+                }
+                for (kind in 1L..2L) {
+                    val doc = at(kind) ?: continue
+                    doc
+                        .assistant
+                        ?.host
+                        ?.poll(
+                            show !=
+                                kind ||
+                                busy ||
+                                playing ||
+                                prompt !=
+                                "" ||
+                                doc.previewing ||
+                                !doc.bridge.acceptingEdits()
+                        )
                 }
                 if (smoke) onIdle(active)
             }

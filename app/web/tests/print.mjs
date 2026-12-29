@@ -1,3 +1,4 @@
+import { switchDocument } from "./support.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { inflateSync } from "node:zlib";
@@ -54,10 +55,14 @@ export default async function printing(page, url) {
   await download(() => menu("pdf"), count);
   assert.equal(await page.title(), title);
   assert.equal(await page.evaluate(() => document.activeElement.id), "ime");
+  await menu("print");
+  const previousPreview = await page.getAttribute("#print-host iframe", "src");
+  await click("#print-close");
   await page.keyboard.press("Control+p");
   await wait(() => !document.getElementById("print-now").disabled);
   const frame = page.locator("#print-host iframe");
   assert((await frame.getAttribute("src")).startsWith("blob:"));
+  assert.notEqual(await frame.getAttribute("src"), previousPreview);
   for (const [width, height] of [[393, 793], [844, 390], [1366, 900]]) {
     await page.setViewportSize({ width, height });
     for (const selector of ["#print-open", "#print-download", "#print-now", "#print-close", "#print-host iframe"]) {
@@ -91,20 +96,24 @@ export default async function printing(page, url) {
   await page.keyboard.press("Control+z");
   await wait(() => !document.title.startsWith("• "));
 
-  await click('[data-app="sheet"]');
+  await switchDocument(page, "sheet");
   await click('[data-cell="C3"]');
   await page.locator("#cell-input").fill("13");
   await page.locator("#cell-input").press("Enter");
   await wait(() => document.title.startsWith("• "));
   await download(() => menu("pdf"));
+  await menu("print");
+  await page.locator("#print-host iframe").waitFor();
+  await click("#print-close");
   assert((await page.title()).startsWith("• "));
   await click("#panel-undo");
   await wait(() => !document.title.startsWith("• "));
 
-  await click('[data-app="slide"]');
+  await switchDocument(page, "slide");
   await click("#mode");
   const slides = await page.locator("[data-thumb]").count();
   assert(slides > 1);
+  checkSlideText(await download(() => menu("pdf"), slides));
   await menu("print");
   await page.locator("#print-download").waitFor();
   checkSlideText(await download(() => click("#print-download"), slides));

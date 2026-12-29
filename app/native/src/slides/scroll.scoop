@@ -1,0 +1,106 @@
+package scoop.office.app
+
+import scoop.graphics.*
+import scoop.surface.*
+import scoop.ui.*
+import scoop.ui.component.*
+import scoop.ui.text.TextEditHost
+import scoop.window.ScrollPhase
+
+/** The slide canvas paints and hit-tests several independently scrolling
+ * regions. A child gives each native track just its own rectangle. */
+internal class SlideScroll {
+    val position = ScrollState()
+    var viewport: ScrollViewport? = None
+    var layout: ScrollLayout? = None
+    var gutter = 0.0
+    private var editorRevision = 0UL
+    fun view(): View = element(this, { props, scope -> SlideScrollbar(props, scope) })
+
+    fun sample(box: Rect, height: Double, target: Double? = None): Double {
+        layout = None
+        if (box.width <= gutter || box.height <= 0.0) return 0.0
+        val scroller = viewport ?: return 0.0
+        val width = box.width - gutter
+        val adjustment = when (target) {
+            case Some(val top) -> Some(ScrollAdjustment(position.requestRevision, Point(0.0, top)))
+            case None -> None
+        }
+        val next = scroller.layout(Size(width, box.height), Size(width, height), adjustment)
+        layout = Some(next)
+        return next.presentationOffset.y
+    }
+    fun wheel(ctx: RoutedEventContext, phase: ScrollPhase, momentum: ScrollPhase) {
+        viewport
+            ?.consumeScroll(ctx, 40.0, ScrollAxes.Vertical, ScrollChain.Contain, phase, momentum)
+    }
+
+    // TextEditHost owns its own viewport and IME geometry. Mirror its accepted
+    // offsets and relay only explicit requests from the independent thumb.
+    fun editor(context: SceneContext, box: Rect, host: TextEditHost, text: ScrollSnapshot) {
+        val revision = position.requestRevision
+        val dragging = revision != editorRevision
+        val _ = sample(box, text.content.height, if (dragging) None else Some(text.offset.y))
+        if (!dragging) return
+        val next = layout?.snapshot?.offset ?: return
+        context
+            .onFrameComplete { frame ->
+                if (frame.submission ==
+                    FrameSubmission.Accepted &&
+                    revision ==
+                    position.requestRevision
+                ) {
+                    editorRevision = revision
+                    if (next.y != text.offset.y)
+                        host.scroll.scrollTo(Point(text.offset.x, next.y), ScrollOrigin.User)
+                }
+            }
+    }
+}
+
+private class SlideScrollbar(private val props: Props<SlideScroll>, scope: ComponentScope) :
+    Element<Unit>(scope) {
+    private var owner = props.value
+    private val viewport = scope.scrollViewport(owner.position)
+    private val area = scope.createArea()
+    private val options = officeScrollbarOptions(ScrollAxes.Vertical)
+    private val bars = ViewportScrollbars(scope, viewport, area) { options }
+    private fun refresh() {
+        bars.update()
+        owner.gutter = bars.gutter.width
+    }
+    public override fun onMount() {
+        owner.viewport = Some(viewport)
+        refresh()
+        scope
+            .observeInteractionPreferences { _ ->
+                refresh()
+                scope.requestLayout()
+            }
+    }
+    private fun detach() {
+        owner.viewport = None
+        owner.layout = None
+    }
+    public override fun onUnmount() {
+        detach()
+    }
+    public override fun update(): UiInvalidation {
+        if (owner !== props.value) {
+            detach()
+            owner = props.value
+            viewport.state = owner.position
+            owner.viewport = Some(viewport)
+        }
+        refresh()
+        return UiInvalidation.Layout
+    }
+    public override fun measure(context: MeasureContext, constraints: Constraints): LayoutResult<
+        Unit
+    > = LayoutResult(LayoutMetrics(constraints.constrain(Size(0.0, 0.0))), Unit)
+    public override fun scene(context: SceneContext, value: Unit) {
+        val layout = owner.layout ?: return
+        viewport.present(context, layout)
+        bars.scene(context, layout)
+    }
+}

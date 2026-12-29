@@ -1,0 +1,79 @@
+package scoop.office.app
+
+import scoop.graphics.*
+import scoop.surface.*
+import scoop.ui.*
+import scoop.ui.component.*
+import scoop.window.ScrollPhase
+
+/** Pages remain the source of truth across mounting, zoom and layout changes.
+ * ScrollViewport owns native input, thumb dragging and elastic motion only. */
+internal class WordScroll(
+    private val scope: ComponentScope,
+    area: InputArea,
+    private val position: ScrollPosition,
+    moved: () -> Unit
+) {
+    private val state = ScrollState()
+    private val viewport = scope.scrollViewport(state)
+    private val options = officeScrollbarOptions(ScrollAxes.Vertical, ScrollbarPlacement.Overlay)
+    private val bars = ViewportScrollbars(scope, viewport, area) { options }
+    init {
+        viewport.physics = ScrollPhysicsOptions(shortContent = true)
+        val _ = bars.update()
+        val _ = scope
+            .resource {
+                state
+                    .observeIntent { intent ->
+                        when (intent) {
+                            case User(_) -> {
+                                // The published offset belongs to the previous frame.
+                                // Sample the pending request, including coalesced events.
+                                val last = state.snapshot
+                                val target = viewport.layout(last.viewport, last.bodySize)
+                                if (position.seek(target.snapshot.offset.y)) {
+                                    moved()
+                                    scope.requestLayout()
+                                }
+                            }
+
+                            case _ -> Unit
+                        }
+                    }
+            }
+    }
+
+    fun wheel(ctx: RoutedEventContext, phase: ScrollPhase, momentum: ScrollPhase) {
+        viewport.consumeScroll(ctx, 44.0, ScrollAxes.Vertical, ScrollChain.Contain, phase, momentum)
+    }
+
+    fun layout(frame: Frame, size: Size): Frame {
+        val height = frame.viewport.extent
+        val range = if (frame.book.waiting && frame.book.backdrop?.count == None)
+            WordScrollTrack(0.0, height)
+        else
+            position.track(frame.viewport)
+        val layout = viewport
+            .layout(
+                Size(size.width, height),
+                Size(size.width, range.height),
+                Some(ScrollAdjustment(state.requestRevision, Point(0.0, range.offset)))
+            )
+        return frame.{overscroll: layout.overscroll.y, scrollLayout: Some(layout)}
+    }
+
+    fun scene(context: SceneContext, frame: Frame) {
+        val layout = frame.scrollLayout ?: return
+        viewport.present(context, layout)
+        val height = context.size.height
+        if (height <= 0.0 || frame.viewport.extent <= 0.0) return
+        // The desk also paints the ribbon and footer. Map the vertical track
+        // and its input space together into the paper area between them.
+        context
+            .withState { layer ->
+                layer.translate(0.0, frame.y)
+                layer.scale(1.0, frame.viewport.extent / height)
+                bars.scene(layer, layout)
+            }
+    }
+}

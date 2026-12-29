@@ -3,8 +3,10 @@ package scoop.office.app
 import scoop.document.editor.*
 import scoop.document.layout.*
 import scoop.graphics.*
+import scoop.math.max
 import scoop.text.layout.LayoutPoint
 import scoop.text.layout.LayoutRect
+import scoop.ui.ScrollLayout
 import scoop.window.*
 
 /** Track position independently of the last submitted frame. Several wheel events may be
@@ -38,6 +40,8 @@ internal class ScrollPosition {
     private var goal = 0L
     private var atEnd = false
     private var more = false
+    private var estimatedFor: Book? = None
+    private var estimatedPages = 0L
     // Retain intent beyond the closed prefix, in page units so it survives resizing.
     private var wanted: Double? = None
     // UI only. Wheel events update view before the next layout pass.
@@ -90,6 +94,7 @@ internal class ScrollPosition {
         caret: LayoutRect? = None,
         scale: Double = 1.0
     ): PageViewport {
+        updateEstimate(book.backdrop ?: book)
         if (follow != None) retained = None
         val saved = if (retained != None && !book.waiting)
             retained
@@ -184,6 +189,35 @@ internal class ScrollPosition {
         val start = wanted?.toLong() ?: v.current
         go(start + delta)
     }
+    private fun updateEstimate(book: Book) {
+        val last = estimatedFor
+        when (last) {
+            case Some(val prior) -> {
+                if (prior === book) return
+                if (book.complete || !sameStory(prior.story, book.story)) estimatedPages = 0L
+            }
+
+            case None -> Unit
+        }
+        estimatedFor = Some(book)
+        estimatedPages = maxSize(estimatedPages, wordPageEstimate(book))
+    }
+    // A worker's published prefix is not the end of the document. Allow
+    // scrolling through its edge to request another band, without moving
+    // the pages or their text hit targets past the available geometry.
+    fun track(v: PageViewport): WordScrollTrack {
+        val offset = if (wanted != None) wanted!! * v.stride else v.offset
+        if (!more || estimatedFor?.complete == Some(true))
+            return WordScrollTrack(v.offset, v.maximum + v.extent)
+        val estimate = estimatedPages.toDouble() * v.stride - v.gap
+        val minimum = max(v.maximum + 2.0 * v.stride, offset) + v.extent
+        return WordScrollTrack(offset, max(minimum, estimate))
+    }
+    fun seek(offset: Double): Boolean {
+        val v = view ?: return false
+        if (!offset.isFinite()) return false
+        return scroll(offset - track(v).offset)
+    }
     fun scroll(dy: Double): Boolean {
         val v = view ?: return false
         if (!dy.isFinite() || dy == 0.0) return false
@@ -204,20 +238,28 @@ internal class ScrollPosition {
     }
 }
 
+internal struct WordScrollTrack(val offset: Double, val height: Double)
+
 internal struct Frame(
     val book: Book,
     val viewport: PageViewport,
     val x: Double,
     val y: Double,
-    val scale: Double
+    val scale: Double,
+    val overscroll: Double = 0.0,
+    val scrollLayout: ScrollLayout? = None
 ) {
     val page: Long get() = viewport.current
-    fun screenTop(p: Long): Double = y + viewport.top(p)
+    val contentTop: Double get() = y + overscroll
+    fun screenTop(p: Long): Double = contentTop + viewport.top(p)
     fun point(p: Point, number: Long): LayoutPoint = LayoutPoint(
         (p.x - x) / scale,
         (p.y - screenTop(number)) / scale
     )
-    fun pageAt(p: Point): Long? = if (book.waiting) None else viewport.pageAt(p.y - y)
+    fun pageAt(p: Point): Long? = if (book.waiting || p.y < y || p.y >= y + viewport.extent)
+        None
+    else
+        viewport.pageAt(p.y - contentTop)
 }
 
 internal fun pageFrame(

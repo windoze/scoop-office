@@ -1,0 +1,65 @@
+package scoop.office.app
+
+import scoop.office.xlsx.*
+import scoop.text.*
+
+/** Notes may belong to empty cells. Keep the original author on edits. */
+internal fun sheetNotes(
+    previous: Array<XlsxNote>,
+    row: Long,
+    column: Long,
+    text: String
+): Array<XlsxNote> {
+    if (text.charLength > 32767L) throw IllegalArgumentException(Some("批注不能超过 32767 个字符"))
+    val result = ArrayList<XlsxNote>()
+    var found = false
+    for (note in previous) {
+        if (note.row == row && note.column == column) {
+            if (note.text == text && text != "") return previous
+            found = true
+            if (text != "") result.add(note.{text: text})
+        } else
+            result.add(note)
+    }
+    if (!found) {
+        if (text == "") return previous
+        result.add(XlsxNote(row, column, "我", text))
+    }
+    return result.toArray()
+}
+
+internal fun sheetValidationHint(v: XlsxValidation): String {
+    val kind = when (v.kind) {
+        case "whole" -> "整数"
+        case "decimal" -> "小数"
+        case "textLength" -> "文本长度"
+        case "date" -> "日期"
+        case "time" -> "时间"
+        case "list" -> "列表"
+        case "custom" -> "公式"
+        case "none" -> "任意值"
+        else -> v.kind
+    }
+    val first = v.formula1
+    val condition = if (v.kind == "list" || v.kind == "custom" || first == "")
+        first
+    else
+        when (v.operator) {
+            case "equal" -> "= " + first
+            case "notEqual" -> "≠ " + first
+            case "lessThan" -> "< " + first
+            case "lessThanOrEqual" -> "≤ " + first
+            case "greaterThan" -> "> " + first
+            case "greaterThanOrEqual" -> "≥ " + first
+            case "between" -> first + " 至 " + v.formula2
+            case "notBetween" -> "不在 " + first + " 至 " + v.formula2 + " 之间"
+            else -> v.operator + " " + first
+        }
+    var hint = "验证条件 · " + kind + (if (condition == "") "" else " " + condition)
+    if (v.allowBlank) hint += " · 允许空白"
+    if (v.promptTitle != "") hint += " · 提示标题「" + v.promptTitle + "」"
+    if (v.prompt != "") hint += " · " + v.prompt
+    if (v.errorTitle != "") hint += " · 错误标题「" + v.errorTitle + "」"
+    if (v.error != "") hint += " · " + v.error
+    return hint
+}

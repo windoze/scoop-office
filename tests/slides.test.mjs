@@ -384,3 +384,59 @@ test("Independent axes, interleaved compensations and animation approval are rec
   assert.equal(first.shapes.length,1);
   session.close();
 });
+
+test("A remote slide editor can retain rich text and update derived chart and table data", () => {
+  const {model,session,first,bot} = example();
+  const page = first.uid;
+  const entry = first.shapes[0];
+  const runs = [{text:"He",style:{font:"Arial",bold:true}}, {text:"llo",style:{font:"Arial",italic:true}}];
+  const shared = {slide:page,shape:entry.uid};
+  assert(bot.submit(1,0,[{...shared,field:"paragraphs",value:[{runs}]}]).applied);
+  assert(bot.submit(2,1,[{...shared,field:"text",value:"Heyllo"}]).applied);
+  assert.equal(entry.paragraphs[0].runs.map(r=>r.text).join(""), "Heyllo");
+  assert(entry.paragraphs[0].runs[0].style.bold);
+  assert(entry.paragraphs[0].runs.at(-1).style.italic);
+  const chart = planSlides(model,0,"chartNew");
+  const table = {uid:2003,kind:"table",text:"A\tB\n1\t2",x:22,y:20,width:210,height:80};
+  assert(bot.submit(3,2,[
+    {slide:page,shape:2002,field:"shape",value:{...chart,uid:2002}},
+    {slide:page,shape:2003,field:"shape",value:table},
+  ]).applied);
+  const edited = structuredClone(chart.chart);
+  edited.series[0].values[0] = "151";
+  const cells = planSlides(model,0,"cell",{shape:2,mode:"merge",row:0,column:0,rows:1,columns:2});
+  assert(bot.submit(4,3,[
+    {slide:page,shape:2002,field:"chart",value:edited},
+    {slide:page,shape:2003,field:"table",value:cells.table},
+  ]).applied);
+  assert.match(first.shapes[1].chartText,/151/);
+  assert.equal(first.shapes[2].table.boxes.length,3);
+  assert(bot.undo(5).applied);
+  assert.equal(first.shapes[2].table.boxes.length,4);
+  assert.doesNotMatch(first.shapes[1].chartText,/151/);
+  session.close();
+});
+
+test("Nested objects and templates validate identifiers, resources and layout references atomically", () => {
+  const {model,session,first,bot} = example();
+  const sheet = planSlides(model,0,"templates",{mode:"master",value:"主母版"});
+  const master = sheet.templates.find(t=>t.kind==="master");
+  const layout = sheet.templates.find(t=>t.parent===master.uid);
+  const template = value => ({field:"templates",value});
+  assert(bot.submit(1,0,[template(sheet.templates),{slide:first.uid,field:"layoutId",value:layout.uid}]).applied);
+  assert.equal(first.layoutName,layout.name);
+  assert(!bot.submit(2,1,[template([master])]).applied);
+  assert.equal(model.templates.length,sheet.templates.length);
+  const box = {uid:900,kind:"text",text:"new",x:2,y:4,width:60,height:20};
+  const insert = children=>bot.submit(2,1,[{slide:first.uid,shape:899,field:"shape",value:{
+    uid:899,kind:"group",text:"",x:0,y:0,width:100,height:80,children,viewport:{x:0,y:0,width:100,height:80}
+  }}]);
+  assert(!insert([{...box,insertedImage:"data:image/png;base64,AA=="}]).applied);
+  assert(!insert([box,box]).applied);
+  assert(!insert([{...box,uid:first.shapes[0].uid}]).applied);
+  assert(insert([box]).applied);
+  assert.equal(first.shapes.at(-1).children[0].text,"new");
+  assert(bot.undo(3).applied);
+  assert.equal(first.shapes.length,1);
+  session.close();
+});

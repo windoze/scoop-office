@@ -7,21 +7,6 @@ import scoop.office.xlsx.*
 import scoop.platform.fs.*
 import scoop.test.*
 
-// A PDF has an ASCII signature and a final %%EOF marker even when the
-// embedded fonts and compressed streams vary between platforms.
-internal fun assertPdfEnvelope(bytes: Array<Byte>) {
-    val header = "%PDF-".toByteArray()
-    val trailer = "%%EOF".toByteArray()
-    var end = bytes.size
-    while (end > 0L && (bytes[end - 1L] == 10.toByte() || bytes[end - 1L] == 13.toByte()))
-        end -= 1L
-    assertTrue(end >= header.size + trailer.size)
-    for (i in 0L..<header.size)
-        assertEquals(header[i], bytes[i])
-    for (i in 0L..<trailer.size)
-        assertEquals(trailer[i], bytes[end - trailer.size + i])
-}
-
 @Test
 private class NativeFiles {
     @Test

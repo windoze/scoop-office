@@ -30,8 +30,11 @@ internal struct SheetChange(
     val batch: Array<WorkbookDelta> = [],
     val reorders: Boolean = false,
     val geometry: Boolean = false,
+    val filtering: Boolean = false,
     val destination: XlsxMerge? = None,
-    val serial: Long = 0L
+    val serial: Long = 0L,
+    val previousDrawing: Long = -1L,
+    val nextDrawing: Long = -1L
 ) {
     val structural: Boolean
         get() = structure?.before?.active !=
@@ -156,7 +159,6 @@ internal class SheetBook(initial: XlsxWorkbook, val clock: () -> Long = { workbo
             return
         }
         val p = page
-        p.chartIndex = -1L
         selection(step, forward)
         styles = (if (forward) step.newStyles else step.oldStyles) ?: styles
         p.info = (if (forward) step.after else step.before) ?: p.info
@@ -169,12 +171,20 @@ internal class SheetBook(initial: XlsxWorkbook, val clock: () -> Long = { workbo
         }
         for (item in step.patch)
             p.put(item.key, if (forward) item.next else item.old)
-        if ((step.patch.size > 0L && !step.formatOnly) ||
+        if (step.filtering ||
+            (step.patch.size > 0L && !step.formatOnly) ||
             step.before?.merges?.size !=
             step.after?.merges?.size
         )
-            recalculate()
+            recalculate(localMillis)
         else if (step.before?.rules?.size != None) p.rebuildHighlights()
+        p.chartIndex = if (forward) step.nextDrawing else step.previousDrawing
+    }
+
+    fun publishEdit(changes: Array<WorkbookDelta>, label: String, time: Long): Boolean {
+        if (reading || changes.size == 0L) return false
+        commit(change().{batch: changes}, label, "ai", Some(time))
+        return true
     }
 
     fun publish(receipt: WorkbookReceipt) {
@@ -374,10 +384,13 @@ internal class SheetBook(initial: XlsxWorkbook, val clock: () -> Long = { workbo
     ) {
         if (batch.changes.size == 0L) return
         val step = change().{patch: batch.changes, destination: destination, reorders: reorders}
-        if (batch.styles === styles)
-            commit(step, label)
+        val millis = if (page.info.validations.size > 0L) Some(clock()) else None
+        if (millis != None) validateWorkbookBatch(batch, snapshot(), millis)
+        val updated = if (batch.styles === styles)
+            step
         else
-            commit(step.{oldStyles: Some(styles), newStyles: Some(batch.styles)}, label)
+            step.{oldStyles: Some(styles), newStyles: Some(batch.styles)}
+        commit(updated, label, localMillis = millis)
     }
 
     fun edit(text: String) {
@@ -450,6 +463,53 @@ internal class SheetBook(initial: XlsxWorkbook, val clock: () -> Long = { workbo
             )
     }
 
+    fun setValidation(rule: XlsxValidation?) {
+        if (reading) return
+        val old = page.info
+        val rules = editXlsxValidation(old.validations, page.selection, rule, date1904)
+        commit(
+            change().{before: Some(old), after: Some(old.{validations: rules}), geometry: true},
+            if (rule?.kind == None) "清除验证" else "设置验证"
+        )
+    }
+
+    fun setNote(text: String) {
+        if (reading) return
+        val old = page.info
+        val at = page.cursor
+        val notes = sheetNotes(old.notes, at.row, at.column, text)
+        if (notes === old.notes) return
+        commit(
+            change().{before: Some(old), after: Some(old.{notes: notes}), geometry: true},
+            if (text == "") "删除批注" else "编辑批注"
+        )
+    }
+
+    fun setHyperlink(target: String) {
+        val p = page
+        val old = p.selected
+        val link = target.trim()
+        if ((old?.hyperlink ?: "") == link) return
+        val address = p.cursor
+        val cell = old ?: XlsxCell(address.row, address.column, kind = "blank")
+        val next = if (cell.kind == "blank" && link != "")
+            cell.{kind: "text", value: link, hyperlink: link}
+        else
+            cell.{hyperlink: link}
+        val delta = WorkbookCellChange(sheetKey(address.row, address.column), old, Some(next))
+        commit(change().{patch: [delta]}, if (link == "") "移除链接" else "设置链接")
+    }
+
+    fun freeze(rows: Long, columns: Long) {
+        val prior = page.info
+        if (prior.frozenRows == rows && prior.frozenColumns == columns) return
+        val next = prior.{frozenRows: rows, frozenColumns: columns}
+        commit(
+            change().{before: Some(prior), after: Some(next), geometry: true},
+            if (rows == 0L && columns == 0L) "取消冻结" else "冻结窗格"
+        )
+    }
+
     fun format(property: String, value: String = "") {
         if (reading) return
         val r = page.selection
@@ -490,6 +550,7 @@ internal class SheetBook(initial: XlsxWorkbook, val clock: () -> Long = { workbo
                         case "fill" -> s.{background: value}
                         case "align" -> s.{alignment: value}
                         case "wrap" -> s.{wrap: !current.wrap, shrink: false}
+                        case "rotation" -> s.{rotation: value.toLongOrNone() ?: s.rotation}
                         case "shrink" -> s.{shrink: !current.shrink, wrap: false}
                         case "indent" -> s.{indent: sheetLimit(s.indent + 1L, 0L, 250L)}
                         case "outdent" -> s.{indent: sheetLimit(s.indent - 1L, 0L, 250L)}
@@ -554,30 +615,55 @@ internal class SheetBook(initial: XlsxWorkbook, val clock: () -> Long = { workbo
         val m = page.selection
         val rules = ArrayList<XlsxRule>()
         if (kind != "clear") {
-            if ((kind == "greaterThan" || kind == "lessThan") &&
-                threshold.trim().toDoubleOrNone()?.isFinite() !=
-                Some(true)
+            var value = threshold.trim()
+            var second = ""
+            if (kind.startsWith("greaterThan") || kind.startsWith("lessThan")) {
+                if (value.toDoubleOrNone()?.isFinite() != Some(true))
+                    throw IllegalArgumentException(Some("请输入数值"))
+            } else if (kind == "between" || kind == "notBetween") {
+                val limits = value.replace("，", ",").split(',')
+                if (limits.size != 2L) throw IllegalArgumentException(Some("请用逗号分隔下限与上限"))
+                value = limits[0L].trim()
+                second = limits[1L].trim()
+                val low = value.toDoubleOrNone()
+                val high = second.toDoubleOrNone()
+                if (low?.isFinite() !=
+                    Some(true) ||
+                    high?.isFinite() !=
+                    Some(true) ||
+                    low!! >
+                    high!!
+                )
+                    throw IllegalArgumentException(Some("请按从小到大的顺序输入两个数值"))
+            } else if (kind == "top10" || kind == "bottom10") {
+                if (value == "") value = "10"
+                val n = value.toLongOrNone() ?: 0L
+                if (n < 1L || n > 1000L) throw IllegalArgumentException(Some("请输入 1 至 1000 的整数"))
+            } else if (kind == "equal" || kind == "notEqual") {
+                if (value == "") return
+                if (value.toDoubleOrNone()?.isFinite() != Some(true))
+                    value = "\"" + value.replace("\"", "\"\"") + "\""
+            } else if (kind == "expression") {
+                if (value.startsWith("=")) value = value.substring(1L).trim()
+                if (value == "") return
+            } else if (value ==
+                "" &&
+                "|containsText|notContainsText|beginsWith|endsWith|".contains("|" + kind + "|")
             )
-                throw IllegalArgumentException(Some("请输入数值"))
+                return
             val color = when (kind) {
                 case "dataBar" -> "85B4F5";
                 case "colorScale" -> "54BA88";
                 case "aboveAverage" -> "C6EFCE";
                 else -> "FFC7CE"
             }
-            val raw = threshold.trim()
-            val value = if (kind == "top10" || kind == "bottom10")
-                "10"
-            else if (kind == "expression" && raw.startsWith("=")) raw.substring(1L) else raw
-            if ((kind == "expression" || kind == "containsText" || kind == "equal") && value == "")
-                return
             rules
                 .add(
                     XlsxRule(
                         m,
                         kind,
                         value,
-                        "",
+                        second,
                         color,
                         if (kind == "colorScale") "FFF0B0" else "FFF2CC",
                         if (color == "FFC7CE") "9C0006" else ""
@@ -597,59 +683,19 @@ internal class SheetBook(initial: XlsxWorkbook, val clock: () -> Long = { workbo
             "条件格式"
         )
     }
-    fun pivot(operation: String, split: Boolean = false) {
+    fun pivot(operation: String, split: Boolean = false, design: XlsxPivot? = None) {
         if (reading) return
         val old = page.info
         if (operation == "refresh") {
             if (old.pivots.size != 1L) throw IllegalArgumentException(Some("在透视表工作表上刷新"))
-            val spec = old.pivots[0L]
+            val spec = design ?: old.pivots[0L]
             for (p in pages)
                 if (p.info.name == spec.source) {
-                    val next = xlsxPivotSheet(p.snapshot(), spec, old.name)
                     val previous = page.snapshot()
-                    val keep = ArrayList<XlsxCell>()
-                    val h = if (spec.columnField >= 0L) 2L else 1L
-                    var lastR = spec.row + h;
-                    var lastC = spec.column + 1L
-                    while (
-                        lastR <
-                            1048575L &&
-                            page.cell(lastR, spec.column)?.value !=
-                            None &&
-                            page.cell(lastR, spec.column)?.value !=
-                            Some("总计")
-                    )
-                        lastR += 1L
-                    while (
-                        lastC < 16383L && page.cell(spec.row + h - 1L, lastC + 1L)?.value != None
-                    )
-                        lastC += 1L
-                    for (c in previous.cells)
-                        if (c.row <
-                            spec.row ||
-                            c.column <
-                            spec.column ||
-                            c.row >
-                            lastR ||
-                            c.column >
-                            lastC
-                        )
-                            keep.add(c)
-                    val occupied = HashMap<Long, Boolean>()
-                    for (c in keep)
-                        occupied[sheetKey(c.row, c.column)] = true
-                    for (c in next.cells) {
-                        if (occupied[sheetKey(c.row, c.column)] == Some(true))
-                            throw IllegalArgumentException(Some("透视表扩展会覆盖其他数据"))
-                        keep.add(c)
-                    }
+                    val next = refreshXlsxPivot(p.snapshot(), previous, spec)
                     commit(
-                        change().{
-                            before: Some(previous),
-                            after: Some(previous.{cells: keep.toArray()}),
-                            replaceAll: true
-                        },
-                        "刷新透视表"
+                        change().{before: Some(previous), after: Some(next), replaceAll: true},
+                        if (design?.name != None) "更新透视字段和切片器" else "刷新透视表"
                     )
                     return
                 }
@@ -674,21 +720,78 @@ internal class SheetBook(initial: XlsxWorkbook, val clock: () -> Long = { workbo
         )
             i += 1L
         val name = "透视表" + i.toString()
-        val spec = XlsxPivot(
-            "PivotTable" + i.toString(),
-            old.name,
-            box,
-            0L,
-            box.lastColumn - box.column,
-            if (split) 1L else -1L,
-            operation
-        )
+        val spec = if (design?.name != None)
+            design!!.{name: "PivotTable" + i.toString(), source: old.name, range: box}
+        else
+            XlsxPivot(
+                "PivotTable" + i.toString(),
+                old.name,
+                box,
+                0L,
+                box.lastColumn - box.column,
+                if (split) 1L else -1L,
+                operation
+            )
         val next = xlsxPivotSheet(page.snapshot(), spec, name)
         commit(change().{add: name, after: Some(next)}, "插入透视表")
+    }
+    fun filterRows(value: String?, kind: String = "value") {
+        if (reading) return
+        val old = page.info
+        if (value == None && old.autoFilter == "") return
+        val next = if (value == None)
+            clearXlsxFilter(old)
+        else
+            editXlsxFilter(
+                page.snapshot(),
+                page.filterSelection(),
+                page.selection.column,
+                kind,
+                value!!,
+                styles,
+                date1904
+            )
+        commit(
+            change().{
+                before: Some(old),
+                after: Some(next.{cells: []}),
+                geometry: true,
+                filtering: true
+            },
+            if (value == None) "清除筛选" else "按列筛选"
+        )
     }
     fun sortRows(descending: Boolean) {
         if (reading) return
         commitCells(cells().sort(page.selection, descending), "按首列排序", reorders = true)
+    }
+
+    var activeSeries = 0L
+    fun seriesIndex(chart: XlsxChart): Long = if (activeSeries < chart.series.size)
+        activeSeries
+    else
+        0L
+
+    fun seriesOption(action: String) {
+        if (reading) return
+        val chart = page.selectedChart ?: return
+        if (chart.series.size == 0L || !chartHasAxes(chart.kind)) return
+        val index = seriesIndex(chart)
+        if (action == "next") {
+            activeSeries = (index + 1L) % chart.series.size
+            return
+        }
+        val old = chart.series[index]
+        val update = if (action == "secondary")
+            old.{secondary: !old.secondary}
+        else
+            old.{trendline: if (old.trendline == action) "" else action}
+        val data = Array<XlsxSeries>(chart.series.size) { i ->
+            if (i == index) update else chart.series[i]
+        }
+        replaceDrawing(
+            Some(page.info.drawings[page.chartIndex].{chart: Some(chart.{series: data})})
+        )
     }
 
     fun chart(kind: String, title: String = "") {
@@ -759,13 +862,13 @@ internal class SheetBook(initial: XlsxWorkbook, val clock: () -> Long = { workbo
             Some(XlsxMerge(row, col, row, col))
         )
     }
-    fun insertImage(drawing: XlsxDrawing) {
+    fun insertImage(drawing: XlsxDrawing, action: String = "拖入") {
         if (reading) return
         val r = drawing.row
         val c = drawing.column
         if (r < 0L || c < 0L || r >= sheetRows || c >= sheetCols)
             throw IllegalArgumentException(Some("图片位置超出工作表"))
-        replaceDrawing(Some(drawing), true, "拖入", Some(XlsxMerge(r, c, r, c)))
+        replaceDrawing(Some(drawing), true, action, Some(XlsxMerge(r, c, r, c)))
     }
     private fun replaceDrawing(
         item: XlsxDrawing?,
@@ -793,11 +896,12 @@ internal class SheetBook(initial: XlsxWorkbook, val clock: () -> Long = { workbo
                 before: Some(before),
                 after: Some(after),
                 geometry: true,
-                destination: destination
+                destination: destination,
+                previousDrawing: page.chartIndex,
+                nextDrawing: if (item?.row != None) index else -1L
             },
             label
         )
-        if (item?.row != None) page.chartIndex = index
     }
 
     fun toggleMerge() {
@@ -847,6 +951,17 @@ internal class SheetBook(initial: XlsxWorkbook, val clock: () -> Long = { workbo
         return "=" + operation + "(" + r.address() + ")"
     }
 
+    fun autoHeight(first: Long = page.selection.row, last: Long = page.selection.lastRow) {
+        if (reading) return
+        val before = page.info
+        val rows = xlsxAutomaticRows(before.rows, first, last)
+        if (rows === before.rows) return
+        commit(
+            change().{before: Some(before), after: Some(before.{rows: rows}), geometry: true},
+            "自动行高"
+        )
+    }
+
     fun resize(column: Boolean, index: Long, length: Double) {
         if (reading) return
         val before = page.info
@@ -866,7 +981,7 @@ internal class SheetBook(initial: XlsxWorkbook, val clock: () -> Long = { workbo
             val sorted = cols.toArray().sortedBy { item -> item.first }
             before.{columns: Array<XlsxColumn>(sorted.size) { i -> sorted[i] }}
         } else {
-            val height = sheetClamp(length, 15.0, 560.0)
+            val height = sheetClamp(length, 15.0, 546.0)
             if (height == page.y.length(index)) return
             val rows = ArrayList<XlsxRow>()
             for (r in before.rows)

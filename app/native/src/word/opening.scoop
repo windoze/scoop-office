@@ -1,0 +1,42 @@
+package scoop.office.app
+
+import scoop.document.editor.*
+import scoop.office.*
+import scoop.platform.fs.Path
+import scoop.platform.system.PlatformException
+import scoop.text.layout.LayoutEngine
+import scoop.text.layout.skia.SkiaFonts
+
+internal fun readCollaboration(data: String, layout: LayoutEngine): WordEdits {
+    val loaded = WordEdits(readStory(data, Some(layout)))
+    loaded.editor.loadCollaboration(data, Some(layout))
+    val _ = loaded.consumeChange()
+    loaded.editor.saveHistory.markSaved()
+    return loaded
+}
+
+internal fun openOfficeDocument(path: Path, suffix: String, faces: SkiaFonts): OfficeResult {
+    val data = try {
+        officeRead(path, officeImportLimit)
+    } catch (error: PlatformException) {
+        return OfficeResult.ReadError(error.kind)
+    }
+    return prepareOfficeFile(data, suffix, faces)
+}
+
+// OfficeIO creates the layout engine on its own thread and closes it before
+// publishing the result. Neither the live Studio nor its caches are shared.
+internal fun prepareOfficeFile(data: Array<Byte>, suffix: String, faces: SkiaFonts): OfficeResult {
+    if (suffix == collaborationSuffix)
+        return engine(faces)
+            .use { layout ->
+                OfficeResult.Collaboration(readCollaboration(String.fromUtf8(data), layout))
+            }
+    val source = readWorkspace(data, suffix)
+    val manuscript = when (source.model) {
+        case Document(val doc) ->
+            Some(engine(faces).use { layout -> WordEdits(importDocument(doc, Some(layout))) })
+        case _ -> None
+    }
+    return OfficeResult.Opened(source, manuscript)
+}

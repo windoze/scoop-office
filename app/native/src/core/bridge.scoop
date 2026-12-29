@@ -9,6 +9,7 @@ import scoop.office.OfficeFile
 import scoop.platform.fs.Path
 import scoop.ui.View
 import scoop.ui.ViewKey
+import scoop.window.LogicalPosition
 
 /** One pane keeps its document alive when another workspace owns the window. */
 internal interface OfficePane {
@@ -37,12 +38,17 @@ internal class OfficeBridge(
     val viewKey = ViewKey.Number(documentId)
     val studio: Studio get() = desktop.studio
     var reading = false
+    var toggleNavigation: () -> Unit = {}
+    var showContext: (LogicalPosition, OfficeContextMenu) -> Boolean = { _, _ -> false }
     var commitDraft: () -> Unit = {}
     var exportFile: (String, String, (Path) -> Unit) -> Unit = { _, _, _ -> Unit }
     var saveWorkingCopy: () -> Unit = {}
     var recordRevision: (String, String, OfficeFile, OfficePosition) -> Unit = { _, _, _, _ ->
         Unit
     }
+    var acceptingEdits: () -> Boolean = { false }
+    var publishEdit: (WorkspaceChange, String) -> Boolean = { _, _ -> false }
+    var activePosition: () -> OfficePosition = { OfficePosition() }
     var restoreRevision: (OfficeFile, OfficePosition) -> Boolean = { _, _ -> false }
     var canDrop: () -> Boolean = { false }
     var canDropAt: (Point) -> Boolean = { _ -> true }

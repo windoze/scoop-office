@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { checkWordDocx } from "./word-docx.mjs";
 
 function checkWordDrop(run) {
   run("new");
@@ -38,6 +39,7 @@ function checkWordDrop(run) {
 // Exercise the published JS port against the linked editor. In particular,
 // the revision checked by the UI is not a lock on the next worker command.
 export async function checkText(run, base) {
+  await checkWordDocx(run);
   checkWordDrop(run);
   const { textConnections } = await import(new URL("text-sources.mjs", base));
   const ports = textConnections({

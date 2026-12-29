@@ -1,0 +1,101 @@
+package scoop.office.app
+
+import scoop.graphics.Size
+import scoop.math.max
+import scoop.math.min
+import scoop.ui.*
+import scoop.ui.component.*
+import scoop.ui.style.read
+import scoop.window.LogicalSize
+
+/** The sidebar's inset and its scrolling body supply upper bounds to their children. */
+internal fun Constraints.workspaceSize(width: Double, height: Double): Size = constrain(
+    Size(maxWidth ?: width, maxHeight ?: height)
+)
+
+internal val inspectorBreakpoint = 470.0 + 322.0
+
+internal fun inspectorWidth(width: Double): Double = min(
+    width,
+    max(322.0, min(400.0, width * 0.31))
+)
+
+private class WorkspaceInput(
+    val desk: View,
+    val collaboration: CollaborationUi,
+    val assistant: AssistantUi?,
+    val enabled: Boolean
+) {
+    val open: Boolean get() = enabled && (collaboration.open || assistant?.open == Some(true))
+    val canDismiss: Boolean
+        get() = if (collaboration.open)
+            !collaboration.composing
+        else
+            assistant?.canDismiss() == Some(true)
+    fun close() {
+        if (!open || !canDismiss) return
+        if (collaboration.open) collaboration.close() else assistant?.hide()
+    }
+    fun content(): View {
+        if (!open) return empty()
+        if (collaboration.open)
+            return element({ mount -> CollaborationPanel(collaboration, mount) })
+        val ui = assistant ?: return empty()
+        return element({ mount -> AssistantPanel(ui, mount) })
+    }
+}
+
+/** Keep the editor and its IME mounted in the same inset while either inspector opens.
+ * The library switches to a dismissible drawer when the editor would be too narrow. */
+internal fun officeWorkspace(
+    desk: View,
+    collaboration: CollaborationUi,
+    assistant: AssistantUi? = None,
+    enabled: Boolean = true,
+    key: ViewKey = ViewKey.Position
+): View = component(
+    WorkspaceInput(desk, collaboration, assistant, enabled),
+    { props, mount -> OfficeWorkspace(props, mount) }, key
+)
+
+private class OfficeWorkspace(private val props: Props<WorkspaceInput>, scope: ComponentScope) :
+    Component(scope) {
+    private var viewport by state(
+        scope.nativeWindow.metrics?.logicalSize ?: LogicalSize(1280.0, 840.0)
+    )
+    public override fun onMount() {
+        val _ = scope
+            .observeWindow(scope.nativeWindow) { event ->
+                when (event) {
+                    case GeometryChanged(val metrics) -> viewport = metrics.logicalSize
+                    else -> Unit
+                }
+            }
+    }
+    public override fun render(): View {
+        val model = props.value
+        val density = officeTheme.read(scope).tokens.typography.body.fontSize / 14.0
+        val width = inspectorWidth(viewport.width)
+        val height = viewport.height
+        val open = binding({ model.open }, { value -> if (!value) model.close() })
+        val content: (SidebarPresentation) -> View = { shown ->
+            frame(model.content()) {
+                this.width = Some(width)
+                // A mobile drawer is a window portal, outside the title bar's layout.
+                this.height = Some(if (shown.mobile) height else max(0.0, height - headerHeight))
+            }
+        }
+        return sidebar(open, content) {
+            this.theme = Some(officeTheme)
+            this.side = SidebarSide.End
+            this.inset(model.desk)
+            this.breakpoint = inspectorBreakpoint / density
+            this.width = width / density
+            this.mobileWidth = width / density
+            this.shortcut = None
+            this.transition(None)
+            this.onCloseRequest = { _ -> model.canDismiss }
+            this.style { this.border(None) }
+        }
+    }
+}

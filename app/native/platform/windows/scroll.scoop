@@ -3,4 +3,4 @@ package scoop.office.app
 import scoop.ui.style.Theme
 import scoop.ui.style.fluent.fluentTheme
 
-internal fun sheetScrollTheme(): Theme = fluentTheme()
+internal fun officePlatformTheme(): Theme = fluentTheme()

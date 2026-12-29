@@ -43,6 +43,8 @@ internal class SlideRows(
     }
     fun forPage(page: Long): SlideRow = rows[mapping[page]]
     fun at(y: Double): Long {
+        // A held stretch above the first preview exposes background only.
+        if (y < 0.0) return rows.size
         var low = 0L
         var high = rows.size
         while (low < high) {

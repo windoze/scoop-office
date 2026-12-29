@@ -1,0 +1,126 @@
+package scoop.office.app
+
+import scoop.graphics.*
+import scoop.office.pptx.*
+import scoop.test.*
+
+@Test private class SlideContextTest {
+    private fun view(
+        doc: DeckSession,
+        tab: Long = 0L,
+        outline: SlideOutline = SlideOutline()
+    ): DeckViewport = DeckViewport(Size(1280.0, 900.0), doc, true, 0.0, false, "", "", tab, outline)
+    private fun entry(menu: OfficeContextMenu, label: String): OfficeContextItem? {
+        for (item in menu.items)
+            if (item.label == label) return Some(item)
+        return None
+    }
+    private fun menu(doc: DeckSession, target: SlideContext): OfficeContextMenu {
+        val result = OfficeContextMenu()
+        result
+            .slideCommands(target, doc, true) { command ->
+                when (command) {
+                    case "delete" -> doc.remove()
+                    case "hide" -> doc.hidePage()
+                    case "undo" -> doc.undo()
+                    case "inspect-cell.split" -> doc.inspector.execute("cell.split")
+                    case "inspect-chart.kind" -> doc.inspector.execute("chart.kind")
+                    case "inspect-slot.flipX" -> doc.inspector.execute("slot.flipX")
+                    else -> Unit
+                }
+            }
+        return result
+    }
+    @Test fun thumbnailSectionAndPlayback() {
+        val doc = DeckSession(slidesExample(false))
+        val frame = view(doc)
+        val second = frame.thumb(1L)
+        val thumb = frame.contextTarget(doc, Point(second.x + 10.0, second.y + 10.0))!!
+        assertEquals("thumbnail", thumb.kind)
+        assertEquals(1L, doc.page)
+        entry(menu(doc, thumb), "隐藏幻灯片")!!.action()
+        assertTrue(doc.current.hidden)
+        assertFalse(entry(menu(doc, thumb), "从当前页放映")!!.enabled)
+        entry(menu(doc, thumb), "撤销")!!.action()
+        assertFalse(doc.current.hidden)
+        doc.section("new")
+        val outline = SlideOutline()
+        val shown = view(doc, 3L, outline)
+        val point = Point(10.0, shown.strip.y + 8.0)
+        val header = shown.contextTarget(doc, point)!!
+        assertEquals("section", header.kind)
+        assertTrue(entry(menu(doc, header), "折叠节")!!.enabled)
+        assertFalse(entry(menu(doc, header), "上移节")!!.enabled)
+        outline.toggle(doc.current.section.id)
+        val folded = view(doc, 3L, outline).contextTarget(doc, point)!!
+        assertTrue(entry(menu(doc, folded), "展开节")!!.enabled)
+        doc.reading = true
+        val read = menu(doc, folded)
+        assertTrue(entry(read, "下一张")!!.enabled)
+        assertEquals(None, entry(read, "移除节")?.label)
+        assertEquals(None, entry(read, "撤销")?.label)
+        doc.present(true)
+        assertEquals(None, view(doc).contextTarget(doc, point)?.kind)
+        assertEquals(0L, menu(doc, folded).items.size)
+    }
+    @Test fun selectionAndUndo() {
+        val one = PptxShape("标题", 40.0, 50.0, 150.0, 55.0)
+        val two = PptxShape("第二个", 380.0, 90.0, 120.0, 52.0)
+        val doc = DeckSession(PptxPresentation([PptxSlide([one, two])]))
+        val frame = view(doc)
+        val at = frame.matrix(two).map(Point(20.0, 20.0))
+        val single = frame.contextTarget(doc, at)!!
+        assertEquals(1L, doc.selected)
+        assertTrue(entry(menu(doc, single), "编辑文字")!!.enabled)
+        doc.selectAll()
+        val many = menu(doc, frame.contextTarget(doc, at)!!)
+        assertEquals(2L, doc.selectedIds().size)
+        assertFalse(entry(many, "横向分布")!!.enabled)
+        assertEquals(None, entry(many, "编辑文字")?.label)
+        entry(many, "删除对象")!!.action()
+        assertEquals(0L, doc.current.shapes.size)
+        val page = menu(doc, view(doc).contextTarget(doc, at)!!)
+        assertFalse(entry(page, "全选对象")!!.enabled)
+        entry(page, "撤销")!!.action()
+        assertEquals(2L, doc.current.shapes.size)
+        assertFalse(doc.history.isDirty)
+    }
+    @Test fun tableChartAndTemplate() {
+        val grid = PptxShape(
+            "甲\t乙\n丙\t丁",
+            60.0,
+            80.0,
+            300.0,
+            140.0,
+            kind = "table",
+            rotation = 30.0
+        )
+        val chart = pptxNewChart().{x: 510.0, y: 80.0, width: 290.0, height: 220.0}
+        val doc = DeckSession(PptxPresentation([PptxSlide([grid, chart])]))
+        val frame = view(doc)
+        val bottom = frame.matrix(grid).map(Point(240.0, 100.0))
+        val cell = menu(doc, frame.contextTarget(doc, bottom)!!)
+        assertFalse(entry(cell, "合并单元格")!!.enabled)
+        assertEquals("丁", doc.inspector.begin("cell.text"))
+        doc.inspector.execute("cell.text", "右下角")
+        assertEquals("甲\t乙\n丙\t右下角", doc.shape!!.text)
+        val first = frame.matrix(grid).map(Point(45.0, 20.0))
+        val _ = frame.contextTarget(doc, first)
+        doc.inspector.execute("cell.merge", "1x2")
+        val merged = menu(doc, frame.contextTarget(doc, first)!!)
+        entry(merged, "拆分单元格")!!.action()
+        assertEquals(4L, pptxTableBoxes(doc.shape!!).size)
+        val graph = frame.matrix(chart).map(Point(40.0, 50.0))
+        val chartMenu = menu(doc, frame.contextTarget(doc, graph)!!)
+        entry(chartMenu, "切换图表类型")!!.action()
+        assertEquals("line", doc.shape!!.chart!!.kind)
+        doc.inspector.execute("master")
+        doc.inspector.execute("slot.addText")
+        val template = view(doc, 10L)
+        val slot = template.matrix(doc.inspector.slot!!).map(Point(10.0, 10.0))
+        val options = menu(doc, template.contextTarget(doc, slot)!!)
+        assertEquals(None, entry(options, "删除对象")?.label)
+        entry(options, "水平翻转")!!.action()
+        assertTrue(doc.inspector.slot!!.flipX)
+    }
+}

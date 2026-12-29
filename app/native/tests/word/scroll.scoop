@@ -1,0 +1,120 @@
+package scoop.office.app
+
+import scoop.document.editor.*
+import scoop.graphics.*
+import scoop.test.*
+import scoop.text.*
+import scoop.text.layout.*
+
+@Test
+private class WordScrollTest {
+    @Test
+    fun dragToADistantPageBeforeFullPaginationAndKeepItAfterDelivery() {
+        Studio()
+            .use { studio ->
+                val text = StringBuilder()
+                for (index in 0L..<128L) {
+                    if (index > 0L) text.append("\n")
+                    text.append("远页排版测试")
+                }
+                val story = story(plainParagraph(SourceStamp(1L, 1L), text.toString(), body))
+                val rows = Array<Format>(128L) { n ->
+                    Format(start = if (n == 0L) Start.Flow else Start.Page)
+                }
+                val doc = story.{formats: rows}
+                val control = WorkControl()
+                val parts = ArrayList<Book>()
+                val delivery = Delivery(1L, control) { part ->
+                    if (parts.size == 0L) parts.add(part)
+                    Unit
+                }
+                val complete = WordLayout(studio.layout).layout(doc, Some(delivery))
+                assertEquals(128L, complete.count)
+                val prefix = parts[0L]
+                val scroll = ScrollPosition()
+                val page = 95L
+                assertTrue(prefix.count < page)
+                val partial = scroll.arrangeBook(prefix, 800.0, 500.0, None)
+                val goal = page.toDouble() * partial.stride
+                assertTrue(scroll.track(partial).height > goal + partial.extent)
+                assertTrue(scroll.seek(goal))
+                val preview = VisiblePages(studio.layout, doc, control)
+                    .locate(page, prefix, control)
+                assertTrue(preview.contains(page))
+                val fast = scroll.arrangeBook(preview, 800.0, 500.0, None)
+                assertEquals(page, fast.current)
+                val final = scroll.arrangeBook(complete, 800.0, 500.0, None)
+                assertEquals(page, final.current)
+                assertEquals(final.maximum + final.extent, scroll.track(final).height)
+            }
+    }
+
+    @Test
+    fun dragToPageThenZoomAndResumeKeyboardNavigation() {
+        val scroll = ScrollPosition()
+        val first = scroll.arrange(6L, 800.0, 500.0)
+        val start = scroll.track(first)
+        assertEquals(0.0, start.offset)
+        assertEquals(4920.0, start.height)
+        assertTrue(scroll.seek(first.stride))
+        assertTrue(scroll.seek(first.stride * 3.0))
+        val zoom = scroll.arrange(6L, 900.0, 500.0)
+        assertEquals(3L, zoom.current)
+        assertEquals(3.0 * zoom.stride, zoom.offset)
+        scroll.step(-1L)
+        assertEquals(2L, scroll.arrange(6L, 900.0, 500.0).current)
+        assertTrue(scroll.seek(zoom.maximum))
+        assertEquals(5L, scroll.arrange(6L, 900.0, 500.0).current)
+        assertFalse(scroll.seek(zoom.maximum))
+        assertTrue(scroll.seek(0.0))
+        assertEquals(0L, scroll.arrange(6L, 900.0, 500.0).current)
+    }
+
+    @Test
+    fun seekingPastAnIncompletePrefixRequestsTheMissingBand() {
+        val scroll = ScrollPosition()
+        val first = scroll.arrange(2L, 800.0, 500.0, complete = false)
+        val requested = ArrayList<Long>()
+        scroll.request = { page, _ ->
+            requested.add(page);
+            Unit
+        }
+        val target = 3.0 * first.stride
+        assertTrue(scroll.track(first).height >= target + first.extent)
+        assertTrue(scroll.seek(target))
+        scroll.flush()
+        assertEquals(3L, requested[0L])
+        val stillWaiting = scroll.arrange(2L, 800.0, 500.0, complete = false)
+        assertEquals(first.maximum, stillWaiting.offset)
+        assertEquals(target, scroll.track(stillWaiting).offset)
+        val ready = scroll.arrange(5L, 800.0, 500.0)
+        assertEquals(target, ready.offset)
+        assertEquals(ready.maximum + ready.extent, scroll.track(ready).height)
+    }
+
+    @Test
+    fun elasticMotionShiftsTextHitsSelectionAndDropsWithoutChangingThePage() {
+        Studio()
+            .use { studio ->
+                val editor = WordEdits(wordExample(true)).editor
+                editor.type("正文")
+                val doc = editor.doc
+                val book = Typesetter(studio.layout, doc).layout()
+                val frame = pageFrame(book, ScrollPosition(), Size(1000.0, 800.0), 100.0)
+                val range = ByteRange(0L, doc.length)
+                val before = wordDragBoxes(frame, range)[0L]
+                val shifted = frame.{overscroll: 42.0}
+                val after = wordDragBoxes(shifted, range)[0L]
+                assertEquals(before.y + 42.0, after.y)
+                assertEquals(frame.page, shifted.page)
+                assertEquals(frame.viewport.offset, shifted.viewport.offset)
+                val p = Point(before.x + 1.0, before.y + 1.0)
+                val q = Point(p.x, p.y + 42.0)
+                assertEquals(frame.pageAt(p), shifted.pageAt(q))
+                assertEquals(wordDropPosition(frame, p), wordDropPosition(shifted, q))
+                assertTrue(shifted.pageAt(Point(p.x, shifted.y + 1.0)) == None)
+                val pulledUp = frame.{overscroll: -42.0}
+                assertTrue(pulledUp.pageAt(Point(p.x, pulledUp.y - 1.0)) == None)
+            }
+    }
+}

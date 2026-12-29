@@ -1,3 +1,5 @@
+import { commandHint } from "./shortcuts.mjs";
+import { fileTarget, destination, deliver } from "./file-access.mjs";
 import { workbookConnections } from "./workbook-sources.mjs";
 import { workbookLocalMillis } from "./calculate.mjs";
 import { SlideSources } from "./presentation.mjs";
@@ -7,7 +9,7 @@ import { mountSlides, slideExample, slideSummary } from "./slides.mjs";
 
 const $ = name => document.getElementById(name);
 const families = {
-  text: { formats: ["docx", "doc", "odt", "wps"], label: "文档" },
+  text: { formats: ["docx", "doc", "odt", "wps", "wordlite"], label: "文档" },
   sheet: { formats: ["xlsx", "xls", "ods", "et", "sheetlite"], native: "sheetlite", label: "工作簿", mount: mountSheet, example: sheetExample, title: "河岸街区 · 建设清单" },
   slide: { formats: ["pptx", "ppt", "odp", "dps", "slidelite"], native: "slidelite", label: "演示文稿", mount: mountSlides, example: slideExample, title: "河岸街区 · 提案" }
 };
@@ -17,7 +19,7 @@ export const documentName = (file, ext) =>
   file.name.slice(0, file.name.lastIndexOf(".")) + (templates.has(ext) ? " - 副本" : "");
 export const familyOf = ext => Object.keys(families).find(k => families[k].formats.includes(documentFormat(ext)));
 
-export function createWorkspace({ notify, call, status, focus, reading, wordChanged, wordHistory, onRevision, onSwitch }) {
+export function createWorkspace({ notify, ask, call, status, focus, reading, wordChanged, wordHistory, onRevision, onSwitch }) {
   const host = $("surface"), toolbar = $("panel-tools");
   const documents = { text: { name: $("name").value, sample: true } };
   let current = "text", view, busy = false;
@@ -70,11 +72,20 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
   }
   async function historyCommand(action, data, allowed) {
     const doc = documents[current], format = families[current].native;
-    const mutating = !["state", "show", "cue"].includes(action);
+    const writer = action.startsWith("writer_");
+    const args = JSON.parse(data);
+    const mutating = writer ? action === "writer_call" && args.name === "doc_edit" :
+      !["state", "show", "cue"].includes(action);
+    if (writer && !allowed()) throw Error("当前文档已切换");
+    if (writer) args.position = { ...position(doc),
+      ...(current === "slide" ? {column:view?.shapeNumber?.() ?? 0} : {}) };
+    const viewport = host.querySelector(".grid-view, .slide-workspace");
+    const scroll = viewport && [viewport.scrollLeft,viewport.scrollTop];
+    if (writer && mutating && view?.drafting)
+      return {source:JSON.stringify({ok:false,message:"用户正在输入，请在其完成后重新读取。"})};
     if (mutating && (busy || reading() || view?.playing || !allowed())) throw Error("当前无法修改工作稿");
     if (mutating) { busy = true; status(); }
     try {
-      const args = JSON.parse(data);
       const response = await call("panelHistory", action, [], JSON.stringify({ ...args, format }),
         () => !doc.historyError && doc === documents[current]);
       if (doc.historyError) throw doc.historyError;
@@ -87,15 +98,27 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
         const previous = capture(doc);
         const { savedPosition, ...model } = result.model;
         const next = { model, position: savedPosition, media: response.media, sources: undefined,
-          basis: Number(args.value.slice(1)), point: Symbol() };
+          basis: writer ? result.basis : Number(args.value.slice(1)), point: Symbol() };
+        if (writer) {
+          if (current === "sheet") model.active = doc.model.active;
+          else {
+            const uid = doc.model.slides[previous.position.page]?.uid;
+            const page = model.slides.findIndex(slide => slide.uid === uid);
+            next.position = { page: page < 0 ? Math.max(0, Math.min(previous.position.page, model.slides.length - 1)) : page };
+          }
+        }
         swap(doc, next);
         next.sources = doc.sources;
         doc.undo.push({ restore: true, scope: { structure: true }, before: previous.point,
-          after: next.point, previous, next });
+          after: next.point, previous, next, revisionLabel:writer ? result.state.message : "恢复版本" });
         if (doc.undo.length > 80) doc.undo.shift();
         doc.redo.length = 0;
         doc.sample = false;
-        result.state.message = "已恢复为新编辑，可撤销";
+        if (!writer) result.state.message = "已恢复为新编辑，可撤销";
+        else {
+          if (scroll) host.querySelector(".grid-view, .slide-workspace")?.scrollTo(...scroll);
+          onRevision();
+        }
         response.source = JSON.stringify(result.state);
         refresh();
       }
@@ -238,7 +261,7 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
       sheetStamp: () => sheetStamp(doc),
       reading: reading(),
       change,
-      notify,
+      notify, ask,
     });
     if (doc.position) view.goTo(current === "sheet" ? doc.position : doc.position.page);
     refresh();
@@ -280,7 +303,7 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
     doc.point = redo ? item.after : item.before;
     view.refresh();
     record(doc, "local", item.event ? slideSummary(item.event, doc.model) :
-      (redo ? "重做" : "撤销") + (item.restore ? "恢复版本" : item.scope?.summary || "编辑"));
+      (redo ? "重做" : "撤销") + (item.restore ? item.revisionLabel : item.scope?.summary || "编辑"));
     refresh();
   }
   function show(k, replacement) {
@@ -301,7 +324,6 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
     $("formats").value = doc.format || families[k].formats[0];
     $("file-new").lastChild.textContent = "新建" + families[k].label;
     $("file-export").lastChild.textContent = "下载 " + $("formats").value.toUpperCase();
-    for (const button of $("switches").children) button.setAttribute("aria-pressed", k === button.dataset.app);
     $("fileMenu").hidden = true;
     $("find").hidden = true;
     if (k !== "text" && !doc.family) {
@@ -321,31 +343,39 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
       sample: !blank, model: families[k].example(blank), undo: [], redo: [] };
   }
   const canReplace = k => !dirty(k) || confirm("当前" + families[k].label + "的更改尚未保存，继续打开会丢失更改。继续吗？");
-  async function open(k, file, ext) {
+  async function open(k, file, ext, handle) {
     if (busy || !canReplace(k)) return false;
     busy = true;
     status();
     try {
       const value = await call("panelOpen", ext, [], new Uint8Array(await file.arrayBuffer()));
       const model = JSON.parse(value.source);
-      show(k, { name: documentName(file, ext), format: documentFormat(ext), model, media: value.media, undo: [], redo: [] });
+      show(k, { target: fileTarget(handle, file, ext), name: documentName(file, ext), format: documentFormat(ext), model, media: value.media, undo: [], redo: [] });
       return true;
     } catch (error) { notify("无法打开文件。" + error.message); return false; }
     finally { busy = false; status(); }
   }
   const serialize = () => JSON.stringify(content(documents[current]));
-  async function download(preferred) {
+  async function download(preferred, mode = "download") {
     if (busy) return;
-    const doc = documents[current], ext = preferred || $("formats").value, point = doc.point;
+    const doc = documents[current], original = mode === "write" && doc.target;
+    const ext = original?.ext || preferred || $("formats").value, point = doc.point;
+    const name = ($("name").value.trim() || "Scoop Office") + "." + ext;
     const native = ext === families[current].native;
     busy = true;
     status();
     try {
+      const plan = await destination(mode, original, name, ext);
+      if (plan.cancelled) { if (plan.message) notify(plan.message); return; }
       const { bytes } = await call("panelSave", ext, [], serialize(), () => !native || !doc.historyError);
       if (native && doc.historyError) throw doc.historyError;
       if (!bytes?.length) throw new Error("没有可下载的内容");
-      const name = ($("name").value.trim() || "Scoop Office") + "." + ext;
-      const saved = await exportFile(name, new Blob([bytes], { type:"application/octet-stream" }), notify);
+      const { saved, target } = await deliver(plan, name, new Blob([bytes], { type:"application/octet-stream" }), notify, exportFile);
+      if (plan.as && target) {
+        doc.target = target;
+        $("name").value = doc.name = documentName(target.handle, ext);
+        doc.format = ext;
+      }
       if (saved) {
         doc.savedPoint = point;
         doc.savedBasis = doc.basis;
@@ -358,15 +388,12 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
   $("formats").onchange = () => {
     documents[current].format = $("formats").value;
     $("file-export").lastChild.textContent = "下载 " + $("formats").value.toUpperCase();
+    status();
   };
-  const mac = /Mac|iPhone|iPad/.test(navigator.platform);
-  $("panel-undo").title = mac ? "撤销 (⌘Z)" : "撤销 (Ctrl+Z)";
-  $("panel-redo").title = mac ? "重做 (⇧⌘Z)" : "重做 (Ctrl+Y)";
+  commandHint($("panel-undo"), "撤销");
+  commandHint($("panel-redo"), "重做");
   $("panel-undo").onclick = () => history(false);
   $("panel-redo").onclick = () => history(true);
-  for (const button of $("switches").children) button.onclick = () => {
-    if (current !== button.dataset.app && !busy) show(button.dataset.app);
-  };
   document.addEventListener("keydown", event => {
     if (current === "text" || event.isComposing || document.querySelector("dialog[open]") || !(event.metaKey || event.ctrlKey)) return;
     if (["INPUT", "TEXTAREA"].includes(event.target.tagName) || event.target.isContentEditable) return;
@@ -376,6 +403,7 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
     history(key === "y" || event.shiftKey);
   });
   return {
+    get document() { return documents[current]; },
     get current() { return current; }, get busy() { return busy; }, get playing() { return !!view?.playing; },
     dirty: () => dirty(current), anyDirty: () => Object.keys(documents).some(dirty),
     open, show, download, redraw, history, historyCommand, preview, canDropAt,
@@ -400,6 +428,8 @@ export function createWorkspace({ notify, call, status, focus, reading, wordChan
       if(!documents.slide)throw Error("请先打开演示文稿");
       return sources(documents.slide).connect(source,access);
     },
+    get target() { return documents[current].target; },
+    bindWordFile(target) { documents.text.target = target; },
     setSample(value) { documents.text.sample = value; },
     info(k) {
       const doc = documents[k];

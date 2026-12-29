@@ -1,3 +1,4 @@
+import { switchDocument } from "./support.mjs";
 import assert from "node:assert/strict";
 
 // Exercise the real editing worker and download/import paths, including
@@ -8,7 +9,7 @@ export default async function panelHistory(page, url) {
   const click = id => page.locator("#" + id).click();
   for (const family of ["sheet", "slide"]) {
     const ext = family + "lite";
-    const canvas = family === "sheet" ? '[data-cell="A10"]' : ".sl-frame .sl-canvas";
+    const canvas = family === "sheet" ? '[data-cell="A10"]' : ".sl-frame .sl-canvas:not(.sl-template-preview)";
     const title = family === "sheet" ? "预算表" : "项目提案";
     const label = title + "待审";
     const drop = async text => {
@@ -74,10 +75,10 @@ export default async function panelHistory(page, url) {
     await page.waitForFunction(value => !document.querySelector("#surface").textContent.includes(value), label);
     await click("co-all");
     await page.locator('[data-commit="C2"]').waitFor();
-    await page.locator('[data-app="text"]').click();
+    await switchDocument(page, "text");
     await page.waitForFunction(() => document.querySelector("#co-head").textContent.endsWith("C0"));
     assert.equal(await page.textContent("#co-name"), "我");
-    await page.locator('[data-app="' + family + '"]').click();
+    await switchDocument(page, family);
     await page.locator('[data-commit="C2"]').waitFor();
     // The approving port must not become the author of somebody else's edit.
     const accepted = await page.evaluate(async family => {

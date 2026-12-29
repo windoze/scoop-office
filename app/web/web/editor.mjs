@@ -1,3 +1,8 @@
+import { commandHint } from "./shortcuts.mjs";
+import { fileTarget, destination, deliver } from "./file-access.mjs";
+import { showWordForm } from "./word-forms.mjs";
+import { showContextMenu, watchMenuScroll } from "./context-menu.mjs";
+import { clipboardAction } from "./clipboard.mjs";
 import { fontPicker, syncFont } from "./type-controls.mjs";
 import { createHome, exportFile } from "./home.mjs";
 import { createWordDrops } from "./word-drop.mjs";
@@ -49,7 +54,7 @@ function fail(error) {
   notify(error);
 }
 const workspace = createWorkspace({
-  notify, call, status, focus: focusEditor, reading: () => reading,
+  notify, ask, call, status, focus: focusEditor, reading: () => reading,
   wordHistory: redo => action(redo ? "重做" : "撤销"),
   wordChanged: () => changed, onRevision: () => collaboration.changed(false, true),
   onSwitch: kind => {
@@ -75,16 +80,23 @@ export function connectPresentation(source, access) {
   return workspace.connectPresentation(source, access);
 }
 const assistant = createAssistant({
-  call, apply, focus:focusEditor,
+  call: (kind, action, args, data, allowed) => workspace.current === "text"
+    ? call(kind, action, args, data, allowed) : workspace.historyCommand(action, data, allowed),
+  apply: result => {
+    if (workspace.current === "text") apply(result);
+    else collaboration.changed(false, true);
+  },
+  focus:focusEditor,
   onOpen: () => collaboration?.close(),
   viewVersion: id => collaboration?.inspectVersion(id),
   handoff: action => collaboration.handoff(action),
   refreshActivity: () => collaboration.refresh(),
   refreshGeometry,
   editor: () => ({
-    selected: state?.selected || "", division:collaboration?.division, taken:collaboration?.taken,
+    family:workspace.current, document:workspace.document,
+    selected: workspace.current === "text" ? state?.selected || "" : "", division:collaboration?.division, taken:collaboration?.taken,
     editing: document.activeElement === ime, busy:fileBusy || workspace.busy || stopped, reading, composing,
-    active: workspace.current === "text" && $("home").hidden && !stopped,
+    active: $("home").hidden && !stopped && !workspace.playing,
   }),
 });
 collaboration = createCollaboration({
@@ -134,17 +146,28 @@ function focusEditor() {
   placeInput();
   ime.focus({ preventScroll: true });
 }
+for (const [id, label, description] of [
+  ["open","打开"], ["search","查找","查找与替换"], ["go-home","起始页","返回起始页"],
+  ["ai-open","AI 助手"], ["collab-open","协作","协作与版本历史"],
+]) commandHint($(id), label, description);
+for (const [action, label] of [["open","打开"],["pdf","导出 PDF"],["print","打印"]])
+  commandHint(document.querySelector('[data-file="' + action + '"]'), label);
 function status() {
   const dirty = workspace.dirty();
   const busy = fileBusy || workspace.busy;
   assistant.update();
   collaboration.controls();
   $("go-home").disabled = busy;
-  $("switches").inert = busy;
   $("surface").inert = busy;
   $("panel-tools").inert = busy;
   $("panel-actions").inert = busy;
-  for (const id of ["formats", "download", "mode", "files", "open", "name"]) $(id).disabled = busy;
+  for (const id of ["formats", "download", "write", "mode", "files", "open", "name"]) $(id).disabled = busy;
+  const path = workspace.target?.handle.name;
+  $("write").hidden = !path;
+  const saveLabel = path ? "保存到 " + path : "保存副本";
+  commandHint($("write"), "保存", saveLabel);
+  commandHint(document.querySelector('[data-file="write"]'), "保存", saveLabel);
+  commandHint(document.querySelector('[data-file="save-as"]'), "另存为", "另存为 " + $("formats").value.toUpperCase());
   $("status").textContent = busy ? "正在处理文件…" : dirty ? "有未保存的更改" : "本地文档";
   if (!home.visible) document.title = (dirty ? "• " : "") + ($("name").value || "未命名") + " · Scoop Office";
 }
@@ -190,6 +213,7 @@ function apply(next, reset = false, reveal = false) {
   if (redraw && !reset) prioritizeEdit();
   updateSelection();
   updateControls();
+  syncHeadings();
   // Preserve the last caret until its new geometry and pixels are ready.
   if (reset) overlay();
   if (!redraw) refreshGeometry();
@@ -328,7 +352,7 @@ function showGeometry(owner, result) {
 }
 async function edit(kind, text = "", args = [current], data = "", reveal = true) {
   if (!state || fileBusy || workspace.current !== "text") return;
-  if (reading && !["move", "hit"].includes(kind) && !(kind === "command" && text === "全选")) return;
+  if (reading && !(kind === "goHeading" && !text) && !["move", "hit"].includes(kind) && !(kind === "command" && text === "全选")) return;
   const started = navigation;
   try {
     const result = await call(kind, text, args, data);
@@ -450,9 +474,178 @@ function zoom(to) {
   resize();
   viewport.scrollTop = fit==="page"?current*(pageHeight+gap):top * (pageHeight + gap);
 }
+const headings = $("headings");
+let headingGeneration, pendingHeadings;
+async function syncHeadings() {
+  if (!state || headings.hidden || document.body.classList.contains("folded")) return;
+  const version = state.generation;
+  if (version !== headingGeneration) {
+    if (pendingHeadings === version) return;
+    pendingHeadings = version;
+    try {
+      const result = await call("headings");
+      if (version !== state.generation || pendingHeadings !== version) return;
+      const items = JSON.parse(result.source);
+      const options = items.map(({ level, start, text }) => {
+        const option = new Option("\u2002".repeat(Math.max(0, level - 1)) + text, String(start));
+        option.title = text;
+        option.dataset.level = level;
+        return option;
+      });
+      const top = headings.scrollTop;
+      headings.replaceChildren(...options);
+      $("no-headings").hidden = headings.hidden || !!options.length;
+      headings.scrollTop = top;
+      headingGeneration = version;
+    } catch (error) {
+      notify(error.message);
+      return;
+    } finally {
+      if (pendingHeadings === version) pendingHeadings = undefined;
+    }
+  }
+  const offset = state.position[2];
+  let lo = 0, hi = headings.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (Number(headings.options[mid].value) > offset) hi = mid;
+    else lo = mid + 1;
+  }
+  if (headings.selectedIndex !== lo - 1) headings.selectedIndex = lo - 1;
+}
+function headingView(enable) {
+  headings.hidden = !enable;
+  $("thumbs").hidden = enable;
+  $("show-headings").setAttribute("aria-pressed", String(enable));
+  $("show-pages").setAttribute("aria-pressed", String(!enable));
+  $("no-headings").hidden = !enable || headingGeneration !== state?.generation || !!headings.length;
+  if (enable) syncHeadings();
+  else markPage(current);
+  schedule();
+}
+$("show-headings").onclick = () => headingView(true);
+$("show-pages").onclick = () => headingView(false);
+function jumpToHeading() {
+  if (headings.selectedIndex < 0 || !state) return;
+  edit("goHeading", "", [current, headingGeneration, Number(headings.value)]);
+  if (small.matches) fold(true);
+}
+headings.onchange = jumpToHeading;
+// The list box retains its native keyboard navigation. Delay pointer selection
+// until release so that dragging never replaces the current text selection.
+let chapterDrag;
+function clearChapterDrag() {
+  if (!chapterDrag) return;
+  const { id, source, target } = chapterDrag;
+  chapterDrag = null;
+  delete source.dataset.dragging;
+  if (target) delete target.dataset.drop;
+  if (headings.hasPointerCapture(id)) headings.releasePointerCapture(id);
+}
+function chapterUnderPointer(event) {
+  const rect = headings.getBoundingClientRect();
+  if (event.clientX < rect.left || event.clientX >= rect.right) return;
+  const y = event.clientY;
+  if (y < rect.top || y >= rect.bottom) return;
+  let a = 0, b = headings.length;
+  while (a < b) {
+    const mid = (a + b) >>> 1;
+    if (headings.options[mid].getBoundingClientRect().bottom <= y) a = mid + 1;
+    else b = mid;
+  }
+  return headings.options[a];
+}
+headings.addEventListener("pointerdown", event => {
+  if (reading || fileBusy || !event.isPrimary || event.button !== 0 || headingGeneration !== state?.generation) return;
+  const source = chapterUnderPointer(event);
+  if (!source || event.clientX > headings.getBoundingClientRect().left + headings.clientWidth) return;
+  event.preventDefault();
+  headings.focus({ preventScroll:true });
+  chapterDrag = { source, id:event.pointerId, y:event.clientY, version:headingGeneration };
+  headings.setPointerCapture(event.pointerId);
+});
+headings.addEventListener("pointermove", event => {
+  const drag = chapterDrag;
+  if (!drag || event.pointerId !== drag.id) return;
+  if (reading || drag.version !== state?.generation) return clearChapterDrag();
+  if (!drag.active && Math.abs(event.clientY - drag.y) < 4) return;
+  drag.active = true;
+  drag.source.dataset.dragging = "true";
+  if (drag.target) delete drag.target.dataset.drop;
+  const box = headings.getBoundingClientRect();
+  if (event.clientY < box.top + 18) headings.scrollTop -= 12;
+  if (event.clientY > box.bottom - 18) headings.scrollTop += 12;
+  const option = chapterUnderPointer(event);
+  drag.target = null;
+  if (!option || option === drag.source) return;
+  const rect = option.getBoundingClientRect();
+  const fraction = (event.clientY - rect.top) / rect.height;
+  drag.target = option;
+  drag.place = fraction < .32 ? "before" : fraction > .68 ? "after" : "inside";
+  option.dataset.drop = drag.place;
+});
+headings.addEventListener("pointerup", event => {
+  const drag = chapterDrag;
+  if (!drag || drag.id !== event.pointerId) return;
+  clearChapterDrag();
+  if (reading || drag.version !== state?.generation) return;
+  if (!drag.active) {
+    headings.selectedIndex = drag.source.index;
+    jumpToHeading();
+  } else if (drag.target) {
+    edit("goHeading", drag.place, [current, drag.version, +drag.source.value, +drag.target.value]);
+  }
+});
+headings.addEventListener("pointercancel", clearChapterDrag);
+headings.addEventListener("lostpointercapture", clearChapterDrag);
+headings.onkeydown = e => {
+  if (e.key === "Escape" && chapterDrag) { clearChapterDrag(); e.preventDefault(); return; }
+  if (!reading && e.altKey && ["ArrowUp", "ArrowDown"].includes(e.key) && headings.selectedIndex >= 0) {
+    e.preventDefault();
+    const step = e.key === "ArrowDown" ? 1 : -1;
+    const source = headings.options[headings.selectedIndex];
+    let target = source.index + step;
+    while (headings.options[target] && +headings.options[target].dataset.level > +source.dataset.level) target += step;
+    const option = headings.options[target];
+    if (option && option.dataset.level === source.dataset.level)
+      edit("goHeading", step > 0 ? "after" : "before", [current, headingGeneration, +source.value, +option.value]);
+    return;
+  }
+  if (e.key === "Enter") { e.preventDefault(); jumpToHeading(); focusEditor(); }
+};
+const reopen = $("reopen-nav"), stage = reopen.parentElement;
+commandHint($("side"), "导航窗格", "文档导航 · 页面和目录");
+commandHint(reopen, "导航窗格", "打开导航窗格");
+commandHint($("fold"), "导航窗格", "收起导航窗格");
+stage.addEventListener("pointermove", event => {
+  if (workspace.current !== "text" || !document.body.classList.contains("folded")) return;
+  const {left, top} = stage.getBoundingClientRect();
+  const x = event.clientX - left, y = event.clientY - top;
+  reopen.classList.toggle("near", event.buttons === 0 && x >= 0 && x < 80 && y >= 0 && y < 64);
+});
+stage.addEventListener("pointerleave", () => reopen.classList.remove("near"));
+$("document-nav").oncontextmenu = event => {
+  const heading = headings.hidden ? null : chapterUnderPointer(event);
+  const thumb = event.target.closest("#thumbs button");
+  const items = [];
+  if (heading) items.push({label:"转到标题", action:() => {
+    headings.selectedIndex = heading.index;
+    jumpToHeading();
+  }}, null);
+  if (thumb) items.push({label:"转到此页", action:() => thumb.click()}, null);
+  showContextMenu(event, [...items,
+    {label:"目录", enabled:headings.hidden, action:() => headingView(true)},
+    {label:"页面缩略图", enabled:!headings.hidden, action:() => headingView(false)}, null,
+    {label:"收起导航窗格", action:() => fold(true)}
+  ]);
+};
+reopen.onclick = () => fold(false);
 function fold(hide) {
+  reopen.classList.remove("near");
   document.body.classList.toggle("folded", hide);
   $("side").classList.toggle("active", !hide);
+  $("side").setAttribute("aria-expanded", String(!hide));
+  if (!hide) syncHeadings();
   resize();
 }
 fold(small.matches);
@@ -689,8 +882,78 @@ async function hit(event, extend) {
   }
   locating = false;
 }
+paper.addEventListener("contextmenu", async event => {
+  const sheet = event.target.closest(".sheet");
+  if (!sheet) return;
+  event.preventDefault();
+  event.stopPropagation();
+  stopDrag();
+  const mode = reading;
+  let owner = state;
+  const valid = () => owner && owner === state && reading === mode && !dropBlocked() &&
+    workspace.current === "text" && !workspace.busy && !home.visible && !document.querySelector("dialog[open]");
+  if (!valid()) return;
+
+  // A late worker response must not reopen a menu after the next interaction.
+  // composedPath() is cleared as soon as synchronous event dispatch ends.
+  const path = event.composedPath();
+  const pending = new AbortController();
+  const cancel = () => pending.abort();
+  for (const name of ["keydown","pointerdown"])
+    document.addEventListener(name, cancel, {capture:true, signal:pending.signal});
+  watchMenuScroll(path, cancel, pending.signal);
+  window.addEventListener("blur", cancel, {signal:pending.signal});
+  try {
+    // Selection commands are ordered, but the geometry worker is independent.
+    // Let a preceding keyboard selection reach both replicas before querying it.
+    await session.queue;
+    if (pending.signal.aborted || !sheet.isConnected || owner.generation !== state?.generation) return;
+    owner = state;
+    if (!valid()) return;
+    const page = +sheet.dataset.page, raster = bitmaps.get(page);
+    const rect = sheet.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const x = (event.clientX - rect.left) * owner.width / rect.width;
+    const y = (event.clientY - rect.top) * owner.height / rect.height;
+    const exact = raster?.generation === owner.generation ? raster.exact : owner.complete;
+    const { source } = await (exact ? session.pager : session.view).run({
+      kind:"hit", text:"context", args:[page, x, y, owner.generation, Number(mode)]
+    });
+    if (!source || !valid() || pending.signal.aborted) return;
+    const target = JSON.parse(source);
+    if (!target.keep) {
+      const affinity = Number(target.upstream);
+      const next = await call("place", "", [target.start,affinity,target.end,affinity], "",
+        () => valid() && !pending.signal.aborted);
+      if (!next.generation) return;
+      apply(next);
+      owner = next;
+    }
+    if (!valid() || pending.signal.aborted) return;
+    focusEditor();
+    const run = name => {
+      if (!valid()) return;
+      if (name === "复制链接地址")
+        return clipboardAction("复制", {read:() => target.url, valid, notify});
+      if (name === "查看批注") return notify(target.comment);
+      if (name === "删除选区") {
+        if (owner.position[0] !== owner.position[2]) return edit("erase");
+        return;
+      }
+      return action(name);
+    };
+    showContextMenu(event, target.items.map(item => item && {
+      label:item.label, command:item.action, enabled:item.enabled, action:() => run(item.action)
+    }), path);
+  } catch (error) {
+    if (!pending.signal.aborted && valid()) notify(error.message);
+  } finally {
+    pending.abort();
+  }
+});
 paper.onpointerdown = event => {
   if (event.button !== 0 || drag != null || !event.target.closest(".sheet")) return;
+  if (event.ctrlKey && /Mac|iPhone|iPad/.test(navigator.platform)) return;
   if (event.pointerType === "mouse") event.preventDefault();
   drag = event.pointerId;
   paper.setPointerCapture(drag);
@@ -759,18 +1022,28 @@ const command = (name, data = "") => edit("command", name, [bitmaps.get(current)
 document.addEventListener("keydown", event => {
   if (event.isComposing || composing || event.keyCode === 229 || document.querySelector("dialog[open]")) return;
   const key = event.key, letter = key.toLowerCase(), mod = event.ctrlKey || event.metaKey;
-  if (mod && !event.altKey && !event.shiftKey && letter === "p") {
+  if (workspace.current === "text" && mod && event.shiftKey && !event.altKey && letter === "l") {
+    event.preventDefault();
+    if (!event.repeat) $("side").click();
+    return;
+  }
+  if (mod && event.shiftKey && !event.altKey && (letter === "a" || letter === "k")) {
+    event.preventDefault();
+    $(letter === "a" ? "ai-open" : "collab-open").click();
+    return;
+  }
+  if (mod && !event.altKey && letter === "p") {
     event.preventDefault();
     menu(false);
-    printDocument(true);
+    printDocument(!event.shiftKey);
     return;
   }
   if (workspace.current !== "text") {
     if (key === "Escape") menu(false);
     if (mod && ["s","o"].includes(letter)) {
       event.preventDefault();
-      if (letter === "s") { document.activeElement.blur(); workspace.download(); }
-      else $("source").click();
+      if (letter === "s") { document.activeElement.blur(); saveCurrent(event.shiftKey); }
+      else home.choose();
     }
     return;
   }
@@ -782,8 +1055,8 @@ document.addEventListener("keydown", event => {
   }
   if (mod && (["s", "o", "f"].includes(letter) || (!reading && letter === "h"))) {
     event.preventDefault();
-    if (letter === "s") save(wordLiteFile || state?.collaborationVersion !== savedCollaborationVersion ? "save" : "export");
-    if (letter === "o") $("source").click();
+    if (letter === "s") saveCurrent(event.shiftKey);
+    if (letter === "o") home.choose();
     if (letter === "f" || letter === "h") showSearch();
     if (letter === "h" && $("query").value) $("replacement").select();
     return;
@@ -821,15 +1094,23 @@ document.addEventListener("keydown", event => {
   event.preventDefault();
 });
 const ribbons = {
-  开始: "字体 字号 | 加粗 斜体 下划线 删除线 高亮 字色 | 样式 | 居左 居中 居右 两端 | 项目符号 编号 行距 段距 | 缩进− 缩进+",
-  格式: "格式刷 应用格式 清除格式 | 单倍行距 1.5倍行距 双倍行距 段前距 段距 | 分散 升级 降级 继续编号 | 上标 下标",
-  插入: "图片 表格 表头 组件 公式 编辑公式 | 文本框 锚定框 目录 | 脚注 尾注 链接 移除链接 书签 | 分页符 分栏符 软回车 制表符 特殊符号 | 上标 下标",
-  布局: "单栏 双栏 | 横向 纵向 窄边距 常规 | 页眉 页脚 | 多级编号 升级 降级 重新编号 | 段中不分 与下段同页",
-  审阅: "批注 下一批注 回复批注 解决批注 删除批注 | 设置作者 修订 上一修订 下一修订 接受 拒绝 全部接受 全部拒绝 | 字数统计",
-  校对: "检查文档 下个问题 应用建议 忽略",
+  开始: "粘贴 剪切 复制 | 字体 字号 字号+ 字号− | 加粗 斜体 下划线 删除线 高亮 字色 自动色 | 样式 | 居左 居中 居右 两端 | 项目符号 编号 行距 段距 | 缩进− 缩进+ | 全选",
+  样式: "管理样式 样式 | 标题 正文 | 格式刷 应用格式 清除格式 | 编号模板 多级编号 升级 降级 重新编号 继续编号 自定编号 | 上标 下标",
+  段落: "居左 居中 居右 两端 分散 | 项目符号 编号 | 缩进− 缩进+ | 行距 单倍行距 1.5倍行距 双倍行距 段前距 段距",
+  插入: "图片 裁剪图片 重置裁剪 移除图片 题注 | 插入表格 表格 表头 上方插行 下方插行 删除行 左侧插列 右侧插列 删除列 删除表格 | 组件 公式 编辑公式 | 文本框 锚定框 目录 | 脚注 尾注 链接 移除链接 书签 | 分页符 分栏符 软回车 制表符 特殊符号 | 上标 下标",
+  布局: "单栏 双栏 | 横向 纵向 竖排 横排 窄边距 常规 | 页眉 页脚 | 段中不分 与下段同页",
+  审阅: "批注 下一批注 回复批注 解决批注 删除批注 | 设置作者 字数统计",
+  修订: "修订 | 上一修订 下一修订 | 接受 拒绝 全部接受 全部拒绝",
+  校对: "检查文档 | 上个问题 下个问题 | 其他建议 应用建议 | 忽略 加入词典 清除标记",
+  公式: "公式 编辑公式 | 上标 下标",
 };
-const iconsOnly = ["加粗","斜体","下划线","删除线","高亮","字色","居左","居中","居右","两端","项目符号","编号","行距","上标","下标"];
+const iconsOnly = ["剪切","复制","粘贴","字号+","字号−","加粗","斜体","下划线","删除线","高亮","字色","居左","居中","居右","两端","项目符号","编号","行距","上标","下标"];
 const questions = {
+  字号: "请输入 1 到 400 之间的字号（磅）",
+  裁剪图片:"按左、上、右、下输入裁剪百分比，例如 10, 0, 10, 0",
+  题注:"为图片或表格添加题注，清空并确认即可删除",
+  插入表格:"输入行数 × 列数，例如 3 × 4",
+  自定编号:"输入编号模板，如 第%1章 或 %1.%2，百分号写作 %%",
   设置作者:"输入修订和批注的作者名",批注: "输入批注内容", 回复批注: "输入回复", 文本框: "输入文本框内容", 锚定框: "输入文本",
   页眉: "输入页眉文字", 页脚: "输入页脚文字", 脚注: "输入脚注内容", 尾注: "输入尾注内容",
   链接: "请输入完整网址", 公式: "例如 sqrt(x^2+1)/2", 编辑公式: "修改表达式后确认",
@@ -838,20 +1119,57 @@ function ask(title, value = "") {
   const dialog = $("prompt");
   $("promptTitle").textContent = title;
   $("hint").textContent = questions[title];
-  $("payload").value = value;
+  const payload = $("payload");
+  payload.required = !["页眉", "页脚", "题注"].includes(title);
+  payload.type = title === "字号" ? "number" : "text";
+  payload.maxLength = title === "设置作者" ? 30 : 2048;
+  if (title === "字号") Object.assign(payload, { min:"1", max:"400", step:"any" });
+  payload.value = value;
   dialog.returnValue = "";
   dialog.showModal();
-  $("payload").select();
+  if (payload.type === "text") payload.select();
   return new Promise(resolve => {
     dialog.onclose = () => resolve(dialog.returnValue === "ok" ? $("payload").value : null);
   });
 }
 async function action(name) {
   if (name === "1.5倍行距")name="1.5 倍行距";
+  if (["复制", "剪切", "粘贴"].includes(name)) {
+    if (!state || (reading && name !== "复制") || fileBusy) return;
+    const owner = state;
+    await clipboardAction(name, {
+      read: () => owner.selected || null,
+      valid: () => state === owner && !reading && !fileBusy && workspace.current === "text",
+      cut: () => edit("erase"), paste: type, notify,
+    });
+    if (workspace.current === "text" && !home.visible) focusEditor();
+    return;
+  }
+  if (name === "管理样式" || name === "编号模板") {
+    if (!state || fileBusy || reading) return;
+    const { generation, position } = state;
+    try {
+      await showWordForm(name,
+        async selected => JSON.parse((await call("promptValue", name, [], selected)).source),
+        async data => {
+          if (reading || fileBusy || workspace.current !== "text") throw Error("文档暂时无法编辑");
+          const next = await call("command", name, [current, generation, position[0], position[2]], JSON.stringify(data));
+          apply(next);
+        });
+    } catch (error) { notify(error.message); }
+    focusEditor();
+    return;
+  }
   if (name === "图片") return $("picture").click();
+  if (name === "自动色") {
+    await edit("color");
+    focusEditor();
+    return;
+  }
   if (questions[name]) {
     try {
-      const source = name === "编辑公式" ? (await call("formulaSource")).source : "";
+      const source = name === "插入表格" ? "3 × 3" : name === "编辑公式" ? (await call("formulaSource")).source :
+        ["页眉", "页脚", "设置作者", "裁剪图片", "题注"].includes(name) ? (await call("promptValue", name)).source : "";
       const answer = await ask(name, source);
       if (answer !== null) {
         if (name === "公式" || name === "编辑公式") await edit(source ? "editFormula" : "formula", answer);
@@ -874,6 +1192,17 @@ function tab(title) {
       const fonts = fontPicker(value => { edit("family", value); focusEditor(); }, true);
       fonts.id = name;
       tools.append(fonts);
+    } else if (name === "字色") {
+      const control = document.createElement("label");
+      control.className = "swatch";
+      control.textContent = "字色";
+      const picker = document.createElement("input");
+      picker.type = "color";
+      picker.id = name;
+      picker.setAttribute("aria-label", "字体颜色");
+      picker.onchange = () => { edit("color", picker.value.slice(1)); focusEditor(); };
+      control.append(picker);
+      tools.append(control);
     } else if (name === "样式" || name === "字号") {
       const select = document.createElement("select");
       select.setAttribute("aria-label", name);
@@ -881,11 +1210,23 @@ function tab(title) {
       if (name === "样式") {
         select.add(new Option("段落样式", ""));
         for (const label of ["正文样式", "标题 1", "标题 2", "引用"]) select.add(new Option(label, label));
+        select.add(new Option("管理样式…", "管理样式"));
         select.onchange = () => { if (select.value) action(select.value); select.value = ""; };
       } else {
         for (const pt of [6, 7.5, 8, 9, 10, 10.5, 11, 12, 13.5, 14, 15, 16, 16.5, 18, 20, 21, 22.5, 24, 27, 28, 30, 32, 36, 40, 42, 48, 54, 60, 72])
           select.add(new Option(pt + " pt", pt / .75));
-        select.onchange = () => { edit("size", "", [current, +select.value]); focusEditor(); };
+        select.add(new Option("自定义…", "custom"));
+        select.onchange = async () => {
+          let px = +select.value;
+          if (select.value === "custom") {
+            select.value = String(state.size);
+            const answer = await ask("字号", String(Math.round(state.size * 75) / 100));
+            if (answer === null) { focusEditor(); return; }
+            px = Number(answer) / .75;
+          }
+          await edit("size", "", [current, px]);
+          focusEditor();
+        };
       }
       tools.append(select);
     } else {
@@ -894,6 +1235,7 @@ function tab(title) {
       button.dataset.command = name;
       if (!iconsOnly.includes(name)) button.textContent = name;
       decorate(button, name === "图片" ? "image" : name);
+      commandHint(button, name);
       button.onclick = () => action(name);
       tools.append(button);
     }
@@ -904,9 +1246,11 @@ function tab(title) {
 function updateControls() {
   if (!state) return;
   const active = { 加粗: state.bold, 斜体: state.italic, 下划线: state.flags & 8,
+    上标: state.superscript, 下标: state.subscript,
     删除线: state.flags & 16, 高亮: state.flags & 32, 修订: state.tracking };
   for (const button of $("ribbon").querySelectorAll("button")) {
     const name = button.dataset.command;
+    if (name === "复制" || name === "剪切") button.disabled = !state.selected;
     if (name in active && button.getAttribute("aria-pressed") !== String(!!active[name]))
       button.setAttribute("aria-pressed", !!active[name]);
   }
@@ -915,6 +1259,10 @@ function updateControls() {
     $("panel-redo").disabled = !state.canRedo || reading;
   }
   if ($("字体")) syncFont($("字体"), state.family);
+  if ($("字色")) {
+    const rgb = state.flags >= 0x40000000 ? (state.flags >>> 6) & 0xffffff : 0x172033;
+    $("字色").value = "#" + rgb.toString(16).padStart(6, "0");
+  }
   if ($("字号")) {
     const select = $("字号"), size = String(state.size);
     if (![...select.options].some(o => o.value === size)) select.add(new Option((Math.round(+size * 7.5) / 10) + " pt", size));
@@ -971,6 +1319,12 @@ $("replace").onclick = () => search(2);
 $("dismiss").onclick = () => { $("find").hidden = true; focusEditor(); };
 
 function menu(open) {
+  if (open) {
+    const anchor = $("files").getBoundingClientRect();
+    const top = anchor.bottom + 4;
+    Object.assign($("fileMenu").style, { top:top + "px", left:Math.max(4, anchor.left) + "px",
+      maxHeight:"calc(100dvh - " + (top + 8) + "px)" });
+  }
   $("fileMenu").hidden = !open;
   $("files").setAttribute("aria-expanded", open);
 }
@@ -979,7 +1333,7 @@ document.addEventListener("pointerdown", e => {
   if (!e.target.closest("#files,#fileMenu")) menu(false);
 });
 const maxFileBytes = 128 * 1024 * 1024;
-async function replaceDocument(kind, file, ext = "") {
+async function replaceDocument(kind, file, ext = "", handle) {
   if (!state || fileBusy) return false;
   if (file && file.size > maxFileBytes) { notify("请选择不超过 128 MiB 的文件"); return false; }
   if (changed && !confirm("当前文档的更改尚未保存，继续打开会丢失这些更改。继续吗？")) return false;
@@ -988,15 +1342,16 @@ async function replaceDocument(kind, file, ext = "") {
   try {
     const data = file ? new Uint8Array(await file.arrayBuffer()) : "";
     const next = await call(kind, ext, [], data);
-    assistant.release(true);
     wordSources.revoke(true);
     if (workspace.current !== "text") workspace.show("text");
-    $("formats").value = kind === "open" ? documentFormat(ext) : "docx";
+    assistant.release(true);
+    $("formats").value = kind === "open" ? documentFormat(ext) : kind === "load" ? "wordlite" : "docx";
     $("formats").onchange();
     $("name").value = file ? documentName(file, ext) :
       kind === "new" ? "未命名文档" : "河岸街区观察笔记";
     workspace.setSample(kind === "example");
     wordLiteFile = kind === "load";
+    workspace.bindWordFile(fileTarget(handle, file, ext));
     apply(next, true);
   } catch (error) {
     notify("无法打开该文件。请检查文件格式，原文档仍然保留。");
@@ -1007,7 +1362,7 @@ async function replaceDocument(kind, file, ext = "") {
     focusEditor();
   }
 }
-function openFile(file) {
+function openFile(file, handle) {
   if (!file) return;
   if (!state || fileBusy || workspace.busy) { notify("请稍等，准备就绪后再打开文件"); return false; }
   if (file.size > maxFileBytes) { notify("请选择不超过 128 MiB 的文件"); return false; }
@@ -1015,36 +1370,53 @@ function openFile(file) {
   const family = familyOf(ext);
   const workingCopy = ext === "json" || ext === "wordlite";
   if ((workingCopy || family) && workspace.current !== "text") document.activeElement.blur();
-  if (workingCopy) return replaceDocument("load", file);
-  if (family === "text") return replaceDocument("open", file, ext);
-  if (family) return workspace.open(family, file, ext);
+  if (workingCopy) return replaceDocument("load", file, ext, handle);
+  if (family === "text") return replaceDocument("open", file, ext, handle);
+  if (family) return workspace.open(family, file, ext, handle);
   notify("支持 .wordlite、.sheetlite、.slidelite、DOCX、XLSX、PPTX、DOC、XLS、PPT、ODT、ODS、ODP、WPS、ET、DPS、WPT、ETT、DPT 与 Word Lite 源文件");
   return false;
 }
-async function save(kind) {
-  if (workspace.current !== "text") return workspace.download();
+function saveCurrent(as) {
+  const mode = as ? "save-as" : "write";
+  const original = !as && workspace.target;
+  const lite = original ? original.ext === "wordlite" :
+    !as && (wordLiteFile || state?.collaborationVersion !== savedCollaborationVersion);
+  return save(lite ? "save" : "export", mode);
+}
+async function save(kind, mode = "download") {
+  if (workspace.current !== "text") return workspace.download(undefined, mode);
   if (!state || fileBusy) return;
   fileBusy = true;
   status();
-  const { generation } = state;
+  const { generation, collaborationVersion } = state;
   try {
-    const png = kind === "png", source = kind === "save";
-    const format = $("formats").value;
+    const png = kind === "png";
+    const original = mode === "write" && workspace.target;
+    const format = original?.ext || $("formats").value;
+    const source = kind === "save" || (!png && format === "wordlite");
+    if (source) kind = "save";
+    const extension = source ? ".wordlite" : png ? "-" + (current + 1) + ".png" : "." + format;
+    const name = ($("name").value.trim() || "未命名文档") + extension;
+    const plan = await destination(mode, original, name, source ? "wordlite" : format);
+    if (plan.cancelled) { if (plan.message) notify(plan.message); return; }
     const result = png ? await session.render(current, generation, state.complete) : await call(kind, format);
     const content = source ? result.source : result.bytes;
     if (!content) throw new Error("页面已变化，请重试");
     const type = source ? "application/json" : png ? "image/png" : format === "docx" ? docx : "application/octet-stream";
-    const extension = source ? ".wordlite" : png ? "-" + (current + 1) + ".png" : "." + format;
-    const name = ($("name").value.trim() || "未命名文档") + extension;
-    const saved = await exportFile(name, new Blob([content], { type }), notify);
+    const { saved, target } = await deliver(plan, name, new Blob([content], { type }), notify, exportFile);
+    if (plan.as && target) {
+      workspace.bindWordFile(target);
+      $("name").value = documentName(target.handle, target.ext);
+      wordLiteFile = source;
+    }
     if (saved && !png) {
       savedHistoryId = result.historyId;
-      if (source) {
-        wordLiteFile = true;
-        savedCollaborationVersion = result.collaborationVersion;
+      if (source || target) {
+        if (source) wordLiteFile = true;
+        savedCollaborationVersion = source ? result.collaborationVersion : collaborationVersion;
       }
       changed = state.historyId !== savedHistoryId || state.collaborationVersion !== savedCollaborationVersion;
-      if (!source && changed) notify("已请求下载正文。请在「协作」中下载协作稿以保留完整历史。");
+      if (!target && !source && changed) notify("已请求下载正文。请在「协作」中下载协作稿以保留完整历史。");
     }
   } catch (error) { notify("保存失败，" + error.message); }
   finally { fileBusy = false; status(); focusEditor(); }
@@ -1062,12 +1434,14 @@ $("picture").onchange = async e => {
   } catch (error) { notify(error.message); }
   finally { focusEditor(); }
 };
-$("open").onclick = () => $("source").click();
+$("open").onclick = home.choose;
+$("write").onclick = () => saveCurrent(false);
 $("download").onclick = () => save("export");
 $("fileMenu").onclick = event => {
   const kind = event.target.closest("[data-file]")?.dataset.file;
   menu(false);
-  if (kind === "open") $("source").click();
+  if (kind === "open") home.choose();
+  else if (kind === "write" || kind === "save-as") saveCurrent(kind === "save-as");
   else if (kind === "pdf" || kind === "print") printDocument(kind === "print");
   else if (kind === "new" || kind === "example") {
     if (workspace.current === "text") replaceDocument(kind);

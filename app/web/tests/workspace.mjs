@@ -1,3 +1,4 @@
+import { switchDocument } from "./support.mjs";
 import { readFile } from "node:fs/promises";
 export default async (page) => {
   // Run in an empty directory. The test saves a copy of every generated file here.
@@ -46,7 +47,7 @@ export default async (page) => {
       verified.push(ext);
     }
   };
-  const activate = (key) => click('[data-app="' + key + '"]');
+  const activate = (key) => switchDocument(page, key);
   const cell = (name) => '[data-cell="' + name + '"]';
   const amount = (n) =>
     wait((n) => Number(document.querySelector('[data-cell="E3"]')?.textContent.replace(/,/g, "")) === n, n);
@@ -369,11 +370,14 @@ export default async (page) => {
   await tab("chart");
   await click('[data-kind="line"]');
   await wait(() => document.querySelectorAll(".sheet-chart").length === 2);
+  await tab("design");
   await locator("#chart-name").fill("更新后的标题");
   await locator("#chart-name").press("Enter");
   await wait(() => document.querySelector(".sheet-chart.selected")?.textContent.includes("更新后的标题"));
+  await tab("chart");
   await click('[data-kind="doughnut"]');
   await wait(() => !!document.querySelector(".sheet-chart.selected path"));
+  await tab("design");
   await click("#delete-chart");
   await wait(() => document.querySelectorAll(".sheet-chart").length === 1);
   await undo(4);

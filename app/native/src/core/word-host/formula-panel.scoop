@@ -57,7 +57,12 @@ internal fun FormulaPad.delete(how: TextDeletion) {
 
 internal class FormulaPanel(val pad: FormulaPad, private val studio: Studio, width: Double) {
     private val origin = if (width > 400.0) width * 0.56 else width - 8.0
-    private val field = Rect(16.0, 116.0, if (origin > 50.0) origin - 32.0 else 10.0, 36.0)
+    private val field = Rect(
+        16.0,
+        ribbonHeight + 33.0,
+        if (origin > 50.0) origin - 32.0 else 10.0,
+        36.0
+    )
     private val source = pad.input.doc.input
     private val line = studio.layout.prepare(source).natural()
     private val cursor = pad.input.selection.cursor
@@ -85,9 +90,9 @@ internal class FormulaPanel(val pad: FormulaPad, private val studio: Studio, wid
     }
 
     fun paint(c: Canvas, width: Double) {
-        c.drawRect(Rect(0.0, 83.0, width, 90.0), Paint(Color.White))
-        c.drawRect(Rect(0.0, 172.0, width, 1.0), Paint(rule))
-        studio.label(c, "公式源码    /    回车确认    Esc 取消", 16.0, 90.0, 12.0, teal, true)
+        c.drawRect(Rect(0.0, ribbonHeight, width, 90.0), Paint(Color.White))
+        c.drawRect(Rect(0.0, ribbonHeight + 89.0, width, 1.0), Paint(rule))
+        studio.label(c, "公式源码    /    回车确认    Esc 取消", 16.0, ribbonHeight + 7.0, 12.0, teal, true)
         c.drawRoundRect(field, 5.0, 5.0, Paint(wash))
         c.save()
         try {
@@ -109,7 +114,7 @@ internal class FormulaPanel(val pad: FormulaPad, private val studio: Studio, wid
         if (previewWidth <= 0.0) return
         c.save()
         try {
-            c.clipRect(Rect(origin, 84.0, previewWidth, 86.0))
+            c.clipRect(Rect(origin, ribbonHeight + 1.0, previewWidth, 86.0))
             when (preview) {
                 case Some(val art) -> {
                     val sx = previewWidth / art.width
@@ -119,7 +124,7 @@ internal class FormulaPanel(val pad: FormulaPad, private val studio: Studio, wid
                     c
                         .translate(
                             origin + (previewWidth - art.width * scale) / 2.0,
-                            127.0 - art.height * scale / 2.0
+                            ribbonHeight + 44.0 - art.height * scale / 2.0
                         )
                     c.scale(scale, scale)
                     art.paint(studio, c, 0.0, 0.0)
@@ -131,7 +136,7 @@ internal class FormulaPanel(val pad: FormulaPad, private val studio: Studio, wid
                             c,
                             shortLabel(error, 30L),
                             origin,
-                            117.0,
+                            ribbonHeight + 34.0,
                             13.0,
                             Color(0.68, 0.12, 0.14)
                         )

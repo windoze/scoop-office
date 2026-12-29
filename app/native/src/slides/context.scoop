@@ -1,0 +1,203 @@
+package scoop.office.app
+
+import scoop.graphics.*
+import scoop.office.editing.pptxCanEditLabel
+import scoop.office.pptx.*
+
+/** The same target is used to establish the selection and build its menu.
+ * A context click never starts the thumbnail or shape drag gesture. */
+internal struct SlideContext(val kind: String, val collapsed: Boolean = false)
+
+internal fun DeckViewport.contextTarget(doc: DeckSession, at: Point): SlideContext? {
+    if (doc.playing || paletteBox?.contains(at) == Some(true)) return None
+    if (strip.contains(at)) {
+        val position = thumbnails.at(at.y - strip.y + offset)
+        if (position >= thumbnails.rows.size) return Some(SlideContext("strip"))
+        val row = thumbnails.rows[position]
+        doc.go(row.page)
+        return Some(SlideContext(if (row.header) "section" else "thumbnail", row.collapsed))
+    }
+    if (notes.contains(at)) return Some(SlideContext("notes"))
+    if (!stage.contains(at)) return None
+    val hit = shapeAt(at)
+    if (templateView) {
+        if (hit < 0L) return Some(SlideContext("template"))
+        doc.inspector.selectSlot(doc.inspector.template!!.shapes[hit].id)
+        return Some(SlideContext("slot"))
+    }
+    if (!doc.editable || hit < 0L) {
+        if (doc.editable) doc.select(-1L)
+        return Some(SlideContext("page"))
+    }
+    val target = doc.current.shapes[hit]
+    if (!doc.marked(target.id)) doc.select(hit)
+    if (doc.selectedIds().size > 1L) return Some(SlideContext("many"))
+    if (target.kind == "table") {
+        val point = shapeMatrix(target).inverse()?.map(local(at)) ?: return None
+        doc.inspector.selectCell(target, point.x, point.y)
+    }
+    return Some(SlideContext("shape"))
+}
+
+internal fun OfficeContextMenu.slideCommands(
+    target: SlideContext,
+    doc: DeckSession,
+    notesVisible: Boolean,
+    dispatch: (String) -> Unit
+) {
+    val menu = this
+    val kind = target.kind
+    fun add(title: String, id: String, enabled: Boolean = true) {
+        menu.item(title, enabled, if (id == "editShape") id else title) { dispatch(id) }
+    }
+    fun play() {
+        add("从当前页放映", "play", doc.count > 0L && !doc.current.hidden)
+        add("从头开始放映", "firstPlay", doc.count > 0L)
+    }
+    fun notesToggle() {
+        add(if (notesVisible) "隐藏备注" else "显示备注", "notes")
+    }
+    fun templateTools() {
+        add("新增文本", "inspect-slot.addText")
+        add("新增占位符", "inspect-slot.addSlot")
+        add("模板背景", "property-slot.background")
+        add("关闭母版视图", "homeTab")
+    }
+    fun rotation() {
+        add("左转 90°", "rotateLeft")
+        add("右转 90°", "rotateRight")
+        add("水平翻转", "flipX")
+        add("垂直翻转", "flipY")
+    }
+    if (doc.playing) return
+    if (kind == "section") add(if (target.collapsed) "展开节" else "折叠节", "fold")
+    if (doc.reading) {
+        add("上一张", "prev", doc.page > 0L)
+        add("下一张", "next", doc.page + 1L < doc.count)
+        notesToggle()
+        separator()
+        play()
+        return
+    }
+    when (kind) {
+        case "section" -> {
+            val section = doc.current.section.id
+            var end = doc.page + 1L
+            while (end < doc.count && doc.deck.slides[end].section.id == section)
+                end += 1L
+            add("重命名节", "section-rename")
+            add("上移节", "section-up", doc.page > 0L)
+            add("下移节", "section-down", end < doc.count)
+            add("移除节", "section-remove")
+            separator()
+            add("新建幻灯片", "add")
+            add("从当前页放映", "play", !doc.current.hidden)
+        }
+
+        case "thumbnail" -> {
+            add("新建幻灯片", "add")
+            add("复制幻灯片", "duplicate")
+            add("删除幻灯片", "remove", doc.count > 1L)
+            add(if (doc.current.hidden) "取消隐藏" else "隐藏幻灯片", "hide")
+            separator()
+            add("前移一页", "earlier", doc.page > 0L)
+            add("后移一页", "later", doc.page + 1L < doc.count)
+            add("新建节", "section-new")
+            add("版式", "designTab")
+            separator()
+            play()
+        }
+
+        case "strip" -> {
+            add("新建幻灯片", "add")
+            add("从头开始放映", "firstPlay", doc.count > 0L)
+        }
+
+        case "page" -> {
+            add("粘贴", "paste", doc.count > 0L)
+            add("全选对象", "selectAll", doc.current.shapes.size > 0L)
+            separator()
+            add("插入文本框", "text")
+            add("插入图片", "picture")
+            add("插入表格", "table")
+            add("插入图表", "inspect-chart")
+            separator()
+            add("新建幻灯片", "add")
+            add("版式", "designTab")
+            add("设置背景", "background")
+            notesToggle()
+            add("从当前页放映", "play", doc.count > 0L && !doc.current.hidden)
+        }
+
+        case "notes" -> {
+            add("编辑备注", "editNotes")
+            notesToggle()
+        }
+
+        case "template" -> templateTools()
+
+        case "slot" -> {
+            val item = doc.inspector.slot ?: return
+            if (pptxCanEditLabel(item)) add("编辑文字", "property-slot.text")
+            add("水平翻转", "inspect-slot.flipX")
+            add("垂直翻转", "inspect-slot.flipY")
+            add("删除模板对象", "inspect-slot.removeShape")
+            separator()
+            templateTools()
+        }
+
+        else -> {
+            val item = doc.shape ?: return
+            add("剪切", "cut")
+            add("复制", "copy")
+            add("粘贴", "paste")
+            add("复制对象", "duplicateShape")
+            add("删除对象", "delete")
+            separator()
+            if (kind == "many") {
+                add("左对齐", "edgeLeft")
+                add("顶端对齐", "edgeTop")
+                add("等宽", "sameWidth")
+                add("等高", "sameHeight")
+                val distribute = doc.selectedIds().size >= 3L
+                add("横向分布", "distributeX", distribute)
+                add("纵向分布", "distributeY", distribute)
+            } else {
+                when (item.kind) {
+                    case "table" -> {
+                        add("编辑单元格", "property-cell.text")
+                        if (doc.inspector.mergedCell(item))
+                            add("拆分单元格", "inspect-cell.split")
+                        else
+                            add("合并单元格", "property-cell.merge", doc.inspector.canMergeCell(item))
+                        add("添加行", "addRow")
+                        add("添加列", "addColumn")
+                        add("表格格式", "tableTab")
+                    }
+
+                    case "chart" ->
+                        if (item.chart?.kind != None) {
+                            add("编辑图表数据", "property-chart.data")
+                            add("编辑图表标题", "property-chart.title")
+                            add("切换图表类型", "inspect-chart.kind")
+                        }
+                    case "group" -> add("编辑组内对象", "chartTab")
+                    case "picture" -> rotation()
+                    case "line" -> rotation()
+                    else ->
+                        if (pptxCanEditLabel(item)) {
+                            add("编辑文字", "editShape")
+                            add("文字颜色", "color")
+                            add("填充颜色", "fill")
+                        }
+                }
+                add("置于顶层", "front", doc.selected + 1L < doc.current.shapes.size)
+                add("置于底层", "back", doc.selected > 0L)
+            }
+            add("排列", "arrangeTab")
+        }
+    }
+    separator()
+    add("撤销", "undo", doc.history.canUndo)
+    add("重做", "redo", doc.history.canRedo)
+}

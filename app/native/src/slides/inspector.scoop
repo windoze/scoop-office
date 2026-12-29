@@ -1,0 +1,426 @@
+package scoop.office.app
+
+import scoop.collections.*
+import scoop.office.pptx.*
+import scoop.office.editing.pptxCanEditLabel
+import scoop.text.*
+
+private fun members(items: Array<PptxShape>, out: ArrayList<PptxShape>) {
+    for (s in items) {
+        out.add(s)
+        if (s.children.size > 0L) members(s.children, out)
+    }
+}
+
+private fun shortLabel(label: String): String = if (label.charLength > 12L)
+    label.substring(0L, 12L) + "…"
+else
+    label
+
+/** Selection and unfinished inputs stay with the view. Each accepted edit goes
+ * through DeckSession once, including edits which affect every linked page. */
+internal class SlideInspector(private val doc: DeckSession) {
+    private var templateId = 0L
+    private var templateMember = 0L
+    private var member = 0L
+    private var cellShape = 0L
+    private var row = 0L
+    private var col = 0L
+    private var masterNumber = false
+    var command = ""
+    var hint = ""
+    private val templates: Array<PptxTemplate>
+        get() = doc.deck.templates.filter { t -> t.kind != "notesMaster" }.toArray()
+    val template: PptxTemplate?
+        get() {
+            val entries = templates
+            if (entries.size == 0L) return None
+            val id = if (templateId == 0L) doc.current.layoutId else templateId
+            for (t in entries)
+                if (t.id == id) return Some(t)
+            return Some(entries[0L])
+        }
+    val slot: PptxShape?
+        get() {
+            val entries = template?.shapes ?: return None
+            for (s in entries)
+                if (s.id == templateMember) return Some(s)
+            return if (entries.size == 0L) None else Some(entries[0L])
+        }
+    private val children: Array<PptxShape>
+        get() {
+            val result = ArrayList<PptxShape>()
+            members(doc.shape?.children ?: [], result)
+            return result.toArray()
+        }
+    private val child: PptxShape?
+        get() {
+            val entries = children
+            for (s in entries)
+                if (s.id == member) return Some(s)
+            return if (entries.size == 0L) None else Some(entries[0L])
+        }
+    private val notes: PptxTemplate
+        get() = if (masterNumber) pptxNotesMaster(doc.deck) else pptxNotesPage(doc.deck, doc.page)
+    private val number: PptxShape?
+        get() {
+            for (s in notes.shapes)
+                if (s.placeholder == "sldNum") return Some(s)
+            return None
+        }
+    private val numberVisible: Boolean get() = notes.showNumber && number?.hidden == Some(false)
+    private val chart: PptxShape? get() = if (doc.shape?.kind == Some("group")) child else doc.shape
+
+    fun selectSlot(id: Long) {
+        templateMember = id
+    }
+
+    fun selectCell(s: PptxShape, x: Double, y: Double) {
+        if (s.kind != "table") return
+        for (b in pptxTableBoxes(s))
+            if (x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height) {
+                row = b.row
+                col = b.column
+                cellShape = s.id
+                return
+            }
+    }
+
+    private fun cellGrid(s: PptxShape): PptxTable {
+        val grid = pptxTable(s)
+        if (s.id != cellShape || row >= grid.heights.size || col >= grid.widths.size) {
+            row = 0L
+            col = 0L
+            cellShape = s.id
+        }
+        return grid
+    }
+    fun mergedCell(s: PptxShape): Boolean {
+        val grid = cellGrid(s)
+        val cell = grid.cells[row * grid.widths.size + col]
+        return cell.rows > 1L || cell.columns > 1L
+    }
+    fun canMergeCell(s: PptxShape): Boolean {
+        val grid = cellGrid(s)
+        return row + 1L < grid.heights.size || col + 1L < grid.widths.size
+    }
+
+    fun tools(band: OfficeBand, tab: Long) {
+        fun button(key: String, title: String, active: Boolean = false, enabled: Boolean = true) {
+            band.tool("inspect-" + key, title, active, enabled)
+        }
+        fun field(key: String, title: String) {
+            band.tool("property-" + key, title)
+        }
+        fun geometry(prefix: String, s: PptxShape) {
+            if (pptxCanEditLabel(s)) field(prefix + "text", "对象文字")
+            field(prefix + "x", "左")
+            field(prefix + "y", "上")
+            field(prefix + "width", "宽")
+            field(prefix + "height", "高")
+            field(prefix + "rotation", "旋转")
+            button(prefix + "flipX", "水平翻转", s.flipX)
+            button(prefix + "flipY", "垂直翻转", s.flipY)
+            if (pptxCanEditLabel(s)) {
+                field(prefix + "size", "字号")
+                field(prefix + "color", "字色")
+                field(prefix + "fill", "填充")
+            }
+        }
+        when (tab) {
+            case 9L -> {
+                val s = doc.shape ?: return
+                if (s.kind != "table") return
+                val grid = cellGrid(s)
+                val cell = grid.cells[row * grid.widths.size + col]
+                band.gap()
+                field(
+                    "cell.text",
+                    "第 " + (row + 1L).toString() + " 行 " + (col + 1L).toString() + " 列"
+                )
+                field("cell.merge", "合并单元格")
+                button("cell.split", "拆分单元格")
+                button("cell.firstRow", "首行", grid.firstRow)
+                button("cell.bandRow", "带状行", grid.bandRow)
+                button("cell.firstCol", "首列", grid.firstCol)
+                button("cell.bandCol", "带状列", grid.bandCol)
+                button("cell.lastRow", "末行", grid.lastRow)
+                button("cell.lastCol", "末列", grid.lastCol)
+                field("cell.fill", "单元格填充")
+                field("cell.font", "字体")
+                field("cell.size", "字号")
+                field("cell.color", "字色")
+                button("cell.bold", "单元格加粗")
+                button("cell.italic", "单元格斜体")
+                button("cell.underline", "单元格下划线")
+                field("cell.stroke", "边框颜色")
+                field("cell.weight", "边框宽度")
+                field("cell.width", "列宽")
+                field("cell.height", "行高")
+                button("cell.anchor", "垂直居中", cell.anchor == "ctr")
+                button("cell.align", "水平居中", cell.align == "center")
+            }
+
+            case 10L -> {
+                button("master", "新建母版")
+                button("layout", "新建版式")
+                button("pageGraphics", "显示背景图形", doc.current.showMaster)
+                val t = template ?: return
+                button("previous", "上一项")
+                button(
+                    "next",
+                    shortLabel(
+                        (if (t.kind == "master") "母版 · " else "版式 · ") +
+                            (if (t.name == "") t.layout else t.name)
+                    ) +
+                        " ›"
+                )
+                button("apply", "应用版式", doc.current.layoutId == t.id, t.kind == "layout")
+                field("rename", "重命名")
+                button("duplicate", "复制")
+                button("remove", "删除")
+                field("slot.background", "模板背景")
+                button("slot.addText", "新增文字")
+                button("slot.addSlot", "新增占位符")
+                if (t.kind == "layout") button("slot.showMaster", "母版图形", t.showMaster)
+                val item = slot ?: return
+                button("nextSlot", shortLabel(if (item.name == "") item.kind else item.name) + " ›")
+                geometry("slot.", item)
+                button("slot.removeShape", "删除模板对象")
+            }
+
+            case 11L -> {
+                button("chart", "插入图表")
+                if (doc.shape?.kind == Some("group")) {
+                    val item = child ?: return
+                    button(
+                        "nextMember",
+                        "组内 · " + shortLabel(if (item.name != "") item.name else item.kind) + " ›"
+                    )
+                    geometry("child.", item)
+                }
+                val target = chart ?: return
+                if (target.chart?.kind != None) {
+                    field("chart.title", "图表标题")
+                    field("chart.data", "编辑图表数据")
+                    button("chart.kind", "切换图表类型")
+                }
+            }
+
+            case 12L -> {
+                button("masterNumber", "备注母版", masterNumber)
+                button("pageNumber", "本页覆盖", !masterNumber)
+                button("toggleNumber", "显示页码", numberVisible)
+                if (numberVisible) {
+                    field("number.x", "左")
+                    field("number.y", "上")
+                    field("number.width", "宽度")
+                    field("number.height", "高度")
+                    field("number.size", "字号")
+                    field("number.font", "字体")
+                    field("number.color", "字色")
+                    button("number.bold", "加粗", number?.font?.bold ?: false)
+                }
+            }
+
+            else -> Unit
+        }
+    }
+    fun begin(key: String): String {
+        command = key
+        hint = when (key) {
+            case "chart.data" -> "首行系列名，首列类别，Tab 分列，⌘/Ctrl + Enter 确认"
+            case "cell.merge" -> "输入行数 × 列数，例如 2x3，按回车确认"
+            else ->
+                if (key.endsWith("color") ||
+                    key.endsWith("fill") ||
+                    key.endsWith("stroke") ||
+                    key.endsWith("background")
+                )
+                    "输入六位十六进制色值，按回车确认"
+                else
+                    "按回车确认，Esc 取消"
+        }
+        if (key == "chart.data") return pptxChartData(chart ?: return "")
+        if (key == "chart.title") {
+            val target = chart ?: return ""
+            return target.chart?.title ?: ""
+        }
+        if (key == "rename") return template?.name ?: ""
+        if (key == "slot.background") return template?.background ?: ""
+        val attr = key.substringAfter('.')
+        if (key.startsWith("cell.")) {
+            val s = doc.shape ?: return ""
+            val grid = cellGrid(s)
+            val cell = grid.cells[row * grid.widths.size + col]
+            return when (attr) {
+                case "merge" -> if (col + 1L < grid.widths.size) "1x2" else "2x1"
+
+                case "text" -> {
+                    val line = s.text.split('\n')[row].split('\t')
+                    if (col < line.size) line[col] else ""
+                }
+
+                case "width" -> grid.widths[col].toString()
+                case "height" -> grid.heights[row].toString()
+                case "weight" -> cell.weight.toString()
+                case "fill" -> if (cell.fill == "auto") "FFFFFF" else cell.fill
+                case "color" -> pptxCellFont(s, row, col).color
+                case "size" -> pptxCellFont(s, row, col).size.toString()
+                case "font" -> pptxCellFont(s, row, col).family
+                else -> if (cell.stroke == "auto") "CBD6DD" else cell.stroke
+            }
+        }
+        val s = (
+            if (key.startsWith("slot.")) slot else if (key.startsWith("number.")) number else child
+        ) ?:
+            return ""
+        return when (attr) {
+            case "x" -> s.x.toString()
+            case "y" -> s.y.toString()
+            case "width" -> s.width.toString()
+            case "height" -> s.height.toString()
+            case "rotation" -> s.rotation.toString()
+            case "color" -> s.font.color
+            case "font" -> s.font.family
+            case "size" -> s.font.size.toString()
+            case "fill" -> s.fill
+            else -> s.text
+        }
+    }
+
+    private fun cycle(items: Array<PptxShape>, id: Long): Long {
+        if (items.size == 0L) return 0L
+        for (i in 0L..<items.size)
+            if (items[i].id == id) return items[(i + 1L) % items.size].id
+        return items[0L].id
+    }
+    fun execute(key: String, value: String = "") {
+        if (!doc.editable || doc.count == 0L) return
+        val attr = key.substringAfter('.')
+        when (key) {
+            case "chart" ->
+                doc
+                    .add(
+                        pptxPlaceShape(
+                            doc.deck,
+                            pptxNewChart(),
+                            doc.deck.width / 2.0,
+                            doc.deck.height / 2.0
+                        ),
+                        "插入图表"
+                    )
+            case "masterNumber" -> masterNumber = true
+            case "pageNumber" -> masterNumber = false
+            case "pageGraphics" -> doc.replace(doc.current.{showMaster: !doc.current.showMaster})
+            case "nextMember" -> member = cycle(children, child?.id ?: 0L)
+            case "nextSlot" -> templateMember = cycle(template?.shapes ?: [], slot?.id ?: 0L)
+
+            else -> {
+                if (key == "next" || key == "previous") {
+                    val list = templates
+                    val id = template?.id ?: return
+                    for (i in 0L..<list.size)
+                        if (list[i].id == id) {
+                            templateId = list[
+                                (i + (if (key == "next") 1L else list.size - 1L)) % list.size
+                            ]
+                                .id
+                            templateMember = 0L
+                            break
+                        }
+                } else if (key.startsWith("cell.")) {
+                    val s = doc.shape ?: return
+                    val grid = cellGrid(s)
+                    val cell = grid.cells[row * grid.widths.size + col]
+                    val span = value.lowercaseAscii().replace("×", "x").split('x')
+                    val rows = if (attr == "merge") span[0L].trim().toLongOrNone() ?: 0L else 1L
+                    val columns = if (attr == "merge" && span.size == 2L)
+                        span[1L].trim().toLongOrNone() ?: 0L
+                    else
+                        1L
+                    if (attr == "merge" && span.size != 2L)
+                        throw IllegalArgumentException(Some("请输入行数 x 列数"))
+                    val setting = when (attr) {
+                        case "anchor" -> if (cell.anchor == "ctr") "t" else "ctr"
+                        case "align" -> if (cell.align == "center") "left" else "center"
+                        else -> value
+                    }
+                    doc.updateShape(pptxTableCommand(s, row, col, attr, setting, rows, columns))
+                } else if (key.startsWith("chart.")) {
+                    val shape = chart ?: return
+                    val data = shape.chart ?: return
+                    val type = if (attr != "kind")
+                        data.kind
+                    else
+                        when (data.kind) {
+                            case "column" -> "line"
+                            case "line" -> "bar"
+                            case "bar" -> "pie"
+                            case "pie" -> "area"
+                            else -> "column"
+                        }
+                    val next = pptxEditChart(
+                        shape, if (attr == "title") value else data.title,
+                        if (attr == "data") value else pptxChartData(shape), type
+                    )
+                    val outer = doc.shape ?: return
+                    doc
+                        .updateShape(
+                            if (outer.kind == "group")
+                                pptxGroupMember(outer, shape.id) { _ -> next }
+                            else
+                                next
+                        )
+                } else if (key.startsWith("slot.")) {
+                    val t = template ?: return
+                    val label = if (attr == "addText")
+                        "母版文字"
+                    else if (attr == "addSlot") "内容占位符" else value
+                    doc
+                        .commitDeck(
+                            pptxTemplateProperty(doc.deck, t.id, slot?.id ?: 0L, attr, label)
+                        )
+                    val items = template?.shapes ?: []
+                    if ((attr == "addText" || attr == "addSlot") && items.size > 0L)
+                        templateMember = items[items.size - 1L].id
+                } else if (key.startsWith("number.") || key == "toggleNumber") {
+                    val visible = key != "toggleNumber" || !numberVisible
+                    doc
+                        .commitDeck(
+                            pptxNotesNumber(doc.deck, doc.page, masterNumber, visible) { s ->
+                                if (key == "toggleNumber") s else pptxShapeProperty(s, attr, value)
+                            }
+                        )
+                } else if (key.startsWith("child.")) {
+                    val id = child?.id ?: return
+                    doc
+                        .updateShape(
+                            pptxGroupMember(doc.shape ?: return, id) { s ->
+                                pptxShapeProperty(s, attr, value)
+                            }
+                        )
+                } else {
+                    val t = template
+                    val name = when (key) {
+                        case "master" -> "母版 " + (templates.size + 1L).toString()
+                        case "layout" -> "自定义版式 " + (templates.size + 1L).toString()
+                        case "duplicate" -> (t?.name ?: "") + " 副本"
+                        else -> value
+                    }
+                    val old = doc.deck.templates.size
+                    val next = pptxManageTemplate(doc.deck, doc.page, key, t?.id ?: 0L, name) {
+                        doc.allocateShape()
+                    }
+                    doc.commitDeck(next)
+                    if (next.templates.size > old) {
+                        templateId = next
+                            .templates[if (key == "layout") next.templates.size - 1L else old]
+                            .id
+                        templateMember = 0L
+                    }
+                }
+            }
+        }
+    }
+}

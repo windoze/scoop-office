@@ -1,0 +1,124 @@
+package scoop.office.app
+
+import scoop.compiler.includeBytes
+import scoop.graphics.*
+import scoop.graphics.text.TextAlignment
+import scoop.platform.system.OperatingSystem
+import scoop.platform.system.operatingSystem
+import scoop.surface.FrameSubmission
+import scoop.ui.*
+import scoop.ui.component.*
+import scoop.window.setTransparent
+
+/** Keep the same surface from the first frame through editor startup. The
+ * font worker and document loader can finish even if the window is covered. */
+internal class OfficeLaunch(val title: String, first: Boolean) {
+    val hint = if (first) "正在启动…" else "正在准备新窗口…"
+    private val content = state<View?>(None)
+    private var waiting: View? = None
+    private var painted = false
+    val workspace: View? get() = content.value
+
+    fun show(view: View) {
+        if (painted) content.value = Some(view) else waiting = Some(view)
+    }
+
+    fun complete(submission: FrameSubmission): Boolean {
+        if (painted || submission != FrameSubmission.Accepted) return false
+        painted = true
+        when (waiting) {
+            case Some(val view) -> {
+                waiting = None
+                show(view)
+            }
+
+            case None -> Unit
+        }
+        return true
+    }
+}
+
+internal class OfficeLaunchRoot(private val launch: OfficeLaunch, scope: ComponentScope) :
+    Component(scope) {
+    public override fun render(): View = launch.workspace ?:
+        component({ mount -> LaunchPanel(launch, mount) }, ViewKey.Text("launch"))
+}
+
+internal fun officeLaunchIcon(): Image = Image.decode(includeBytes("icon.png"))
+
+private class LaunchPanel(private val launch: OfficeLaunch, scope: ComponentScope) :
+    Component(scope) {
+    private val icon = scope.resource { officeLaunchIcon() }
+
+    public override fun render(): View {
+        val title = launch.title
+        val message = launch.hint
+        val image = icon
+        val content = column {
+            this.alignment = CrossAlignment.Center
+            this.justify = MainAlignment.Center
+            this.spacing = 16.0
+            this.imageView(image, Size(80.0, 80.0))
+            this
+                .label(title) {
+                    this.settings { this.alignment = TextAlignment.Center }
+                    this.theme = Some(officeTheme)
+                    this
+                        .style {
+                            this.fontSize = Some(26.0)
+                            this.weight = Some(650)
+                            this.color = Some(Color(0.133, 0.173, 0.25))
+                        }
+                }
+            this
+                .row {
+                    this.alignment = CrossAlignment.Center
+                    this.justify = MainAlignment.Center
+                    this.spacing = 8.0
+                    this
+                        .spinner {
+                            this.theme = Some(officeTheme)
+                            this.size = Some(17.0)
+                            this.color = Some(Color(0.135, 0.304, 0.704))
+                            this.semantics = Some(ComponentSemantics(name = Some(message)))
+                        }
+                    this
+                        .label(message) {
+                            this.theme = Some(officeTheme)
+                            this
+                                .style {
+                                    this.fontSize = Some(14.0)
+                                    this.color = Some(Color(0.315, 0.373, 0.465))
+                                }
+                        }
+                }
+        }
+        return element(launch, { props, mount -> LaunchFrame(props.value, mount) }, [content])
+    }
+}
+
+private class LaunchFrame(private val launch: OfficeLaunch, scope: ComponentScope) :
+    Element<Unit>(scope) {
+    public override fun measure(context: MeasureContext, constraints: Constraints): LayoutResult<
+        Unit
+    > {
+        val size = constraints.constrain(Size(1280.0, 840.0))
+        val _ = context.measureChild(0L, Constraints.tight(size))
+        context.placeChild(0L, Point(0.0, 0.0))
+        return LayoutResult(LayoutMetrics(size), Unit)
+    }
+    public override fun scene(context: SceneContext, layout: Unit) {
+        context.draw { frame -> frame.canvas.clear(Color(0.963, 0.969, 0.982)) }
+        context.children()
+        context
+            .onFrameComplete { frame ->
+                if (scope.isMounted &&
+                    launch.complete(frame.submission) &&
+                    operatingSystem ==
+                    OperatingSystem.Darwin
+                ) {
+                    scope.nativeWindow.setTransparent(false)
+                }
+            }
+    }
+}

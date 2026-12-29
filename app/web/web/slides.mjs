@@ -1,8 +1,11 @@
-import { prepareDeck, allocate, styles, layouts, defaultTransition, planSlides, placeShape } from "./presentation.mjs";
+import { commandHint } from "./shortcuts.mjs";
+import { prepareDeck, allocate, styles, layouts, defaultTransition, planSlides, placeShape, withImportedMedia } from "./presentation.mjs";
+import { chartSvg, chartKinds } from "./charts.mjs";
 import { player } from "./slide-player.mjs";
 import { fontPicker, syncFont, fontCSS } from "./type-controls.mjs";
 import { icon } from "./icons.mjs";
 import { readOfficeImage } from "./drop-image.mjs";
+import { showSlideContext } from "./slides-context.mjs";
 
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 const color = (value, defaultColor = "transparent") => /^[a-f0-9]{6}$/i.test(value) ? "#" + value : defaultColor;
@@ -23,6 +26,7 @@ export function slideSummary(event, model) {
   const order = changes.find(c => c.target === "order") ||
     changes.find(c => c.target.endsWith("/order"));
   const [type, uid, field, , key] = (order || changes[0]).target.split("/");
+  if (type === "templates") return prefix + "编辑母版与版式";
   if (type === "theme") return prefix + "更换主题";
   const page = model.slides.findIndex(p => p.uid === Number(uid));
   const location = page < 0 ? "" : " · 第 " + (page+1) + " 页";
@@ -114,21 +118,106 @@ function el(tag, className, text) {
   return node;
 }
 
-function renderShape(item, index, mediaUrl) {
+function paintFont(node, font) {
+  Object.assign(node.style, {
+    fontFamily:fontCSS(font.font || "Arial"), fontSize:clamp(font.size || 18,1,1000) + "px",
+    color:color(font.color,"#202124"),fontWeight:font.bold ? 700 : 400,fontStyle:font.italic ? "italic" : "normal",
+    textDecoration:font.underline ? "underline" : "none"
+  });
+}
+
+function richText(node, paragraphs, text) {
+  if (!paragraphs?.length || paragraphs.map(p=>p.runs.map(r=>r.text).join("")).join("\n") !== text) return false;
+  for (const p of paragraphs) {
+    const line = el("div","sl-run-line");
+    line.style.textAlign = p.align;
+    line.style.paddingLeft = clamp(p.level,0,8)+"em";
+    if (p.bullet) line.append(document.createTextNode(p.bullet+" "));
+    for (const r of p.runs) {
+      const run = el("span","",r.text);
+      paintFont(run,r.style);
+      if (r.hyperlink) run.title = r.hyperlink;
+      line.append(run);
+    }
+    node.append(line);
+  }
+  return true;
+}
+
+function renderTable(item) {
+  const table = el("table","sl-table");
+  const grid = item.table;
+  const rows = item.text.split("\n").map(row=>row.split("\t"));
+  if (!grid || grid.heights.length !== rows.length || grid.widths.length !== Math.max(...rows.map(s=>s.length))) {
+    for (const row of rows) {
+      const tr = table.insertRow();
+      for (const cell of row) tr.insertCell().textContent = cell;
+    }
+    return table;
+  }
+  table.classList.add("sl-complex");
+  const columns = el("colgroup");
+  table.append(columns);
+  const percent = (value,total) => 100 * value / Math.max(total,1)+"%";
+  const sum = sizes => sizes.reduce((a,b)=>a+b,0);
+  const width = sum(grid.widths), height = sum(grid.heights);
+  for (const size of grid.widths) {
+    const col = el("col");
+    col.style.width = percent(size,width);
+    columns.append(col);
+  }
+  const body = table.createTBody();
+  for (const size of grid.heights) body.insertRow().style.height = percent(size,height);
+  for (const box of grid.boxes || []) {
+    const {r,c} = box, cell = grid.cells[r*grid.widths.length+c];
+    if (!cell || !body.rows[r]) continue;
+    const td = body.rows[r].insertCell();
+    td.rowSpan = cell.rows;
+    td.colSpan = cell.columns;
+    td.dataset.row = r;
+    td.dataset.col = c;
+    td.style.background = color(box.fill);
+    td.style.textAlign = box.align;
+    td.style.verticalAlign = ({t:"top",ctr:"middle",b:"bottom"})[cell.anchor] || "top";
+    const [l,t,rr,b] = cell.margins;
+    td.style.padding = [t,rr,b,l].map(n=>n+"px").join(" ");
+    ["Left","Top","Right","Bottom"].forEach((side,i)=>{
+      const border = cell.borders[i] == null || cell.borders[i] === "auto" ? box.stroke : cell.borders[i];
+      td.style["border"+side] = (cell.weights[i] ?? cell.weight)+"px solid "+color(border);
+    });
+    paintFont(td,box.style);
+    const text = rows[r]?.[c] ?? "";
+    const display = box.text.replace(/[\n\t]/g," ") === text ? box.text : text;
+    if (!richText(td,cell.paragraphs,display)) td.textContent = display;
+  }
+  return table;
+}
+
+function renderShape(item, index, mediaUrl, drawChild) {
   const node = el("div", "sl-object");
-  node.dataset.shape = index;
+  if (index >= 0) node.dataset.shape = index;
+  if (item.hidden) node.style.display = "none";
   const align = ["left","center","right","justify"].includes(item.align) ? item.align : "left";
   Object.assign(node.style, {
     left:item.x + "px", top:item.y + "px",
     width: Math.max(item.width, 1) + "px", height: Math.max(item.height, 1) + "px",
-    transform:(item.rotation?"rotate("+item.rotation+"deg)":"") + (["line","picture"].includes(item.kind)&&(item.flipX||item.flipY)?" scale("+(item.flipX?-1:1)+","+(item.flipY?-1:1)+")":""), backgroundColor:color(item.fill),
+    transform:(item.rotation?"rotate("+item.rotation+"deg)":"") + (["line","picture","group"].includes(item.kind)&&(item.flipX||item.flipY)?" scale("+(item.flipX?-1:1)+","+(item.flipY?-1:1)+")":""), backgroundColor:color(item.fill),
     boxShadow:item.stroke ? "inset 0 0 0 1px " + color(item.stroke) : "",
     borderRadius:item.kind === "ellipse" ? "50%" : item.kind === "roundRect" ? "12px" : "",
     color:color(item.color,"#1d343b"), fontFamily:fontCSS(item.font || "Arial"), textDecoration:item.underline?"underline":"none",
     fontSize:clamp(item.size || 18,1,1000) + "px", fontWeight:item.bold ? "700" : "400",
     fontStyle:item.italic ? "italic" : "normal", textAlign:align
   });
-  if (item.kind === "picture" || item.kind === "object") {
+  if (item.kind === "group") {
+    const frame = el("div", "sl-group");
+    const v = item.viewport;
+    frame.style.transformOrigin = "0 0";
+    frame.style.transform = `scale(${v.width > 0 ? item.width/v.width : 1},${v.height > 0 ? item.height/v.height : 1}) translate(${-v.x}px,${-v.y}px)`;
+    for (const child of item.children) frame.append(drawChild ? drawChild(child,-1) : renderShape(child,-1));
+    node.append(frame);
+  } else if (item.kind === "chart" && item.chart) {
+    node.append(chartSvg(item.chart,()=>undefined,item.width,item.height));
+  } else if (["picture","object","chart"].includes(item.kind)) {
     const placeholder = el("div", "sl-passive", item.label || item.text || (item.kind === "picture" ? "图片" : "嵌入对象"));
     node.append(placeholder);
     const src = mediaUrl || (item.image && safeImage(item.image) ? item.image : "");
@@ -140,12 +229,7 @@ function renderShape(item, index, mediaUrl) {
       pic.src = src;
     }
   } else if (item.kind === "table") {
-    const table = el("table", "sl-table");
-    for (const row of item.text.split("\n")) {
-      const tr = table.insertRow();
-      for (const cell of row.split("\t")) tr.insertCell().textContent = cell;
-    }
-    node.append(table);
+    node.append(renderTable(item));
   } else if (item.kind === "line") {
     const line = el("span", "sl-line");
     const width = Math.max(0, item.width), height = Math.max(0, item.height);
@@ -153,18 +237,25 @@ function renderShape(item, index, mediaUrl) {
     line.style.width = Math.hypot(width,height) + "px";
     line.style.transform = "rotate(" + Math.atan2(height,width) + "rad)";
     node.append(line);
-  } else if (item.text) node.append(el("div", "sl-label", item.bullet?item.text.split("\n").map(s=>item.bullet+" "+s).join("\n"):item.text));
+  } else if (item.text) {
+    const label = el("div","sl-label");
+    if (!richText(label,item.paragraphs,item.text)) label.textContent = item.bullet ? item.text.split("\n").map(s=>item.bullet+" "+s).join("\n") : item.text;
+    else node.style.textDecoration = "none";
+    node.append(label);
+  }
   return node;
 }
 
 export function mountSlides({host, toolbar, model, media = [], reading, change, notify}) {
   const links = new Map();
-  function drawShape(item, index) {
-    const id = item.media;
+  function mediaLink(id) {
     if (Number.isInteger(id) && media[id] instanceof Blob && !links.has(id)) {
       links.set(id, URL.createObjectURL(media[id]));
     }
-    return renderShape(item, index, links.get(id));
+    return links.get(id);
+  }
+  function drawShape(item,index) {
+    return renderShape(item,index,mediaLink(item.media),drawShape);
   }
   const { width, height, slides } = prepareDeck(model);
   const abort = new AbortController();
@@ -177,6 +268,7 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     const b = el("button", "sl-btn " + cls, text);
     b.type = "button";
     b.title = title;
+    commandHint(b, title);
     b.setAttribute("aria-label", title);
     if (symbol) b.prepend(icon(symbol));
     if (symbol && !text) b.classList.add('icon-only');
@@ -194,6 +286,8 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
   root.addEventListener("compositionend", () => { composing = false; });
   const rail = el("div","sl-rail");
   const list = el("div","sl-list");
+  list.setAttribute("role","navigation");
+  list.setAttribute("aria-label","幻灯片缩略图");
   const heading = el("div","sl-head","幻灯片");
   const total = el("span","sl-total");
   heading.append(total);
@@ -204,6 +298,8 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
   stage.setAttribute("aria-label","幻灯片画布");
   const frame = el("div","sl-frame");
   const canvas = el("div","sl-canvas");
+  const templateCanvas = el("div","sl-canvas sl-template-preview");
+  templateCanvas.hidden = true;
   const bottom = el("div","sl-bottom");
   const notes = el("textarea","sl-notes");
   notes.placeholder = "单击添加演讲者备注";
@@ -222,15 +318,15 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
   const exit = control("退出放映","退出放映",() => present(false),"close");
   const play = tool("放映","从当前页放映",() => present(true),null,"sl-play");
   bottom.append(prev, count, next, el("span","space"), help, toggle, exit);
-  frame.append(canvas);
+  frame.append(canvas, templateCanvas);
   stage.append(frame);
   pane.append(stage,notes,bottom);
   root.append(rail,pane);
   host.replaceChildren(root);
   const readonly = () => reading || playing;
-  const canText = item => item && !["object","picture","line"].includes(item.kind);
+  const canText = item => item && !["object","picture","line","group","chart"].includes(item.kind);
   const controls = [];
-  let removeSlide, copySlide, size, family, bold, italic, underline, ink, fill, background;
+  let removeSlide, copySlide, size, family, bold, italic, underline, ink, fill, pageBackground;
   let clipboard;
   const multiple=new Set();
   const selection=()=>selected?(slide()?.shapes||[]).filter(s=>s===selected||multiple.has(s)):[];
@@ -242,7 +338,7 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
   function shiftShapes(item,x,y){
     const targets=selection();
     if(targets.length<2)return patch(item,{x,y});
-    batch(targets.map(s=>[s,{x:s.x+x-item.x,y:s.y+y-item.y}]));
+    batch(targets.map(s=>[s,{x:s.x+x-item.x,y:s.y+y-item.y,inherited:false}]));
   }
   function arrange(mode) {
     const targets = selection();
@@ -252,7 +348,9 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     const geometry = ["x","y","width","height","rotation","flipX","flipY"];
     batch(targets.map(s => {
       const next = byId.get(s.uid);
-      return [s,Object.fromEntries(geometry.filter(k => (s[k] ?? false) !== next[k]).map(k => [k,next[k]]))];
+      const attrs = Object.fromEntries(geometry.filter(k => (s[k] ?? false) !== next[k]).map(k => [k,next[k]]));
+      if (s.inherited && !next.inherited) attrs.inherited = false;
+      return [s,attrs];
     }));
   }
   function positionSet(axis, mode) {
@@ -266,7 +364,17 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     if(rows<1||columns<1||rows*columns>10000||columns>1000)
       return notify("表格须保留至少一行一列，最多 1,000 列、10,000 格");
     const next = planSlides(model,index,"table",{shape:slide().shapes.indexOf(selected),rows,columns});
-    patch(selected,{formatted:true,text:next.text});
+    patch(selected,{formatted:true,text:next.text,table:next.table});
+  }
+  function editCell(mode, value = "", rows = mergeRows, columns = mergeCols) {
+    plan("cell", {row:cellRow, column:cellColumn, mode, value, rows, columns}, next =>
+      patch(selected,{text:next.text,table:next.table,width:next.width,height:next.height}));
+  }
+  function addChart() {
+    plan("chartNew", {}, item => addShape({...item,x:(width-item.width)/2,y:(height-item.height)/2}));
+  }
+  function editChart({title = selected.chart.title, kind = selected.chart.kind, value = selected.chartText}) {
+    plan("chart", {title,kind,value}, next => patch(selected,{chart:next.chart,chartText:next.chartText}));
   }
   function options() {
     showTools();
@@ -280,21 +388,26 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     italic.setAttribute("aria-pressed",!!selected?.italic);
     ink.value = color(selected?.color,"#1D343B");
     fill.value = color(selected?.fill,"#FFFFFF");
-    background.value = color(slide()?.background,"#FFFFFF");
-    background.disabled = !slide();
+    pageBackground.value = color(slide()?.background,"#FFFFFF");
     copySlide.disabled = !slide();
     removeSlide.disabled = slides.length < 2;
   }
   function patch(target, values) {
     if (readonly() || !target || Object.keys(values).every(k => values[k] === target[k])) return;
+    if (target.inherited && ["x","y","width","height","rotation","flipX","flipY"].some(k=>k in values)) values = {...values,inherited:false};
     const changes = Object.entries(values).filter(([key,value])=>value!==target[key]);
     const next = Object.fromEntries(changes);
     change(() => Object.assign(target,next), undefined, {page:slide(),target,keys:Object.keys(next)});
   }
   function format(values) {
-    const targets=selection().filter(canText);
-    if(targets.length===1)patch(targets[0],{...values,formatted:true});
-    else if(targets.length>1)batch(targets.map(s=>[s,{...values,formatted:true}]));
+    const updates = selection().filter(canText).map(s=>{
+      const props = {...values,formatted:true};
+      if (s.paragraphs?.length)
+        props.paragraphs = planSlides(model,index,"formatLabel",{shape:slide().shapes.indexOf(s),style:values});
+      return [s,props];
+    });
+    if (updates.length === 1) patch(...updates[0]);
+    else if (updates.length > 1) batch(updates);
   }
   function editValue(target,values) {
     // Keep native composition and caret state while the host records history.
@@ -334,6 +447,7 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
   }
   function addShape(item, edit = false) {
     if (readonly() || signal.aborted) return false;
+    if (!templateCanvas.hidden) tab = "";
     if (!slide()) insertSlide(false);
     if (!slide()) return false;
     const list = slide().shapes, at = list.length;
@@ -358,18 +472,35 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     addShape(shape(kind, (width-w)/2, (height-h)/2, w, h, text ?
       {text:"输入文字",size:24} : {fill:"E8AC79"}),text);
   }
+  function copySelection(cut = false) {
+    if (!selected || readonly()) return;
+    clipboard = structuredClone(selection());
+    if (cut) removeShape();
+    else options();
+  }
   function copyItem(item) {
-    if(Array.isArray(item)){
-     if(!item.length)return;
-     if(item.length===1)return copyItem(item[0]);
-     const next=item.map(s=>({...structuredClone(s),x:s.x+12,y:s.y+12,uid:allocate(model,"shape"),placeholder:"",placeholderIndex:0}));
-     multiple.clear();next.forEach(s=>multiple.add(s));selected=next[0];
-     return patch(slide(),{shapes:[...slide().shapes,...next]});
+    const entries = Array.isArray(item) ? item : [item];
+    if (!entries.length || readonly()) return;
+    const copies = structuredClone(entries);
+    const shapes = entries.map(({insertedImage,image,media,...s})=>s);
+    const next = planSlides(model,index,"duplicateShapes",{model:{slides:[{shapes}]}});
+    function assignIds(copy, allocated, nested) {
+      if (nested) copy.sourceMember ??= copy.uid;
+      copy.uid = allocated.uid;
+      copy.placeholder = "";
+      copy.placeholderIndex = 0;
+      copy.inherited = false;
+      copy.children?.forEach((child,i)=>assignIds(child,allocated.children[i],true));
     }
-    const copy = structuredClone(item);
-    copy.x += 12;
-    copy.y += 12;
-    addShape(copy);
+    copies.forEach((s,i)=>{
+      assignIds(s,next.shapes[i],false);
+      s.x += 12;
+      s.y += 12;
+    });
+    multiple.clear();
+    if (copies.length > 1) copies.forEach(s=>multiple.add(s));
+    selected = copies[0];
+    batch([[slide(),{shapes:[...slide().shapes,...copies]}]]);
   }
   const file = el("input");
   file.type = "file";
@@ -381,7 +512,7 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     if (source) insertImage(source);
   };
   function dropPoint(clientX, clientY) {
-    if (signal.aborted || readonly() || !slide() || composing || dragged || gesture ||
+    if (signal.aborted || readonly() || !templateCanvas.hidden || !slide() || composing || dragged || gesture ||
         !Number.isFinite(clientX) || !Number.isFinite(clientY)) return;
     const box = canvas.getBoundingClientRect();
     if (clientX < box.left || clientX >= box.right || clientY < box.top || clientY >= box.bottom) return;
@@ -473,8 +604,8 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     italic = tool("","斜体",() => format({italic:!selected.italic}),"斜体","sl-italic");
     underline = tool("","下划线",() => format({underline:!selected.underline}),"下划线");
     controls.push([family,true],[size,true],[bold,true],[italic,true],[underline,true]);
-    for (const [label,align] of [["居左","left"],["居中","center"],["居右","right"]]) {
-      controls.push([tool("",label,() => format({align}),label),true]);
+    for (const [label,align] of [["居左","left"],["居中","center"],["居右","right"],["两端对齐","justify"]]) {
+      controls.push([tool("",label,() => format({align}),align === "justify" ? "两端" : label),true]);
     }
     function swatch(title, fn) {
       const label = el("label","sl-swatch",title), color = el("input");
@@ -488,7 +619,7 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     ink = swatch("字色",color => format({color}));
     fill = swatch("填充",fill => patch(selected,{fill}));
     controls.push([ink,true],[fill,false],[tool("","清除填充",() => patch(selected,{fill:""}),"clear"),false]);
-    background = swatch("背景",background => patch(slide(),{background}));
+    pageBackground = swatch("背景",background => patch(slide(),{background,inheritBackground:false,clearPicture:true}));
     controls.push([tool("","删除所选对象",removeShape,"删除对象"),false]);
   }
 
@@ -498,7 +629,8 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
   let tab = "",
     focusEffect = -1;
   const collapsed = new Set();
-  const groups = ["章节","设计","排列","对象","表格","切换","动画","放映"];
+  const groups = ["排列","幻灯片","设计","切换","动画","放映","对象","表格","母版","图表","备注页"];
+  let templateId = 0, templateMember = 0, childId = 0, cellRow = 0, cellColumn = 0, mergeRows = 1, mergeCols = 2;
   const playback = player(frame, canvas, slide, () => step(1));
   const speaker = el("div", "sl-speaker");
   speaker.hidden = true;
@@ -552,10 +684,12 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     const updates = [[model, {theme:plan.theme}]];
     for (const [i,p] of slides.entries()) {
       const next = plan.slides[i];
-      updates.push([p, {background:next.background}]);
+      updates.push([p, {background:next.background,inheritBackground:false}]);
       p.shapes.forEach((s,j) => {
-        const {font, color, fill, stroke} = next.shapes[j];
-        updates.push([s, canText(s) ? {font, color, fill, stroke, formatted:true} : {fill, stroke}]);
+        const {font, color, fill, stroke, paragraphs} = next.shapes[j];
+        const attrs = canText(s) ? {font, color, fill, stroke, formatted:true} : {fill, stroke};
+        if (paragraphs && s.paragraphs) attrs.paragraphs = paragraphs;
+        updates.push([s,attrs]);
       });
     }
     batch(updates);
@@ -568,11 +702,11 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
       if (!item) return shape;
       const {placeholder, placeholderIndex, x, y, width, height, align} = shape;
       updates.push([item, placeholder
-        ? {placeholder, placeholderIndex, x, y, width, height, align, formatted:true}
+        ? {placeholder, placeholderIndex, x, y, width, height, align, inherited:false, formatted:true}
         : {placeholder, placeholderIndex}]);
       return item;
     });
-    updates.push([current, {layout:kind, layoutName:next.layoutName, shapes}]);
+    updates.push([current, {layout:kind, layoutId:0, layoutName:next.layoutName, shapes}]);
     batch(updates);
   }
   function layer(delta,edge=false){
@@ -582,9 +716,69 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     if(from===to||from<0||to<0||to>=objects.length)return;
     change(() => objects.splice(to, 0, ...objects.splice(from, 1)));
   }
+  function plan(command, options, apply) {
+    try {
+      apply(planSlides(model,index,command,{shape:slide().shapes.indexOf(selected),...options}));
+    } catch (error) {
+      notify(error.message || "未能应用更改");
+    }
+  }
+  function updateTemplates(cmd, options) {
+    plan(cmd,options,next=>{
+      const templates = withImportedMedia(next.templates,model.templates);
+      if (cmd === "templateShape" && options.mode === "background")
+        templates.find(t=>t.uid===options.uid).clearPicture = true;
+      const additions = templates.filter(t=>!model.templates.some(old=>old.uid === t.uid));
+      if (options.mode === "duplicate") {
+        const source = model.templates.find(t=>t.uid === options.uid);
+        const originals = [source,...model.templates.filter(t=>t.parent === options.uid)];
+        additions.forEach((t,i)=>{
+          if (!originals[i]) return;
+          t.sourceTemplate = originals[i].sourceTemplate ?? originals[i].uid;
+          t.backgroundMedia = originals[i].backgroundMedia;
+          t.shapes = withImportedMedia(t.shapes,originals[i].shapes);
+        });
+      }
+      if (additions.length && cmd === "templates") {
+        templateId = (options.mode === "layout" ? additions.at(-1) : additions[0]).uid;
+        templateMember = 0;
+      }
+      if (cmd === "templateShape" && ["addText","addSlot"].includes(options.mode))
+        templateMember = templates.find(t=>t.uid===options.uid).shapes.at(-1).uid;
+      const updates = [[model,{templates}]];
+      next.slides.forEach((p,i)=>{
+        const original = slides[i];
+        const attrs = {layout:p.layout,layoutId:p.layoutId,layoutName:p.layoutName,background:p.background};
+        if (cmd === "notesNumber" && i === index && !options.master)
+          attrs.notesPage = original.notesPage ? withImportedMedia([p.notesPage],[original.notesPage])[0] : p.notesPage;
+        if (cmd !== "notesNumber") {
+          const byUid = new Map(original.shapes.map(s=>[s.uid,s]));
+          attrs.shapes = p.shapes.map(s=>{
+            const prior = byUid.get(s.uid);
+            if (!prior) return s;
+            const {x,y,width,height,rotation,flipX,flipY,placeholder,placeholderIndex} = s;
+            updates.push([prior,{x,y,width,height,rotation,flipX,flipY,placeholder,placeholderIndex,inherited:!!s.inherited}]);
+            return prior;
+          });
+        }
+        updates.push([original,attrs]);
+      });
+      batch(updates);
+      showTools();
+    });
+  }
+  function activeTemplate(templates) {
+    return templates.find(t=>t.uid === templateId) ||
+      templates.find(t=>t.uid === slide()?.layoutId) || templates[0];
+  }
   function showTools() {
     tools.replaceChildren();
     tools.hidden = !tab;
+    templateCanvas.hidden = true;
+    templateCanvas.replaceChildren();
+    canvas.hidden = false;
+    if (pageBackground) pageBackground.disabled = !slide();
+    if (!reading) help.textContent = "双击编辑文字，拖动调整位置";
     for (const b of railTabs.children) b.setAttribute("aria-pressed", b.textContent === tab);
     if (!tab || !slide()) return;
     const p = slide(),
@@ -596,19 +790,20 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
       tools.append(item);
       return item;
     };
-    const input = (name, value, action, type = "number") => {
+    const input = (name, value, action, type = "number", allowEmpty = false) => {
       const label = el("label", "", name);
       const node = el("input");
       node.type = type;
       node.value = value;
       node.setAttribute("aria-label", name);
       if (type === "number") {
-        node.min = 0;
-        node.max = 600000;
-        node.step = 50;
+        node.min = -1000000;
+        node.max = 1000000;
+        node.step = "any";
       }
       node.onchange = () => {
-        if (node.checkValidity() && node.value !== "") action(type === "number" ? +node.value : node.value);
+        if (node.checkValidity() && (allowEmpty || node.value !== ""))
+          action(type === "number" ? +node.value : node.value);
       };
       node.onkeydown = (e) => {
         if (e.key === "Enter") node.blur();
@@ -625,7 +820,48 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
       select.onchange = () => action(select.value);
       tools.append(select);
     };
-    if (tab === "章节") {
+    const shapeFields = (item, update) => {
+      if (canText(item) && item.kind !== "table") input("对象文字",item.text,v=>update("text",v),"text",true);
+      for (const [key,name] of [["x","左"],["y","上"],["width","宽度"],["height","高度"],["rotation","旋转角度"]])
+        input(name,item[key],v=>update(key,String(v)));
+      button("水平翻转",()=>update("flipX"),item.flipX);
+      button("垂直翻转",()=>update("flipY"),item.flipY);
+      if (canText(item)) {
+        input("文字大小",item.size,v=>update("size",String(v)));
+        input("文字颜色",color(item.color,"#203345"),v=>update("color",v.slice(1)),"color");
+        input("对象填充",color(item.fill,"#ffffff"),v=>update("fill",v.slice(1)),"color");
+      }
+    };
+    if (tab === "母版") {
+      const available = model.templates.filter(t=>t.kind !== "notesMaster");
+      const entry = activeTemplate(available);
+      const uid = entry?.uid ?? 0;
+      const manage = (mode,value="")=>updateTemplates("templates",{mode,value,uid});
+      button("新建母版",()=>manage("master","母版 "+(available.length+1)));
+      button("新建版式",()=>manage("layout","自定义版式 "+(available.length+1)));
+      if (entry) {
+        choose("母版和版式",Object.fromEntries(available.map(t=>[t.uid,(t.kind==="master"?"母版 · ":"版式 · ")+(t.name||t.layout)])),uid,
+          value=>{templateId=+value;templateMember=0;showTools()});
+        button("应用版式",()=>manage("apply"),p.layoutId === uid,entry.kind !== "layout");
+        input("名称",entry.name,v=>manage("rename",v),"text");
+        button("复制",()=>manage("duplicate",(entry.name||"版式")+" 副本"));
+        button("删除",()=>manage("remove"),false,slides.some(s=>s.layoutId===uid) || available.some(t=>t.parent===uid));
+        const box = entry.shapes.find(s=>s.uid===templateMember) || entry.shapes[0];
+        const update = (mode,value="") => updateTemplates("templateShape",{uid,member:box?.uid ?? 0,mode,value});
+        if (!readonly()) showTemplate(entry,box);
+        input("模板背景",color(entry.background,"#ffffff"),v=>update("background",v.slice(1)),"color");
+        button("新增文本",()=>update("addText","母版文字"));
+        button("新增占位符",()=>update("addSlot","内容占位符"));
+        if (entry.kind === "layout") button("母版图形",()=>update("showMaster"),entry.showMaster);
+        if (box) {
+          choose("模板对象",Object.fromEntries(entry.shapes.map(s=>[s.uid,s.name || s.placeholder || s.kind])),box.uid,v=>{templateMember=+v;showTools()});
+          shapeFields(box,update);
+          button("删除模板对象",()=>update("removeShape"));
+        }
+      }
+      button("显示背景图形",()=>patch(p,{showMaster:p.showMaster === false}),p.showMaster !== false);
+    }
+    if (tab === "幻灯片") {
       button("新建节", () => section("new"));
       if (p.section) {
         const [a, b] = range();
@@ -655,18 +891,27 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     }
     if (tab === "切换") {
       const update = (values) => patch(p, { transition: { ...t, ...values } });
+      const diagonal = (effect) => effect === "cover" || effect === "pull";
       for (const [effect, name] of Object.entries({
         none: "无",
+        cut: "切入",
         fade: "淡化",
         push: "推进",
         wipe: "擦除",
         cover: "覆盖",
+        pull: "揭开",
+        dissolve: "溶解",
       }))
-        button(name, () => update({ effect }), t.effect === effect);
-      choose("方向", { l: "向左", r: "向右", u: "向上", d: "向下" }, t.direction, (direction) =>
-        update({ direction })
-      );
-      input("时长 ms", t.duration, (duration) => update({ duration }));
+        button(name, () => update({
+          effect, direction: !diagonal(effect) && t.direction.length > 1 ? "l" : t.direction,
+        }), t.effect === effect);
+      if (diagonal(t.effect) || t.effect === "push" || t.effect === "wipe") {
+        const directions = { l: "向左", r: "向右", u: "向上", d: "向下" };
+        if (diagonal(t.effect)) Object.assign(directions, { lu: "左上", ru: "右上", ld: "左下", rd: "右下" });
+        choose("方向", directions, t.direction, (direction) => update({ direction }));
+      }
+      if (t.effect !== "none" && t.effect !== "cut")
+        input("时长 ms", t.duration, (duration) => update({ duration }));
       button("单击换页", () => update({ click: !t.click }), t.click);
       button("自动换页", () => update({ advance: t.advance < 0 ? 3000 : -1 }), t.advance >= 0);
       if (t.advance >= 0) input("等待 ms", t.advance, (advance) => update({ advance }));
@@ -728,7 +973,12 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     }
     if(tab==="对象"){
       const chosen=selection(),off=!chosen.length;
+      button("剪切", () => copySelection(true), false, off);
+      button("复制", () => copySelection(), false, off);
+      button("粘贴", () => copyItem(clipboard), false, !clipboard);
+      button("复制对象", () => copyItem(selection()), false, off);
       button("全选对象",selectAll);
+      button("圆角矩形",()=>add("roundRect"));
       button("直线",()=>add("line"));
       for(const [name,prop] of [["水平翻转","flipX"],["垂直翻转","flipY"]])button(name,()=>arrange(prop),!!selected?.[prop],off);
       button("项目符号",()=>format({bullet:selected?.bullet?"":"•"}),!!selected?.bullet,!canText(selected));
@@ -743,7 +993,73 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
       button("插入表格",()=>add("table"));
       for(const [name,r,c] of [["添加行",1,0],["删除末行",-1,0],["添加列",0,1],["删除末列",0,-1]])button(name,()=>resizeTable(r,c),false,off);
       button("编辑内容",()=>begin(true),false,off);
+      if (!off) {
+        const grid = selected.table;
+        const lines = selected.text.split("\n").map(r=>r.split("\t"));
+        const rows = lines.length, columns = Math.max(...lines.map(r=>r.length));
+        cellRow = clamp(cellRow,0,rows-1);
+        cellColumn = clamp(cellColumn,0,columns-1);
+        const entry = grid?.cells[cellRow*columns+cellColumn];
+        const edit = editCell;
+        for (const [key,name] of [["firstRow","首行"],["bandRow","带状行"],["firstCol","首列"],["bandCol","带状列"],["lastRow","末行"],["lastCol","末列"]])
+          button(name,()=>edit(key),!!grid?.[key]);
+        input("行号",cellRow+1,n=>{cellRow=clamp(Math.trunc(n)-1,0,rows-1);showTools()});
+        input("列号",cellColumn+1,n=>{cellColumn=clamp(Math.trunc(n)-1,0,columns-1);showTools()});
+        input("单元格文字",lines[cellRow][cellColumn] ?? "",v=>edit("text",v),"text",true);
+        input("合并行数",mergeRows,n=>mergeRows=clamp(Math.trunc(n),1,rows));
+        input("合并列数",mergeCols,n=>mergeCols=clamp(Math.trunc(n),1,columns));
+        button("合并单元格",()=>edit("merge"));
+        button("拆分单元格",()=>edit("split"));
+        input("行高",grid?.heights[cellRow] ?? selected.height/rows,v=>edit("height",String(v)));
+        input("列宽",grid?.widths[cellColumn] ?? selected.width/columns,v=>edit("width",String(v)));
+        input("单元格填充",color(entry?.fill,"#ffffff"),v=>edit("fill",v.slice(1)),"color");
+        const style = entry?.paragraphs[0]?.runs[0]?.style ??
+          grid?.boxes.find(b=>b.r===cellRow && b.c===cellColumn)?.style ?? selected;
+        input("单元格字体",style.font,v=>edit("font",v),"text");
+        input("单元格字号",style.size,v=>edit("size",String(v)));
+        input("单元格字色",color(style.color,"#202124"),v=>edit("color",v.slice(1)),"color");
+        for (const [key,name] of [["bold","单元格加粗"],["italic","单元格斜体"],["underline","单元格下划线"]])
+          button(name,()=>edit(key),!!style[key]);
+        input("边框颜色",color(entry?.stroke,"#CBD6DD"),v=>edit("stroke",v.slice(1)),"color");
+        input("边框宽度",entry?.weight ?? .75,v=>edit("weight",String(v)));
+        choose("垂直对齐",{t:"靠上",ctr:"居中",b:"靠下"},entry?.anchor || "t",v=>edit("anchor",v));
+        choose("文字对齐",{left:"居左",center:"居中",right:"居右"},entry?.align || "left",v=>edit("align",v));
+      }
       tools.append(el("span","sl-tip","双击编辑，Tab 分列，回车分行"));
+    }
+    if(tab==="图表") {
+      button("插入图表",addChart);
+      const group = selected?.kind === "group";
+      const members = [];
+      const collect = items=>items.forEach(s=>{members.push(s);if(s.children)collect(s.children)});
+      if (group) collect(selected.children);
+      const item = group ? members.find(s=>s.uid === childId)||members[0] : selected;
+      const update = (mode,value="",extra={})=>plan("member",{member:item.uid,mode,value,...extra},next=>
+        patch(selected,{children:withImportedMedia(next.children,selected.children)}));
+      if (group && item) {
+        choose("组内对象",Object.fromEntries(members.map(s=>[s.uid,s.name||s.text||s.kind])),item.uid,v=>{childId=+v;showTools()});
+        shapeFields(item,update);
+      }
+      if (item?.chart) {
+        const edit = ({title=item.chart.title,kind=item.chart.kind,value=item.chartText})=>{
+          if (group) update("chart",value,{title,kind});
+          else editChart({title,kind,value});
+        };
+        input("图表标题",item.chart.title,title=>edit({title}),"text",true);
+        choose("图表类型",Object.fromEntries(chartKinds),item.chart.kind,kind=>edit({kind}));
+        const data = el("textarea","sl-chart-input");
+        data.setAttribute("aria-label","图表数据");
+        data.value = item.chartText;
+        data.onkeydown = event=>{
+          if (event.key === "Tab" && !event.shiftKey) {
+            event.preventDefault();
+            data.setRangeText("\t",data.selectionStart,data.selectionEnd,"end");
+          }
+        };
+        tools.append(data);
+        button("更新数据",()=>edit({value:data.value}));
+        tools.append(el("span","sl-tip","首行系列名，首列类别，Tab 分列"));
+      } else if (!group) tools.append(el("span","sl-tip","选择图表编辑数据，或选择组合编辑组内对象"));
     }
     if(tab==="排列"){
       const i=p.shapes.indexOf(selected),item=selected;
@@ -766,23 +1082,82 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
       button("从头开始", () => present(true, true));
       button("从当前页开始", () => present(true));
       tools.append(el("span", "sl-tip", "F5 从头开始 · Shift + F5 当前页 · B 黑屏 · N 备注 · Esc 退出"));
+    } else if (tab === "备注页" && !reading) {
+        for (const master of [true,false]) {
+          const t = master ? model.templates.find(t=>t.kind==="notesMaster") : p.notesPage;
+          const number = t?.shapes.find(s=>s.placeholder==="sldNum");
+          const shown = t ? !!number && !number.hidden && t.showNumber !== false : true;
+          const edit = (mode="",value="",visible=true)=>updateTemplates("notesNumber",{master,mode,value,visible});
+          const caption = master ? "备注母版页码" : "本页备注页码";
+          button(caption,()=>edit("","",!shown),shown);
+          if (shown) {
+            input(caption+"左",number?.x ?? 408,n=>edit("x",String(n)));
+            input(caption+"上",number?.y ?? 675,n=>edit("y",String(n)));
+            input(caption+"宽度",number?.width ?? 108,n=>edit("width",String(n)));
+            input(caption+"高度",number?.height ?? 24,n=>edit("height",String(n)));
+            input(caption+"字体",number?.font || "Arial",v=>edit("font",v),"text");
+            button(caption+"加粗",()=>edit("bold"),!!number?.bold);
+            input(caption+"字号",number?.size ?? 12,n=>edit("size",String(n)));
+            input(caption+"颜色",color(number?.color,"#535b66"),v=>edit("color",v.slice(1)),"color");
+          }
+        }
     } else button("预览", () => present(true));
   }
   for (const label of reading ? ["放映"] : groups) {
     const b = control(label, label, () => {
       tab = tab === label ? "" : label;
-      showTools();
+      if (tab === "母版") mark(undefined);
+      else showTools();
     });
     railTabs.append(b);
   }
   nav.append(railTabs, tools);
   pane.prepend(nav);
 
+  function showTemplate(entry, selectedSlot) {
+    const parent = model.templates.find(t=>t.uid===entry.parent);
+    const background = entry.background || parent?.background;
+    const backgroundMedia = entry.clearPicture ? null :
+      entry.backgroundMedia ?? (!entry.background && !parent?.clearPicture ? parent?.backgroundMedia : null);
+    paint(templateCanvas,{...entry,background,backgroundMedia,showMaster:false});
+    templateCanvas.hidden = false;
+    canvas.hidden = true;
+    pageBackground.disabled = true;
+    help.textContent = (entry.kind === "master" ? "母版 · " : "版式 · ") + (entry.name || entry.layout);
+    for (const [i, s] of entry.shapes.entries()) {
+      const node = templateCanvas.children[i];
+      node.classList.toggle("sl-selected",s === selectedSlot);
+      if (s.placeholder) node.classList.add("sl-slot");
+      node.setAttribute("aria-label",s.name || s.placeholder || s.kind);
+      node.onpointerdown = event => {
+        if (event.button !== 0 || controlClick(event)) return;
+        event.stopPropagation();
+        templateMember = s.uid;
+        showTools();
+        if (event.detail >= 2) tools.querySelector('[aria-label="对象文字"]')?.select();
+      };
+    }
+    if (entry.showMaster !== false && parent) {
+      const layer = el("div","sl-backdrop");
+      for (const s of parent.shapes)
+        if (!s.placeholder && !s.hidden) layer.append(drawShape(s,-1));
+      templateCanvas.append(layer);
+    }
+  }
+
   function paint(board, current, interactive = false) {
     board.replaceChildren();
     board.style.width = width + "px";
     board.style.height = height + "px";
     board.style.backgroundColor = color(current?.background,"#fff");
+    const layout = model.templates.find(t=>t.uid === current?.layoutId);
+    const master = layout && model.templates.find(t=>t.uid === layout.parent);
+    const inherited = layout?.clearPicture ? null :
+      layout?.backgroundMedia ?? (layout?.background || master?.clearPicture ? null : master?.backgroundMedia);
+    const background = current?.clearPicture ? null : current?.backgroundMedia ?? (current?.inheritBackground ? inherited : null);
+    const url = mediaLink(background);
+    board.style.backgroundImage = url ? `url("${url}")` : "none";
+    board.style.backgroundSize = "100% 100%";
     current?.shapes.forEach((item, i) => {
       const node = drawShape(item,i);
       if (interactive && !readonly()) {
@@ -793,6 +1168,12 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
       }
       board.append(node);
     });
+    if (current?.showMaster !== false) {
+      const art = el("div","sl-backdrop");
+      for (const layer of [layout?.showMaster !== false && master,layout])
+        for (const item of layer?.shapes || []) if (!item.placeholder && !item.hidden) art.append(drawShape(item,-1));
+      if (art.childElementCount) board.append(art);
+    }
   }
   function preview(holder) {
     const page = slides[Number(holder.dataset.thumb)];
@@ -875,6 +1256,7 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
   function previews() {
     const next=JSON.stringify(slides.map(s=>[s.uid,s.section,s.sectionName,s.hidden]));
     if (railKey!==next || thumbs.length !== slides.length || thumbs.some((item,i) => item.slide !== slides[i])) {
+      const top = list.scrollTop, left = list.scrollLeft;
       railKey=next;
       visibility.disconnect();
       list.replaceChildren();
@@ -894,6 +1276,7 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
             previews();
           },null,"sl-section");
           fold.setAttribute("aria-expanded",!collapsed.has(s.section));
+          fold.slide = s;
           list.append(fold);
         }
         btn.hidden=collapsed.has(s.section);
@@ -901,6 +1284,8 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
         visibility.observe(btn);
         return btn;
       });
+      list.scrollTop = top;
+      list.scrollLeft = left;
     }
     for (let i=0;i<thumbs.length;i++) {
       const btn = thumbs[i];
@@ -913,15 +1298,22 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     }
     total.textContent = slides.length;
   }
+  let railDirection;
   function resize() {
     const gap = playing ? 0 : stage.clientWidth < 600 ? 12 : 32;
     scale = Math.max(.001,Math.min((stage.clientWidth-gap*2)/width,(stage.clientHeight-gap*2)/height));
     frame.style.width = width * scale + "px";
     frame.style.height = height * scale + "px";
     canvas.style.transform = "scale(" + scale + ")";
+    templateCanvas.style.transform = canvas.style.transform;
     canvas.style.setProperty("--sl-unit",1/scale+"px");
     for (const holder of list.querySelectorAll(".sl-mini:has(.sl-canvas)")) {
       holder.firstElementChild.style.transform = "scale(" + holder.clientWidth / width + ")";
+    }
+    if (!playing) {
+      const direction = getComputedStyle(list).flexDirection;
+      if (railDirection && direction !== railDirection) reveal();
+      railDirection = direction;
     }
   }
   const resizeObserver = new ResizeObserver(resize);
@@ -942,6 +1334,7 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     for(const n of canvas.querySelectorAll(".sl-object"))n.classList.toggle("sl-selected",multiple.has(shapes[+n.dataset.shape]));
     options();
   }
+  let notesPage;
   function refresh() {
     generation++;
     cancelPageDrag();
@@ -966,11 +1359,15 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     speaker.textContent=slide()?.notes||"该页暂无备注";
     notes.disabled = !slide();
     if (notes.value !== (slide()?.notes || "")) notes.value = slide()?.notes || "";
+    if (notesPage !== slide()?.uid) {
+      notesPage = slide()?.uid;
+      speaker.scrollTop = notes.scrollTop = 0;
+    }
     resize();
     mark(selected,true);
     updateStatus();
   }
-  function reveal() { if (!playing) thumbs[index]?.scrollIntoView({block:"nearest"}); }
+  function reveal() { if (!playing) thumbs[index]?.scrollIntoView({block:"nearest",inline:"nearest"}); }
   function go(n) {
     if (!slides[n]) return;
     const old=playing ? canvas.cloneNode(true) : null;
@@ -982,11 +1379,14 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     reveal();
     stage.focus({preventScroll:true});
   }
+  function visiblePage(n, dir = 1) {
+    while (slides[n]?.hidden) n += dir;
+    return n;
+  }
   function step(dir) {
     if(root.classList.contains("sl-black")){blank(false);return;}
     if(playing&&playback.step(dir))return;
-    let n = index + dir;
-    while (playing && slides[n]?.hidden) n += dir;
+    const n = playing ? visiblePage(index + dir, dir) : index + dir;
     if (slides[n]) go(n);
     else if (playing && dir > 0) present(false);
   }
@@ -994,8 +1394,9 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     if (enable && !slide()) return;
     playback.cancel();
     if(enable && (fromFirst||slide().hidden)){
-      const start=slides.findIndex(s=>!s.hidden);
-      if(start<0)return notify("没有可放映的幻灯片");
+      let start = visiblePage(fromFirst ? 0 : index);
+      if (!slides[start]) start = visiblePage(0);
+      if (!slides[start]) return notify("没有可放映的幻灯片");
       index=start;
     }
     blank(false);
@@ -1045,7 +1446,12 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     const originalSize = item.size || 18;
     field.oninput = () => {
       const values = {text:field.value};
-      if (item.kind !== "table" && field.clientHeight > 0 && field.clientWidth > 0) {
+      if (item.paragraphs?.length || item.kind === "table") {
+        const next = planSlides(model,index,"label",{shape:slide().shapes.indexOf(item),value:field.value});
+        if (next.paragraphs) values.paragraphs = next.paragraphs;
+        if (next.table) values.table = next.table;
+      }
+      if (!item.paragraphs?.length && item.kind !== "table" && field.clientHeight > 0 && field.clientWidth > 0) {
         // Measure only the active textbox. Use the same point size in the
         // saved model, the slide and its thumbnail, in one undo operation.
         const next = fitText(field, originalSize);
@@ -1075,16 +1481,104 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     field.focus({preventScroll:true});
     if (selectAll) field.select();
   }
-  stage.ondblclick = event => { if (event.target.closest(".sl-object")) begin(true); };
+  function controlClick(event) {
+    return event.ctrlKey && /Mac|iPhone|iPad/.test(navigator.platform);
+  }
+  // Resolve both primary and secondary clicks in the table's own axes.
+  function targetCell(event, item, node) {
+    const rect = node.getBoundingClientRect();
+    const angle = -(item.rotation || 0) * Math.PI / 180;
+    const u = (event.clientX - rect.left - rect.width/2) / scale;
+    const v = (event.clientY - rect.top - rect.height/2) / scale;
+    const x = item.width/2 + u * Math.cos(angle) - v * Math.sin(angle);
+    const y = item.height/2 + u * Math.sin(angle) + v * Math.cos(angle);
+    const grid = item.table;
+    const rows = item.text.split("\n");
+    const height = grid?.heights.length || rows.length;
+    const width = grid?.widths.length || Math.max(...rows.map(r=>r.split("\t").length));
+    const box = grid?.boxes?.find(b=>x >= b.x && x < b.x+b.width && y >= b.y && y < b.y+b.height);
+    cellRow = box?.r ?? clamp(Math.floor(y*height/Math.max(1,item.height)),0,height-1);
+    cellColumn = box?.c ?? clamp(Math.floor(x*width/Math.max(1,item.width)),0,width-1);
+    const cell = grid?.cells[cellRow*width + cellColumn];
+    const across = cellColumn+1 < width;
+    return {merged:cell?.rows > 1 || cell?.columns > 1, canMerge:across || cellRow+1 < height,
+      rows:across ? 1 : 2, columns:across ? 2 : 1};
+  }
+  function openContextTab(name, label) {
+    tab = name;
+    showTools();
+    if (!label) return;
+    const control = tools.querySelector('[aria-label="' + label + '"]');
+    if (control?.type === "color") control.click();
+    else {
+      control?.focus();
+      control?.select?.();
+    }
+  }
+  root.addEventListener("contextmenu", event => {
+    if (playing || event.defaultPrevented || signal.aborted || composing || gesture || dragged ||
+        event.target.closest("input,textarea,select,[contenteditable=true]")) return;
+    const row = event.target.closest(".sl-thumb,.sl-section");
+    const onRail = list.contains(event.target);
+    if (!onRail && !stage.contains(event.target)) return;
+    if (editing) editing.blur();
+    stage.focus({preventScroll:true});
+    let kind = "page", cell, template, slot;
+    if (onRail) {
+      if (!templateCanvas.hidden) tab = "";
+      if (row) {
+        kind = row.classList.contains("sl-section") ? "section" : "thumbnail";
+        go(slides.indexOf(row.slide));
+      } else {
+        kind = "strip";
+        mark(undefined);
+      }
+    } else if (!templateCanvas.hidden) {
+      kind = "template";
+      template = activeTemplate(model.templates.filter(t=>t.kind !== "notesMaster"));
+      const node = event.target.closest("[data-shape]");
+      if (node) slot = template?.shapes[+node.dataset.shape];
+      if (slot) {
+        templateMember = slot.uid;
+        showTools();
+      }
+    } else if (!reading) {
+      const node = event.target.closest("[data-shape]");
+      const item = node && slide()?.shapes[+node.dataset.shape];
+      if (item?.kind === "table") cell = targetCell(event,item,node);
+      if (item) kind = "shape";
+      mark(item || undefined, !!item && multiple.has(item) && multiple.size > 1);
+    }
+    const version = generation, current = slide(), chosen = selected;
+    showSlideContext(event, {
+      kind, reading, slides, index, slide:current, shape:chosen, count:selection().length,
+      range:kind === "section" ? range() : null, collapsed:collapsed.has(current?.section),
+      cell, slot, clipboard, notesVisible:!notes.hidden,
+    }, {
+      current:() => !signal.aborted && generation === version && !playing && current === slide() && chosen === selected,
+      open:openContextTab, insertSlide, deleteSlide, movePage, section, present, step,
+      notes:() => toggle.click(), fold:() => row.click(), hide:() => patch(current,{hidden:!current.hidden}),
+      add, addChart, picture:() => file.click(), background:() => pageBackground.click(),
+      selectAll, copySelection, paste:() => copyItem(clipboard), duplicate:() => copyItem(selection()), removeShape,
+      canText, begin, layer, arrange, color:() => ink.click(), fill:() => fill.click(), editCell, resizeTable,
+      cycleChart:() => {
+        const i = chartKinds.findIndex(([key])=>key === chosen.chart.kind);
+        editChart({kind:chartKinds[(i+1) % chartKinds.length][0]});
+      },
+      slot:(mode,value="") => updateTemplates("templateShape",{uid:template.uid,member:slot?.uid ?? 0,mode,value}),
+    });
+  });
+  stage.ondblclick = event => { if (templateCanvas.hidden && event.target.closest(".sl-object")) begin(true); };
   stage.onpointerdown = event => {
-    if (readonly() || event.button!==0 || event.target === editing) return;
-    const node = event.target.closest(".sl-object");
+    if (readonly() || !templateCanvas.hidden || event.button!==0 || controlClick(event) || event.target === editing) return;
+    const node = event.target.closest("[data-shape]");
     const item = node && slide()?.shapes[+node.dataset.shape];
     stage.focus({preventScroll:true});
     if(item&&(event.shiftKey||event.ctrlKey||event.metaKey)){
       if(multiple.has(item))multiple.delete(item);else multiple.add(item);
       mark(multiple.has(item)?item:[...multiple].at(-1),true);event.preventDefault();return;
     }
+    if (item?.kind === "table") targetCell(event,item,node);
     mark(item||undefined,!!item&&multiple.has(item)&&multiple.size>1);
     if (!item) return;
     event.preventDefault();
@@ -1126,6 +1620,10 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
   };
   root.addEventListener("keydown",event => {
     if (event.isComposing || event.target.closest("textarea,input,select")) return;
+    if (!templateCanvas.hidden && event.key !== "F5") {
+      if (event.key === "Escape") { tab = ""; showTools(); }
+      return;
+    }
     const mod = event.ctrlKey || event.metaKey;
     const key = event.key.toLowerCase();
     const delta = event.shiftKey ? 10 : 1;
@@ -1135,8 +1633,8 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     else if(playing && key==="enter")step(1);
     else if (key === "escape") { if (playing) present(false); else mark(undefined); }
     else if (event.target.closest("button") && [" ","enter"].includes(key)) return;
-    else if (key === "home") go(0);
-    else if (key === "end") go(slides.length-1);
+    else if (key === "home") go(playing ? visiblePage(0) : 0);
+    else if (key === "end") go(playing ? visiblePage(slides.length-1, -1) : slides.length-1);
     else if(!readonly()&&selected&&mod&&["[","]","{","}"].includes(key))layer(key==="["||key==="{"?-1:1,event.shiftKey);
     else if(!readonly()&&selected&&mod&&["b","i","u"].includes(key)){
       const name={b:"bold",i:"italic",u:"underline"}[key];
@@ -1145,8 +1643,8 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     else if (!readonly() && mod && key==="a")selectAll();
     else if (!readonly() && mod && key === "m") insertSlide(false);
     else if (!readonly() && mod && key === "d") { if(selected) copyItem(selection()); else insertSlide(true); }
-    else if (selected && !readonly() && mod && key==="c") clipboard = structuredClone(selection());
-    else if(!readonly()&&selected&&mod&&key==="x"){clipboard=structuredClone(selection());removeShape();}
+    else if (selected && !readonly() && mod && key==="c") copySelection();
+    else if (!readonly() && selected && mod && key==="x") copySelection(true);
     else if (!readonly() && mod && key==="v" && clipboard) copyItem(clipboard);
     else if (!readonly() && selected && key.startsWith("arrow")) {
       const x = selected.x + (key === "arrowright" ? delta : key === "arrowleft" ? -delta : 0);
@@ -1168,6 +1666,8 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     dropImage,
     canDropAt: (x, y) => !!dropPoint(x, y),
     position: () => index,
+    shapeNumber: () => selected ? slide().shapes.indexOf(selected)+1 : 0,
+    get drafting() { return !!editing || !!gesture; },
     goTo(page) {
       if (!Number.isInteger(page) || !slides[page] || signal.aborted) return;
       if (collapsed.delete(slides[page].section)) railKey = undefined;
@@ -1182,7 +1682,7 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
       const activeEdit=editing && document.activeElement===editing ? [editing.selectionStart,editing.selectionEnd] : null;
       this.followSelection();
       const key="slide/"+anchor+"/";
-      if(playing && !receipt.changes.some(c=>c.target.startsWith(key+"shape/") ||
+      if(playing && !receipt.changes.some(c=>c.target === "templates" || c.target.startsWith(key+"shape/") ||
           [key+"animations",key+"transition",key+"order",key+"background"].includes(c.target))){
         // A late note, section rename or move must not restart the live cue.
         positions.set(model,index);

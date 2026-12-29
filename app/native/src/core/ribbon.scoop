@@ -2,6 +2,8 @@ package scoop.office.app
 
 import scoop.document.editor.*
 import scoop.graphics.*
+import scoop.platform.system.OperatingSystem
+import scoop.platform.system.operatingSystem
 import scoop.surface.*
 import scoop.text.*
 import scoop.text.layout.*
@@ -9,7 +11,52 @@ import scoop.text.layout.skia.*
 import scoop.ui.*
 import scoop.window.*
 
+internal fun commandHint(title: String): String {
+    val mac = operatingSystem == OperatingSystem.Darwin
+    val shifted = if (mac) "⇧⌘" else "Ctrl+Shift+"
+    val primary = if (mac) "⌘" else "Ctrl+"
+    val key = when (title) {
+        case "首页" -> shifted + "H"
+        case "新建" -> primary + "N"
+        case "打开" -> primary + "O"
+        case "保存" -> primary + "S"
+        case "另存为" -> shifted + "S"
+        case "打印" -> primary + "P"
+        case "导出 PDF" -> shifted + "P"
+        case "导航窗格" -> shifted + "L"
+        case "协作" -> shifted + "K"
+        case "AI 助手" -> shifted + "A"
+        case "收起 AI" -> shifted + "A"
+        case "加粗" -> primary + "B"
+        case "斜体" -> primary + "I"
+        case "下划线" -> primary + "U"
+        case "复制" -> primary + "C"
+        case "粘贴" -> primary + "V"
+        case "剪切" -> primary + "X"
+        case "撤销" -> primary + "Z"
+        case "重做" -> if (mac) shifted + "Z" else primary + "Y"
+        case "修订" -> shifted + "E"
+        case "链接" -> primary + "K"
+        case "全选" -> primary + "A"
+        case "查找" -> primary + "F"
+        else -> ""
+    }
+    return if (key == "") title else title + "   " + key
+}
+
 internal val barBase = Color(0.944, 0.954, 0.972)
+
+internal val headerHeight = 36.0
+
+internal val ribbonHeight = 64.0
+
+private val tabHeight = 28.0
+
+private val toolHeight = 25.0
+
+private val toolTop = tabHeight + (ribbonHeight - tabHeight - toolHeight) * 0.5
+
+internal val statusHeight = 30.0
 
 private val barLine = Color(0.849, 0.871, 0.904)
 
@@ -41,6 +88,12 @@ private val barSizes = [
     "72",
     "96"
 ]
+
+internal fun pointLabel(points: Double): String {
+    val hundredths = (points * 100.0 + 0.5).toLong()
+    if (hundredths % 100L == 0L) return (hundredths / 100L).toString()
+    return (hundredths.toDouble() / 100.0).toString()
+}
 
 private val barSwatches = [
     "172033",
@@ -85,7 +138,28 @@ private fun cells(t: String): Double {
     return w
 }
 
-private fun boxLabel(
+/** Measure with the same cached fragments used to draw. Keep a full glyph at the edge. */
+private fun clippedCaption(
+    s: Studio,
+    name: String,
+    font: Double,
+    bold: Boolean,
+    available: Double
+): ParagraphFragment {
+    val original = s.labelFragment(name, font, bold)
+    if (original.size.width <= available || name.charLength < 2L) return original
+    var low = 0L
+    var high = name.charLength
+    while (low + 1L < high) {
+        val mid = (low + high) / 2L
+        val part = s.labelFragment(shortLabel(name, mid), font, bold)
+        if (part.size.width <= available) low = mid else high = mid
+    }
+    return s.labelFragment(shortLabel(name, low), font, bold)
+}
+
+/** Align the painted glyphs, including fallback fonts, to the control's center. */
+internal fun boxLabel(
     c: Canvas,
     s: Studio,
     r: Rect,
@@ -95,11 +169,15 @@ private fun boxLabel(
     bold: Boolean = false,
     left: Boolean = false
 ) {
-    val start = if (left) r.x + 9.0 else r.x + (r.width - cells(name) * font) * 0.5
+    if (name == "" || r.width <= 0.0 || r.height <= 0.0) return
+    val fragment = clippedCaption(s, name, font, bold, if (left) r.width - 7.0 else r.width)
+    val bounds = fragment.inkBounds ?: LayoutRect(0.0, 0.0, fragment.size.width, fragment.usedBlock)
+    val x = if (left) r.x + 7.0 else r.x + (r.width - bounds.width) * 0.5 - bounds.x
+    val y = r.y + (r.height - bounds.height) * 0.5 - bounds.y
     c
         .withState { layer ->
             layer.clipRect(r)
-            s.label(layer, name, start, r.y + (r.height - font * 1.34) * 0.5, font, tone, bold)
+            s.renderer.draw(layer, fragment, Point(x, y), uniformPalette(PaintStyle(tone)))
         }
 }
 
@@ -140,35 +218,34 @@ private fun glyph(c: Canvas, studio: Studio, b: BarItem, color: Color, icons: Of
         boxLabel(
             c,
             studio,
-            r.{width: r.width - 16.0},
+            r.{width: r.width - 15.0},
             if (b.kind == "family") familyLabel(b.value) else b.value,
-            13.5,
+            12.5,
             color,
             false,
-            true
+            b.kind == "family"
         )
-        caretDown(c, r.x + r.width - 12.0, y, color)
+        caretDown(c, r.x + r.width - 10.0, y, color)
     } else if ((b.kind == "colors" || b.kind == "tint")) {
-        val left = r.x + 15.0
-        icons.draw(c, t, left, y - 2.5, 17.0, color)
+        val left = r.x + 12.5
+        icons.draw(c, t, left, y - 2.0, 15.0, color)
         c
             .drawRect(
-                Rect(left - 8.0, y + 7.0, 16.0, 3.0),
+                Rect(left - 7.0, y + 6.0, 14.0, 2.5),
                 Paint(if (!b.enabled) barMute else if (b.value == "") color else shade(b.value))
             )
         caretDown(c, r.x + r.width - 9.0, y, color)
     } else if (b.tab < 0L && compact(t)) {
-        icons.draw(c, t, x, y, 18.0, color, if (t == "加粗") 2.85 else 1.95)
-        if (t == "高亮")
-            c.drawRect(Rect(x - 7.0, y + 10.0, 14.0, 2.0), Paint(Color(0.95, 0.68, 0.08)))
-    } else if (b.tab < 0L && lucidePath(t) != "" && r.width > cells(t) * 13.0 + 28.0) {
-        icons.draw(c, t, r.x + 16.0, y, 16.5, color)
+        icons.draw(c, t, x, y, 16.0, color, if (t == "加粗") 2.85 else 1.95)
+        if (t == "高亮") c.drawRect(Rect(x - 7.0, y + 8.0, 14.0, 2.0), Paint(Color(0.95, 0.68, 0.08)))
+    } else if (b.tab < 0L && lucidePath(t) != "" && r.width >= cells(t) * 12.5 + 28.0) {
+        icons.draw(c, t, r.x + 13.0, y, 15.0, color)
         boxLabel(
             c,
             studio,
-            r.{x: r.x + 19.0, width: r.width - 19.0},
+            r.{x: r.x + 17.0, width: r.width - 17.0},
             t,
-            13.0,
+            12.5,
             color,
             b.on || b.kind == "primary"
         )
@@ -178,7 +255,7 @@ private fun glyph(c: Canvas, studio: Studio, b: BarItem, color: Color, icons: Of
             studio,
             r,
             t,
-            if (b.tab >= 0L) 13.5 else 13.0,
+            if (b.tab >= 0L) 13.0 else 12.5,
             color,
             b.on || b.kind == "primary"
         )
@@ -214,33 +291,46 @@ private fun compact(title: String): Boolean = when (title) {
 internal class OfficeBand(val width: Double, val accent: Color, val soft: Color) {
     val controls = ArrayList<BarItem>()
     val overflow = ArrayList<BarItem>()
-    private var cursor = 16.0
-    private var offset = 14.0
-    private var right = width - 14.0
+    private var cursor = 10.0
+    private var offset = 8.0
+    private var right = width - 8.0
     private var cropped = false
 
     fun quick(id: String, title: String, w: Double, active: Boolean = false) {
         if (right - w < 90.0) return
         right -= w
-        controls.add(BarItem(id, title, Rect(right, 2.0, w, 29.0), active))
+        controls.add(BarItem(id, title, Rect(right, 2.0, w, tabHeight - 4.0), active))
     }
     fun tabs(titles: Array<String>, selected: Long) {
-        val fit = (right - offset) / titles.size.toDouble()
-        val w = if (fit > 72.0) 72.0 else if (fit < 56.0) 56.0 else fit
+        if (titles.size == 0L) return
+        val widths = Array<Double>(titles.size) { i -> cells(titles[i]) * 13.0 + 16.0 }
+        var room = right - offset
+        for (width in widths)
+            room -= width
+        val share = room / titles.size.toDouble()
+        val gap = if (share < 0.0) 0.0 else if (share > 20.0) 20.0 else share
         for (i in 0L..<titles.size) {
+            val w = widths[i] + gap
+            val reserved = if (i < selected && selected < titles.size)
+                widths[selected] + gap
+            else
+                0.0
             val b = BarItem(
                 "tab" + i.toString(),
                 titles[i],
-                Rect(offset, 0.0, w, 33.0),
+                Rect(offset, 0.0, w, tabHeight),
                 i == selected,
                 tab = i
             )
-            if (offset + w <= right + 0.1) controls.add(b) else overflow.add(b)
-            offset += w
+            if (offset + w + reserved <= right + 0.1) {
+                controls.add(b)
+                offset += w
+            } else
+                overflow.add(b)
         }
     }
     fun gap() {
-        cursor += 13.0
+        cursor += 10.0
     }
     fun tool(
         id: String,
@@ -251,23 +341,31 @@ internal class OfficeBand(val width: Double, val accent: Color, val soft: Color)
         value: String = ""
     ) {
         val w = when (kind) {
-            case "family" -> if (width >= 820.0) 154.0 else 120.0
-            case "size" -> 63.0
-            case "colors" -> 44.0
-            case "tint" -> 44.0
+            case "family" -> if (width >= 820.0) 134.0 else 108.0
+            case "size" -> 58.0
+            case "colors" -> 37.0
+            case "tint" -> 37.0
             else ->
                 if (compact(title))
-                    32.0
+                    26.0
                 else
-                    (if (lucidePath(title) != "") 38.0 else 18.0) + cells(title) * 13.0
+                    (if (lucidePath(title) != "") 30.0 else 14.0) + cells(title) * 12.5
         }
-        val item = BarItem(id, title, Rect(cursor, 42.0, w, 31.0), on, enabled, kind, value)
-        if (cropped || cursor + w > width - 55.0) {
+        val item = BarItem(
+            id,
+            title,
+            Rect(cursor, toolTop, w, toolHeight),
+            on,
+            enabled,
+            kind,
+            value
+        )
+        if (cropped || cursor + w > width - 41.0) {
             overflow.add(item)
             cropped = true
         } else {
             controls.add(item)
-            cursor += w + 3.0
+            cursor += w + 2.0
         }
     }
     fun finish() {
@@ -275,7 +373,7 @@ internal class OfficeBand(val width: Double, val accent: Color, val soft: Color)
             0L &&
             (controls.size == 0L || controls[controls.size - 1L].id != "overflow")
         )
-            controls.add(BarItem("overflow", "更多", Rect(width - 50.0, 42.0, 35.0, 31.0)))
+            controls.add(BarItem("overflow", "更多", Rect(width - 37.0, toolTop, 28.0, toolHeight)))
     }
     fun hit(p: Point): BarItem? {
         for (b in controls)
@@ -285,12 +383,12 @@ internal class OfficeBand(val width: Double, val accent: Color, val soft: Color)
     fun position(id: String): Rect {
         for (b in controls)
             if (b.id == id) return b.rect
-        return Rect(width - 62.0, 42.0, 44.0, 31.0)
+        return Rect(width - 37.0, toolTop, 28.0, toolHeight)
     }
     fun paint(c: Canvas, s: Studio, hot: String, opened: String, icons: OfficeIcons) {
-        c.drawRect(Rect(0.0, 0.0, width, 83.0), Paint(barBase))
-        c.drawRoundRect(Rect(7.0, 34.0, width - 14.0, 48.0), 8.0, 8.0, Paint(barLine))
-        c.drawRoundRect(Rect(7.0, 34.0, width - 14.0, 47.0), 8.0, 8.0, Paint(Color.White))
+        c.drawRect(Rect(0.0, 0.0, width, tabHeight), Paint(barBase))
+        c.drawRect(Rect(0.0, tabHeight, width, ribbonHeight - tabHeight), Paint(Color.White))
+        c.drawRect(Rect(0.0, ribbonHeight - 1.0, width, 1.0), Paint(barLine))
         var end = 0.0
         for (b in controls) {
             val r = b.rect
@@ -298,16 +396,16 @@ internal class OfficeBand(val width: Double, val accent: Color, val soft: Color)
             val strong = b.kind == "primary" && b.enabled
             val active = b.on || opened == b.id
             val box = b.kind == "family" || b.kind == "size"
-            if (r.y > 34.0 && b.id != "overflow") {
+            if (r.y >= tabHeight && b.id != "overflow") {
                 if (end > 0.0 && r.x - end > 10.0)
-                    c.drawRect(Rect(r.x - 8.0, r.y + 4.0, 1.0, 23.0), Paint(barLine))
+                    c.drawRect(Rect(r.x - 6.0, r.y + 3.0, 1.0, r.height - 6.0), Paint(barLine))
                 end = r.x + r.width
             }
             if (b.tab >= 0L) {
                 if (active)
                     c
                         .drawRoundRect(
-                            Rect(r.x + 10.0, 30.5, r.width - 20.0, 3.0),
+                            Rect(r.x + 10.0, tabHeight - 2.5, r.width - 20.0, 2.5),
                             1.5,
                             1.5,
                             Paint(accent)
@@ -345,21 +443,10 @@ internal class OfficeBand(val width: Double, val accent: Color, val soft: Color)
 // never become an edit in the document hidden underneath.
 internal class OfficeRibbon(private val scope: ComponentScope) {
     var tab = 0L
-    private val area = scope
-        .createArea(focusable = true) { ctx, event ->
-            if (ctx.phase == RoutedPhase.Notification) {
-                when (event) {
-                    case Pointer(InputPointerEvent.Left(_)) ->
-                        if (hot != "") {
-                            hot = ""
-                            scope.requestFrame()
-                        }
-                    case _ -> Unit
-                }
-            }
-        }
+    private val area = scope.createArea(focusable = true)
+    private val hover = officeToolHover(scope, area)
+    private val hot: String get() = hover.id
     private val icons = scope.resource { OfficeIcons() }
-    private var hot = ""
     private var opened: BarItem? = None
     private var list: Array<BarItem> = []
     private var query = ""
@@ -390,7 +477,7 @@ internal class OfficeRibbon(private val scope: ComponentScope) {
         first = 0L
         cursor = 0L
         query = ""
-        hot = ""
+        hover.clear()
     }
     private fun dismiss() {
         clear()
@@ -441,6 +528,11 @@ internal class OfficeRibbon(private val scope: ComponentScope) {
                             kind: "option"
                         }
                     )
+            if (item.kind == "colors" && item.id == "color")
+                items
+                    .add(
+                        item.{value: "", title: "自动", on: item.value == "", kind: "option"}
+                    )
             for (name in choices) {
                 if (item.kind == "family" && name == recent && query == "") continue
                 val text = if (item.kind == "family")
@@ -468,7 +560,7 @@ internal class OfficeRibbon(private val scope: ComponentScope) {
         val layout = band!!
         val width = if (desired > layout.width - 16.0) layout.width - 16.0 else desired
         val total = (list.size + columns - 1L) / columns
-        val room = ((windowHeight - 92.0 - head) / lineHeight).toLong()
+        val room = ((windowHeight - ribbonHeight - 10.0 - head) / lineHeight).toLong()
         val cap = if (room < 1L) 1L else if (room > 10L) 10L else room
         available = if (total < 1L) 1L else if (total < cap) total else cap
         val left = if (item.rect.x + width + 8.0 > layout.width)
@@ -477,7 +569,7 @@ internal class OfficeRibbon(private val scope: ComponentScope) {
             item.rect.x
         popup = Rect(
             if (left < 8.0) 8.0 else left,
-            78.0,
+            ribbonHeight - 2.0,
             width,
             head + available.toDouble() * lineHeight + 7.0
         )
@@ -526,11 +618,7 @@ internal class OfficeRibbon(private val scope: ComponentScope) {
             }
             return
         }
-        val id = band!!.hit(p)?.id ?: ""
-        if (hot != id) {
-            hot = id
-            scope.requestFrame()
-        }
+        hover.move(band!!.hit(p)?.id ?: "")
     }
     private fun keyDown(key: KeyEvent) {
         val current = opened ?: return
@@ -546,8 +634,8 @@ internal class OfficeRibbon(private val scope: ComponentScope) {
 
             case Named(NamedKey.Enter) -> {
                 if (current.kind == "size" && query != "") {
-                    val n = query.toLongOrNone() ?: 0L
-                    if (n >= 1L && n <= 400L) select(current.{value: n.toString(), kind: "option"})
+                    val n = query.toDoubleOrNone() ?: 0.0
+                    if (n >= 1.0 && n <= 400.0) select(current.{value: query, kind: "option"})
                 } else if (cursor >= 0L && cursor < list.size) select(list[cursor])
                 return
             }
@@ -564,7 +652,12 @@ internal class OfficeRibbon(private val scope: ComponentScope) {
                     query.charLength <
                     40L
                 ) {
-                    if (current.kind == "family" || text.toLongOrNone() != None) {
+                    if (current.kind ==
+                        "family" ||
+                        text.toLongOrNone() !=
+                        None ||
+                        (text == "." && !query.contains("."))
+                    ) {
                         query += text
                         filter()
                     }
@@ -686,6 +779,10 @@ internal class OfficeRibbon(private val scope: ComponentScope) {
             if (item.on || i == cursor)
                 c.drawRoundRect(box, 4.0, 4.0, Paint(if (item.on) data.soft else barTint))
             if (colors) {
+                if (item.value == "") {
+                    boxLabel(c, s, box, item.title, 11.0, ink)
+                    continue
+                }
                 val tile = Rect(box.x + 3.0, box.y + 3.0, box.width - 6.0, box.height - 6.0)
                 c.drawRoundRect(tile, 4.0, 4.0, Paint(shade(item.value)))
                 c
@@ -747,34 +844,25 @@ internal class OfficeRibbon(private val scope: ComponentScope) {
         windowHeight = context.size.height
         if (families.size == 0L) families = officeFamilies(studio.faces.pack)
         if (opened != None) resize(popup.width)
-        context.place(area, Rect(0.0, 0.0, data.width, if (opened != None) windowHeight else 83.0))
+        context
+            .place(
+                area,
+                Rect(0.0, 0.0, data.width, if (opened != None) windowHeight else ribbonHeight)
+            )
         context
             .draw { frame ->
                 data.paint(frame.canvas, studio, hot, opened?.id ?: "", icons)
                 if (opened == None && hot != "") {
                     for (item in data.controls) {
-                        if (item.id != hot || item.tab >= 0L || !compact(item.title)) continue
-                        val key = when (item.title) {
-                            case "加粗" -> "B"
-                            case "斜体" -> "I"
-                            case "下划线" -> "U"
-                            case "复制" -> "C"
-                            case "粘贴" -> "V"
-                            case "剪切" -> "X"
-                            case "撤销" -> "Z"
-                            case "重做" -> "Y"
-                            else -> ""
-                        }
-                        val caption = if (key == "")
-                            item.title
-                        else
-                            item.title + "   Ctrl / ⌘ " + key
+                        if (item.id != hot || item.tab >= 0L) continue
+                        val caption = commandHint(item.title)
+                        if (!compact(item.title) && caption == item.title) continue
                         val width = cells(caption) * 12.0 + 24.0
                         val center = item.rect.x + item.rect.width * 0.5
                         val left = if (center + width * 0.5 > data.width - 6.0)
                             data.width - width - 6.0
                         else if (center < width * 0.5 + 6.0) 6.0 else center - width * 0.5
-                        val tip = Rect(left, 79.0, width, 26.0)
+                        val tip = Rect(left, ribbonHeight - 2.0, width, 26.0)
                         frame.canvas.drawRoundRect(tip, 5.0, 5.0, Paint(ink))
                         boxLabel(frame.canvas, studio, tip, caption, 12.0, Color.White)
                     }

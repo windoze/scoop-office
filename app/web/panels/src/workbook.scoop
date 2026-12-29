@@ -35,7 +35,7 @@ private fun cellChange(patch: WorkbookCellChange): JsonValue = when (patch.next)
 /** The UI transmits only the cells touched by this command. */
 private fun cellBatch(action: String, data: JsonValue): JsonValue {
     val book = workbookProjection(data)
-    val sheet = book.sheets[0L]
+    val sheet = book.sheets[book.active]
     val cells = HashMap<Long, XlsxCell>()
     for (c in sheet.cells)
         cells[c.row * 16384L + c.column] = c
@@ -62,6 +62,7 @@ private fun cellBatch(action: String, data: JsonValue): JsonValue {
         case "sort" -> view.sort(regionOf(data.list("range")), data.flag("descending"))
         else -> throw IllegalArgumentException(Some("未知单元格操作"))
     }
+    validateWorkbookBatch(batch, book, data["localMillis"]?.asLong())
     return jsonObject {
         add("cells", listing(batch.changes) { patch, _ -> cellChange(patch) })
         if (batch.styles !== book.styles) add("styles", sheetStyles(batch.styles))
@@ -182,7 +183,88 @@ private fun workbookSource(action: String, data: JsonValue): JsonValue {
 
 internal fun workbookEdit(data: JsonValue): JsonValue {
     val action = data.string("action")
+    if (action == "stackedText" || action == "cellExtents") {
+        val items = data.list("items")
+        return jsonArray {
+            for (i in 0L..<items.size) {
+                val v = items[i]
+                if (action == "stackedText")
+                    add(stringValue(xlsxLayoutText(v.asString(), 255L)))
+                else {
+                    val box = xlsxTextBounds(
+                        v[0L].asLong(),
+                        v[1L].asDouble(),
+                        v[2L].asDouble(),
+                        v[3L].asDouble()
+                    )
+                    add(
+                        jsonArray {
+                            add(integer(box.degrees))
+                            add(measure(box.width))
+                            add(measure(box.height))
+                            add(measure(box.wrapWidth))
+                        }
+                    )
+                }
+            }
+        }
+    }
+    if (action == "measureRows" || action == "autoHeight") {
+        val rows = sheetRowsOf(data.list("rows"))
+        if (action == "autoHeight")
+            return sheetRowsData(xlsxAutomaticRows(rows, data.number("first"), data.number("last")))
+        val items = data.list("heights")
+        val heights = HashMap<Long, Double>()
+        for (i in 0L..<items.size)
+            heights[items[i][0L].asLong()] = items[i][1L].asDouble()
+        return sheetRowsData(xlsxMeasuredRows(rows, heights))
+    }
+    if (action == "chartPlot") {
+        val chart = chartOf(data)
+        fun ticks(second: Boolean): JsonValue {
+            val scale = xlsxChartScale(chart, second)
+            return jsonArray {
+                add(measure(scale.low))
+                add(measure(scale.high))
+                add(measure(scale.step))
+            }
+        }
+        return jsonObject {
+            add("primary", ticks(false))
+            add("secondary", ticks(true))
+            add(
+                "trends",
+                listing(chart.series) { s, _ ->
+                    listing(xlsxTrend(s, chart.kind == "scatter")) { p, _ ->
+                        jsonArray {
+                            add(measure(p.x))
+                            add(measure(p.y))
+                        }
+                    }
+                }
+            )
+        }
+    }
     if (action == "example") return sheetData(sheetExample(data.flag("blank")))
+    if (action == "note") {
+        val notes = workbookProjection(data).sheets[0L].notes
+        return noteData(
+            sheetNotes(notes, data.number("row"), data.number("col"), data.string("text"))
+        )
+    }
+    if (action == "decimals")
+        return stringValue(xlsxAdjustDecimals(data.string("format"), data.flag("add")))
+    if (action == "validation") {
+        val page = workbookProjection(data).sheets[0L]
+        val rule = if (data.flag("clear")) None else Some(validationOf(data.list("rule")))
+        val rules = editXlsxValidation(
+            page.validations,
+            regionOf(data.list("range")),
+            rule,
+            data.flag("date1904")
+        )
+        return listing(rules) { v, _ -> validationData(v) }
+    }
     if (action == "ids") {
         val ids = data.list("ids")
         val sheets = Array<XlsxSheet>(ids.size) { i -> XlsxSheet("", id = ids[i].asLong()) }

@@ -54,6 +54,23 @@ export async function checkCalculate(base) {
   assert.deepEqual(types.cells.map(c => c.value),
     ["001", "1", "=A1", "60", "45351", "2023-02-29", "0.25", "0.255"]);
   assert.deepEqual(types.styles.map(s => s.format), ["General", "yyyy-mm-dd", "0%", "0.00%"]);
+  assert.deepEqual(edit({action:"stackedText", items:["中é👩‍💻"]}), ["中\né\n👩‍💻"]);
+  assert.deepEqual(edit({action:"cellExtents", items:[[90,80,20,35]]}), [[-90,20,80,80]]);
+  const savedRows = [[0,36,false],[1,21,true,true],[2,48,false,false,false,true]];
+  assert.deepEqual(edit({action:"autoHeight",rows:savedRows,first:0,last:1}),
+    [[1,0,true,true],savedRows[2]]);
+  const measured = edit({action:"measureRows",rows:savedRows,heights:[[0,60],[1,60],[2,60]]});
+  assert.deepEqual(measured, [savedRows[0],savedRows[1],[2,60,false,false,false,true]]);
+  const validations = edit({ ...data,action:"validation",range:[1,0,2,0],
+    rule:{kind:"whole", formula1:"1", formula2:"10", showError:true,
+      promptTitle:"数量", errorTitle:"超出限额", error:"最多十个"} });
+  assert.match(validations[0].hint,/提示标题「数量」.*错误标题「超出限额」.*最多十个/);
+  const constrained = { ...data, sheets:[{ ...blank,validations,cells:[
+    {row:0,col:0,kind:"number",value:"12"}, {row:1,col:0,kind:"number",value:"3"} ]}]};
+  assert.throws(() => edit({ ...constrained, action:"input", items:[[1,0,"5"],[2,0,"12"]] }), /最多十个/);
+  assert.throws(() => edit({ ...constrained, action:"input", items:[[1,0,"=A1+1"]] }), /超出限额/);
+  assert.throws(() => edit({ ...constrained, action:"fill", range:[0,0,2,0],down:true }), /A2/);
+  assert.equal(edit({ ...constrained, action:"input", items:[[1,0,"6"]] }).cells[0].value,"6");
   const column = [{ row: 0, col: 1, formula: "A1+$A$1", value: "2", kind: "number" }];
   const fill = edit({ ...data, action: "fill", down: true, range: [0, 1, 2, 1],
     sheets: [{ ...blank, cells: column }] });

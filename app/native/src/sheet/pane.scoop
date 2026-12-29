@@ -48,7 +48,42 @@ internal fun pickFormula(input: Editor): ByteRange? {
 }
 
 internal enum SheetInput {
-    Cell, Address, Fill, Format, Title, Rename, Duplicate, Greater, Less, Equal, Expression, Contains, AxisX, AxisY
+    Cell, Address, Fill, Format, Hyperlink, Rotation, Title, Rename, Duplicate, Filter, FilterBy(
+        String,
+        String
+    ), Note, Pivot, Slicer, Validation(
+        String,
+        String
+    ), Condition(
+        String,
+        String
+    ), AxisX, AxisY
+}
+
+/** The grid and its draft fields share an input area. The address field can
+ * still be used to navigate when the workbook is read-only. */
+internal fun sheetMenuCommands(
+    book: SheetBook,
+    draft: FormulaPad?,
+    addressing: Boolean
+): TextCommandAvailability {
+    when (draft) {
+        case Some(val pad) -> return pad.input.textCommands(!book.reading || addressing)
+
+        case None -> Unit
+    }
+    val editable = !book.reading
+    val drawing = book.page.selectedDrawing?.row != None
+    val cells = !drawing && book.page.selection.countCells <= sheetBlockLimit
+    return TextCommandAvailability(
+        cut = editable && cells,
+        copy = cells,
+        paste = editable && !drawing,
+        selectAll = true,
+        undo = editable && book.history.canUndo,
+        redo = editable && book.history.canRedo,
+        deleteSelection = editable && (cells || drawing)
+    )
 }
 
 internal fun sheetFill(raw: String): String? {
@@ -87,6 +122,17 @@ internal class SheetPane(val bridge: OfficeBridge, initial: XlsxWorkbook) : Offi
                 bridge.recordRevision(actor, summary, OfficeFile.Workbook(saved), position)
             }
         )
+        bridge.acceptingEdits = { draft?.range == None && !bridge.reading }
+        bridge.activePosition = { position }
+        bridge.publishEdit = { edit, label ->
+            val ok = bridge.acceptingEdits() && book.publishEdit(edit.cells, label, edit.time)
+            if (ok) {
+                revision += 1L
+                redraw()
+                bridge.changed()
+            }
+            ok
+        }
         bridge.restoreRevision = { file, at ->
             when (file) {
                 case Workbook(val saved) -> restore(saved, at)
@@ -183,14 +229,28 @@ internal class SheetPane(val bridge: OfficeBridge, initial: XlsxWorkbook) : Offi
                     case Some(val color) -> change { book.format("fill", color) }
                     case None -> bridge.notify("请输入十六进制填充色，如 #D5F1E4")
                 }
+            case Hyperlink -> change { book.setHyperlink(value) }
+
+            case Rotation -> {
+                val degrees = value.trim().toLongOrNone()
+                if (degrees == None || degrees!! < -90L || degrees!! > 90L)
+                    bridge.notify("请输入 −90 至 90 的整数，0 表示水平文字")
+                else {
+                    val raw = if (degrees!! < 0L) 90L - degrees!! else degrees!!
+                    change { book.format("rotation", raw.toString()) }
+                }
+            }
+
             case Format -> if (value.trim() != "") change { book.format("number", value.trim()) }
             case Rename -> change { book.arrangeSheet("rename", value) }
             case Duplicate -> change { book.arrangeSheet("duplicate", value) }
-            case Equal -> change { book.condition("equal", value) }
-            case Expression -> change { book.condition("expression", value) }
-            case Contains -> change { book.condition("containsText", value) }
-            case Greater -> change { book.condition("greaterThan", value) }
-            case Less -> change { book.condition("lessThan", value) }
+            case Condition(val kind, _) -> change { book.condition(kind, value) }
+            case Validation(val key, _) -> change { book.editValidation(key, value) }
+            case Filter -> change { book.filterRows(Some(value)) }
+            case FilterBy(val kind, _) -> change { book.filterRows(Some(value), kind) }
+            case Note -> change { book.setNote(value) }
+            case Pivot -> change { book.designPivot(value) }
+            case Slicer -> change { book.slicePivot(value) }
             case AxisX -> change { book.chart("xTitle", value) }
             case AxisY -> change { book.chart("yTitle", value) }
             case Title -> change { book.chart("title", value) }
@@ -205,6 +265,7 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
     private val book: SheetBook get() = state.book
     private val p: SheetPage get() = state.p
     private var area: InputArea? = None
+    private var autoFocus = true
     private var connection: TextInputConnection? = None
     private var frame: SheetFrame? = None
     private var picking: XlsxAddress? = None
@@ -234,6 +295,7 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
                                 state.finish()
                                 cancelDrag()
                             }
+                            refreshMenuCommands()
                             if (scope.isMounted) scope.requestLayout()
                         }
 
@@ -247,6 +309,8 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
                 }
             }
         area = Some(target)
+        val _ = scope.focusTarget(target)
+        refreshMenuCommands()
         scope.routeChildren(target)
         target.scope.defaultAction = { ctx, event -> if (handle(ctx, event)) ctx.consume() }
         val bridge = state.bridge
@@ -310,8 +374,17 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
     private fun update(origin: TextInputOrigin? = None, reveal: Boolean = true) {
         if (reveal && frame?.size != None) state.scrolling.move(frame!!, 0.0, 0.0, true)
         state.revision += 1L
+        refreshMenuCommands()
         if (scope.isMounted) scope.requestLayout()
         publish(origin)
+    }
+
+    private fun refreshMenuCommands() {
+        val target = area ?: return
+        if (!target.isClosed)
+            target.scope.textCommandAvailability = Some(
+                sheetMenuCommands(book, state.draft, state.addressing)
+            )
     }
 
     private fun publish(origin: TextInputOrigin? = None) {
@@ -399,17 +472,6 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
         }
     }
 
-    private fun selectUsed() {
-        var bottom = 0L
-        var right = 0L
-        for (k in p.keys()) {
-            if (k / sheetCols > bottom) bottom = k / sheetCols
-            if (k % sheetCols > right) right = k % sheetCols
-        }
-        p.select(0L, 0L)
-        p.select(bottom, right, true)
-    }
-
     private fun accept(rows: Long, columns: Long) {
         val go = state.target != SheetInput.Cell
         if (sheetComposing(state.draft)) return
@@ -464,7 +526,7 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
                     case Move(val direction, val extend) -> navigate(direction, extend)
                     case Delete(_) -> book.clear()
                     case DeleteSelection -> book.clear()
-                    case SelectAll -> selectUsed()
+                    case SelectAll -> p.selectUsed()
                     case Copy -> clipboard.writeText(book.copyText())
 
                     case Cut -> {
@@ -493,6 +555,29 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
             }
     }
 
+    private fun insertPicture() {
+        val owner = p
+        val at = owner.cursor
+        val version = book.history.currentPoint
+        state
+            .bridge
+            .pickImage { bytes ->
+                if (scope.isMounted &&
+                    !book.reading &&
+                    p ===
+                    owner &&
+                    p.cursor ==
+                    at &&
+                    book.history.currentPoint ===
+                    version
+                ) {
+                    state.change { book.insertImage(sheetPicture(at, bytes), "插入") }
+                    area?.requestFocus()
+                    update()
+                }
+            }
+    }
+
     private fun choose(item: BarItem) {
         if (book.reading) return
         if (item.tab >= 0L) {
@@ -500,19 +585,65 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
             return
         }
         state.finish()
+        perform(SheetTool(item.id, item.title, item.rect, fill = item.value))
+    }
+    private fun perform(item: SheetTool) {
         when (item.id) {
             case "cut" -> command(TextEditCommand.Cut)
             case "copy" -> command(TextEditCommand.Copy)
             case "paste" -> command(TextEditCommand.Paste)
-            case "select" -> selectUsed()
+            case "picture" -> insertPicture()
+            case "select" -> p.selectUsed()
+            case "copyName" -> scope.nativeWindow.clipboard.writeText(p.info.name)
+            case "copyLink" -> scope.nativeWindow.clipboard.writeText(p.selected?.hyperlink ?: "")
+            case "showNote" -> state.bridge.notify(p.summary())
+            case "copyDrawingName" ->
+                scope
+                    .nativeWindow
+                    .clipboard
+                    .writeText(p.selectedChart?.title ?: p.selectedDrawing?.item?.name ?: "")
+
+            case "drawingAnchor" -> {
+                val drawing = p.selectedDrawing ?: return
+                p.select(drawing.row, drawing.column)
+            }
+
+            case "duplicateDrawing" -> {
+                val drawing = p.selectedDrawing ?: return
+                val r = drawing.row + (if (drawing.row < sheetRows - 1L) 1L else -1L)
+                val c = drawing.column + (if (drawing.column < sheetCols - 1L) 1L else -1L)
+                state.change { book.moveDrawing(r, c, true) }
+            }
+
+            case "filterCurrent" -> state.change { book.filterRows(Some(p.selected?.value ?: "")) }
             case "address" -> state.begin(SheetInput.Address, p.selection.address(), true)
             case "edit" -> state.begin(SheetInput.Cell, p.text())
             case "clear" -> state.change { book.clear() }
             case "noFill" -> state.change { book.format("fill", "") }
-            else -> activate(SheetTool(item.id, item.title, item.rect, fill = item.value))
+            else -> activate(item)
         }
         if (item.id == "add") state.firstTab = book.active
         update()
+    }
+    private fun context(event: InputEvent, frame: SheetFrame, at: Point): Boolean {
+        if (at.y < frame.grid.y - 29.0 || sheetComposing(state.draft)) return false
+        state.finish()
+        val target = frame.selectContext(at) ?: return false
+        cancelDrag()
+        area?.requestFocus()
+        if (target == SheetMenuTarget.Drawing && !book.reading && p.selectedChart?.kind != None)
+            ribbon.tab = 7L
+        update(reveal = false)
+        val owner = p
+        val stamp = state.revision
+        val source = book
+        val invoke: (String) -> Unit = { id ->
+            if (scope.isMounted && p === owner && stamp == state.revision) {
+                area?.requestFocus()
+                perform(SheetTool(id, "", frame.grid))
+            }
+        }
+        return state.bridge.contextMenu(event) { sheetCommands(source, target, invoke) }
     }
     private fun activate(t: SheetTool) {
         if (t.disabled) return
@@ -532,6 +663,36 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
                     case "undo" -> book.undo()
                     case "redo" -> book.redo()
                     case "merge" -> book.toggleMerge()
+                    case "freeze" -> book.freeze(p.cursor.row, p.cursor.column)
+                    case "freezeRow" -> book.freeze(1L, 0L)
+                    case "freezeColumn" -> book.freeze(0L, 1L)
+                    case "thaw" -> book.freeze(0L, 0L)
+                    case "hyperlink" ->
+                        state.begin(SheetInput.Hyperlink, p.selected?.hyperlink ?: "", true)
+                    case "unlink" -> book.setHyperlink("")
+                    case "note" -> state.begin(SheetInput.Note, p.selectedNote?.text ?: "", true)
+                    case "deleteNote" -> book.setNote("")
+                    case "validation" -> state.bridge.notify(p.validationHint())
+
+                    case "autoHeight" -> book.autoHeight()
+                    case "stackedText" ->
+                        book
+                            .format(
+                                "rotation",
+                                if (book.style(p.selected?.style ?: 0L).rotation == 255L)
+                                    "0"
+                                else
+                                    "255"
+                            )
+
+                    case "rotation" -> {
+                        val raw = book.style(p.selected?.style ?: 0L).rotation
+                        val degrees = if (raw == 255L)
+                            0L
+                        else if (raw > 90L && raw <= 180L) 90L - raw else raw
+                        state.begin(SheetInput.Rotation, degrees.toString(), true)
+                    }
+
                     case "chartTitle" ->
                         state.begin(SheetInput.Title, p.selectedChart?.title ?: "", true)
                     case "customNumber" ->
@@ -541,6 +702,14 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
                                 book.style(p.selected?.style ?: 0L).numberFormat,
                                 true
                             )
+                    case "next-series" -> book.seriesOption("next")
+                    case "second-axis" -> book.seriesOption("secondary")
+                    case "trend-linear" -> book.seriesOption(t.fill)
+                    case "trend-exp" -> book.seriesOption(t.fill)
+                    case "trend-log" -> book.seriesOption(t.fill)
+                    case "trend-power" -> book.seriesOption(t.fill)
+                    case "trend-poly" -> book.seriesOption(t.fill)
+                    case "trend-avg" -> book.seriesOption(t.fill)
                     case "labels" -> book.chart(t.id)
                     case "stacked" -> book.chart(t.id)
                     case "axisX" ->
@@ -550,20 +719,38 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
                     case "renameSheet" -> state.begin(SheetInput.Rename, p.info.name, true)
                     case "copySheet" ->
                         state.begin(SheetInput.Duplicate, p.info.name + " (2)", true)
-                    case "equal" -> state.begin(SheetInput.Equal, "", true)
-                    case "expression" ->
-                        state
-                            .begin(
-                                SheetInput.Expression,
-                                "=" + xlsxAddress(p.selection.row, p.selection.column) + ">0",
-                                true
-                            )
-                    case "contains" -> state.begin(SheetInput.Contains, "", true)
-                    case "greater" -> state.begin(SheetInput.Greater, "0", true)
-                    case "less" -> state.begin(SheetInput.Less, "0", true)
                     case "sortAsc" -> book.sortRows(false)
                     case "sortDesc" -> book.sortRows(true)
+
+                    case "filterValue" -> {
+                        val first = p.filterSelection()
+                        if (first.row == first.lastRow)
+                            state.bridge.notify("请选择带标题行的数据区域")
+                        else
+                            state
+                                .begin(
+                                    SheetInput.Filter,
+                                    p.cell(first.row + 1L, first.column)?.value ?: "",
+                                    true
+                                )
+                    }
+
+                    case "filterBlank" -> book.filterRows(Some(""))
+                    case "filterClear" -> book.filterRows(None)
                     case "crossPivot" -> book.pivot("sum", true)
+
+                    case "designPivot" -> {
+                        state.begin(SheetInput.Pivot, book.pivotDraft(), true)
+                        state.bridge.notify("按选区内列序号填写行 | 列 | 值，逗号添加字段。例如 1,2 | 3 | 4:求和,5:平均")
+                    }
+
+                    case "slicePivot" -> {
+                        state.begin(SheetInput.Slicer, book.slicerDraft(), true)
+                        state.bridge.notify("字段序号=项目1,项目2，竖线分隔多个切片器，只填序号选中全部")
+                    }
+
+                    case "clearSlicers" ->
+                        book.pivot("refresh", design = Some(p.info.pivots[0L].{slicers: []}))
                     case "legend" -> book.chart("legend")
                     case "remove" -> book.chart("remove")
                     case "fit" ->
@@ -606,8 +793,86 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
                         else if (t.id.startsWith("sheet-")) {
                             book.arrangeSheet(t.id.substring(6L));
                             state.firstTab = book.active
+                        } else if (t.id.startsWith("rule-")) {
+                            val kind = t.id.substring(5L)
+                            val initial = if (kind == "expression")
+                                "=" + xlsxAddress(p.selection.row, p.selection.column) + ">0"
+                            else
+                                t.fill
+                            state.begin(SheetInput.Condition(kind, t.title), initial, true)
                         } else if (t.id.startsWith("cf-"))
                             book.condition(t.id.substring(3L))
+                        else if (t.id.startsWith("function-"))
+                            state.begin(SheetInput.Cell, "=" + t.id.substring(9L) + "(")
+                        else if (t.id.startsWith("filter-")) {
+                            val key = t.id.substring(7L)
+                            val box = p.filterSelection()
+                            if (box.row == box.lastRow)
+                                state.bridge.notify("请选择带标题行的数据区域")
+                            else if (key == "remove")
+                                book.filterRows(Some(""), key)
+                            else {
+                                val r = box.row + 1L
+                                val col = box.column
+                                val first = p.cell(r, col)
+                                val style = book.style(first?.style ?: 0L)
+                                val mark = p.highlight(r, col) ?: XlsxHighlight()
+                                val initial = when (key) {
+                                    case "fill" ->
+                                        if (mark.background != "")
+                                            mark.background
+                                        else
+                                            style.background
+                                    case "font" -> if (mark.font != "") mark.font else style.color
+                                    case "date" ->
+                                        xlsxFormatNumber(
+                                            first?.value ?: "",
+                                            "yyyy-mm",
+                                            book.date1904
+                                        )
+                                    case "icon" ->
+                                        if (mark.icon >= 0L)
+                                            mark.iconSet + ":" + mark.icon.toString()
+                                        else
+                                            "3Arrows:2"
+                                    case "compare" -> ">=" + (first?.value ?: "0")
+                                    else -> first?.value ?: ""
+                                }
+                                state.begin(SheetInput.FilterBy(key, t.title), initial, true)
+                                state
+                                    .bridge
+                                    .notify(
+                                        when (key) {
+                                            case "date" -> "按年、月或日分组，如 2025,2026-04,2026-05-01"
+                                            case "icon" -> "输入图标集与编号，例如 3Arrows:2，0 为低，1 为中，2 为高"
+                                            case "compare" -> "输入一个或两个条件，例如 >=10, <50"
+                                            case "values" -> "多项用逗号分隔。相同标题行和末行会与其他列组合筛选"
+                                            else -> "输入六位十六进制颜色，例如 #FFC7CE"
+                                        }
+                                    )
+                            }
+                        } else if (t.id.startsWith("validate-")) {
+                            val key = t.id.substring(9L)
+                            if (key == "clear")
+                                book.setValidation(None)
+                            else if (key == "blank")
+                                book.editValidation(key, "")
+                            else {
+                                val initial = validationDraft(p.validation, key)
+                                state.begin(SheetInput.Validation(key, t.title), initial, true)
+                                state
+                                    .bridge
+                                    .notify(
+                                        when (key) {
+                                            case "list" -> "输入逗号分隔的列表，或输入单行、单列区域"
+                                            case "prompt" -> "输入提示标题 | 提示内容"
+                                            case "error" -> "输入错误标题 | 错误信息"
+                                            else -> "输入下限,上限，或用 >、>=、<、<=、=、<> 比较单个值。区间前加 ! 表示不介于"
+                                        }
+                                    )
+                            }
+                        } else if (t.id.startsWith("slice:"))
+                            book.toggleSlicer(t.id, t.fill)
                         else if (t.id.startsWith("pivot-"))
                             book.pivot(t.id.substring(6L))
                         else if (t.id.startsWith("chart-"))
@@ -671,24 +936,24 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
                 resizing = None
                 state
                     .change {
-                        book
-                            .resize(
-                                drag.column,
-                                drag.index,
-                                painter.fit(state.bridge.studio, book, drag.column, drag.index)
-                            )
+                        if (drag.column)
+                            book
+                                .resize(
+                                    true,
+                                    drag.index,
+                                    painter.fit(state.bridge.studio, book, true, drag.index)
+                                )
+                        else
+                            book.autoHeight(drag.index, drag.index)
                     }
             }
             return
         }
         if (at.x >= f.gridRight || at.y >= f.gridBottom) return
         if (f.grid.contains(at)) {
-            for (j in 0L..<p.info.drawings.size) {
-                val i = p.info.drawings.size - 1L - j
+            val i = f.drawingAt(at)
+            if (i >= 0L) {
                 val d = p.info.drawings[i]
-                if (d.chart?.kind == None && d.item.kind != "image") continue
-                val b = f.art(d)
-                if (!b.contains(at)) continue
                 p.chartIndex = i
                 if (!book.reading) {
                     if (d.chart?.kind != None) ribbon.tab = 4L
@@ -709,24 +974,15 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
             else
                 selecting = true
         } else if (at.y >= f.grid.y - 29.0 && at.y < f.grid.y && at.x >= f.grid.x) {
-            val col = f.column(at.x)
-            p.select(0L, col)
-            var last = 0L
-            for (k in p.keys())
-                if (k % sheetCols == col) last = k / sheetCols
-            p.select(last, col, true)
+            p.selectHeader(true, f.column(at.x))
         } else if (at.x < f.grid.x && at.y >= f.grid.y && at.y < f.bottom) {
-            val row = f.row(at.y)
-            var last = 0L
-            for (k in p.keys())
-                if (k / sheetCols == row) last = k % sheetCols
-            p.select(row, 0L)
-            p.select(row, last, true)
+            p.selectHeader(false, f.row(at.y))
         }
     }
 
     private fun handle(ctx: RoutedEventContext, event: InputEvent): Boolean {
         val f = frame ?: return false
+        if (officeContextClick(event)) return context(event, f, ctx.localPosition ?: return false)
         val was = book.active
         when (event) {
             case Pointer(
@@ -807,28 +1063,23 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
                 }
             }
 
-            case Pointer(InputPointerEvent.Wheel(val ptr, val delta, _, _)) -> {
-                val dx = when (delta) {
-                    case Lines(val x, _) -> x * 46.0
-                    case Pixels(val x, _) -> x
-                }
-                val dy = when (delta) {
-                    case Lines(_, val y) -> y * 38.0
-                    case Pixels(_, val y) -> y
-                }
-                if (ptr.state.modifiers.shift && dx == 0.0)
-                    state.scrolling.move(f, -dy, 0.0)
-                else
-                    state.scrolling.move(f, -dx, -dy)
-                return true
+            case TextCommand(val cmd) -> {
+                if (ctx.target !== ctx.currentTarget) return false
+                command(cmd)
             }
 
-            case TextCommand(val cmd) -> command(cmd)
-
             case Keyboard(val key) -> {
-                if (key.state != ElementState.Pressed || key.synthetic) return false
+                if (ctx.target !==
+                    ctx.currentTarget ||
+                    key.state !=
+                    ElementState.Pressed ||
+                    key.synthetic
+                )
+                    return false
                 val ctrl = key.modifiers.control || key.modifiers.superKey
-                if (ctrl && state.draft?.range == None) {
+                if (key.selectAllKey() && !sheetComposing(state.draft))
+                    command(TextEditCommand.SelectAll)
+                else if (ctrl && state.draft?.range == None) {
                     when (key.logicalKey) {
                         case Character("d") -> state.change { book.fillDown(true) }
                         case Character("r") -> state.change { book.fillDown(false) }
@@ -896,15 +1147,16 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
     public override fun measure(context: MeasureContext, constraints: Constraints): LayoutResult<
         Unit
     > {
-        val size = constraints.constrain(Size(1180.0, 780.0))
-        val top = (if (book.reading) 40.0 else 83.0) + 41.0
-        val height = sheetClamp(size.height - top - 37.0, 0.0, size.height)
+        val size = constraints.workspaceSize(1180.0, 780.0)
+        val top = (if (book.reading) 40.0 else ribbonHeight) + 41.0
+        val height = sheetClamp(size.height - top - statusHeight, 0.0, size.height)
         val _ = context.measureChild(0L, Constraints.tight(Size(size.width, height)))
         context.placeChild(0L, Point(0.0, top))
         return LayoutResult(LayoutMetrics(size), Unit)
     }
 
     public override fun scene(context: SceneContext, value: Unit) {
+        painter.reflow(state.bridge.studio, book)
         val initial = SheetFrame(context.size, book, state.firstTab, state.scrollInset)
         val layout = if (frame?.size == None && book.active >= initial.visibleEnd) {
             state.firstTab = book.active
@@ -973,6 +1225,13 @@ private class SheetElement(private val props: Props<SheetPane>, scope: Component
                     stamp ==
                     state.revision
                 ) {
+                    // An input area becomes focusable only after placement. Give
+                    // the initial cell selection keyboard focus once per mount.
+                    refreshMenuCommands()
+                    if (autoFocus) {
+                        autoFocus = false
+                        if (!area!!.hasFocus) area!!.requestFocus()
+                    }
                     when (connection) {
                         case Some(val link) -> {
                             val r = field?.caret ?: layout.box(p.currentBox())

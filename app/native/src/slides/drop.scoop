@@ -97,3 +97,24 @@ internal fun DeckSession.dropShape(at: Point, item: PptxShape): Boolean {
     add(pptxPlaceShape(deck, item, at.x, at.y), if (item.kind == "picture") "拖入图片" else "拖入文字")
     return before !== history.currentPoint
 }
+
+/** Clipboard content has no pointer location. Place it at the page center
+ * using the same measurement and bounds as an external drop. */
+internal fun DeckSession.pasteExternal(
+    fonts: FontCollection,
+    text: String,
+    png: Array<Byte>? = None
+): Boolean {
+    if (!editable || count == 0L || text.contains('\u{0}')) return false
+    val picture = text == ""
+    val item = if (picture)
+        slidePicture(deck, png ?: return false)
+    else
+        slideTextFrame(fonts, deck, text)
+    val before = history.currentPoint
+    add(
+        pptxPlaceShape(deck, item, deck.width / 2.0, deck.height / 2.0),
+        if (picture) "粘贴图片" else "粘贴文字"
+    )
+    return before !== history.currentPoint
+}

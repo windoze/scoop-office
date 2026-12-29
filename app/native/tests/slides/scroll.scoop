@@ -1,0 +1,73 @@
+package scoop.office.app
+
+import scoop.graphics.*
+import scoop.graphics.text.FontCollection
+import scoop.office.pptx.*
+import scoop.test.*
+
+@Test private class SlideScrollTest {
+    @Test fun thumbnailOffsetsDriveHitTestingRevealAndDrag() {
+        val doc = DeckSession(PptxPresentation(Array<PptxSlide>(24L) { _ -> PptxSlide([]) }))
+        fun make(top: Double, reveal: Boolean): DeckViewport = DeckViewport(
+            Size(1100.0, 700.0), doc, true, top, reveal, "", "", scrollbarWidth = 16.0
+        )
+        val view = make(0.0, true)
+        assertTrue(view.maxScroll > 0.0)
+        val original = view.thumb(0L)
+        assertTrue(original.x + original.width < view.strip.width - 16.0)
+        // A top stretch must move both the drawing and its hit rectangle.
+        view.offset = -26.0
+        assertEquals(original.y + 26.0, view.thumb(0L).y)
+        assertEquals(0L, view.first)
+        assertEquals("strip", view.contextTarget(doc, Point(44.0, view.strip.y + 10.0))!!.kind)
+        val pitch = view.thumbnails.pitch
+        view.offset = pitch * 11.0
+        assertEquals(11L, view.first)
+        val at = Point(48.0, view.strip.y + 32.0)
+        assertEquals("thumbnail", view.contextTarget(doc, at)!!.kind)
+        assertEquals(11L, doc.page)
+        val drag = ThumbnailDrag(doc, at)
+        val target = view.thumb(12L)
+        drag.move(Point(at.x, target.y + target.height * 0.75))
+        assertEquals(12L, drag.insertion(doc, view)!!.target)
+        drag.move(Point(at.x, view.strip.y + view.strip.height - 3.0))
+        assertTrue(drag.scroll(doc, view) > view.offset)
+        doc.goToEdge(true)
+        val bottom = make(0.0, true)
+        val last = bottom.thumb(doc.page)
+        assertTrue(last.y >= bottom.strip.y)
+        assertTrue(last.y + last.height <= bottom.strip.y + bottom.strip.height)
+        bottom.offset = bottom.maxScroll + 25.0
+        assertEquals(doc.count, bottom.limit)
+        doc.goToEdge(false)
+        assertEquals(0.0, make(bottom.maxScroll, true).offset)
+        assertFalse(doc.history.isDirty)
+    }
+
+    @Test fun notesWrapInReadingAndPresenterViews() {
+        val lines = StringBuilder()
+        for (_ in 0L..<24L)
+            lines.append("跨页演示备注，滚动时不应改变当前幻灯片或撤销历史。\n")
+        val doc = DeckSession(PptxPresentation([PptxSlide([], notes = lines.toString())]))
+        doc.reading = true
+        FontCollection()
+            .use { fonts ->
+                for (presenting in [false, true]) {
+                    doc.present(presenting)
+                    doc.show.notes = presenting
+                    val view = DeckViewport(Size(960.0, 620.0), doc, true, 0.0, false, "", "")
+                    view.layoutNotes(fonts, 15.0)
+                    view
+                        .noteLayout!!
+                        .use { text ->
+                            assertTrue(text.size.height > view.noteBody.height)
+                            assertTrue(view.noteBody.y + view.noteBody.height <= view.size.height)
+                            assertTrue(text.size.width <= view.noteBody.width - 15.0)
+                        }
+                    if (presenting) assertEquals(0.0, view.strip.width)
+                }
+            }
+        assertEquals(0L, doc.page)
+        assertFalse(doc.history.isDirty)
+    }
+}

@@ -1,4 +1,4 @@
-body:not([data-family=text]) :is(#ai-open,#ai-stop-all,#ai-point,#assistant),
+body:not([data-family=text]) :is(#ai-hold,#ai-return,#ai-point,#ai-taken),
 body.reading :is(#ai-open,#ai-point,#assistant),
 body:not(:has(#ime:focus)) #ai-point { display:none }
 #ai-open { color:var(--accent); font-weight:550 }

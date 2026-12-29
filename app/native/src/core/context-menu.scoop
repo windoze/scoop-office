@@ -1,0 +1,104 @@
+package scoop.office.app
+
+import scoop.collections.*
+import scoop.surface.*
+import scoop.platform.system.OperatingSystem
+import scoop.platform.system.operatingSystem
+import scoop.window.*
+
+internal fun officeShortcut(letter: String, shift: Boolean = false): ShortcutChord = ShortcutChord(
+    ShortcutKey.Logical(LogicalKey.Character(letter)), ShortcutModifiers(
+        primary = true,
+        shift = shift
+    )
+)
+
+private fun officeNamedShortcut(
+    key: NamedKey,
+    shift: Boolean = false,
+    primary: Boolean = false
+): ShortcutChord = ShortcutChord(
+    ShortcutKey.Logical(LogicalKey.Named(key)),
+    ShortcutModifiers(primary = primary, shift = shift)
+)
+
+/** Pass the chord to the native menu so the host controls layout and modifier glyphs. */
+internal fun officeContextShortcut(command: String): ShortcutChord? {
+    val mac = operatingSystem == OperatingSystem.Darwin
+    return when (command) {
+        case "剪切" -> Some(officeShortcut("x"))
+        case "复制" -> Some(officeShortcut("c"))
+        case "粘贴" -> Some(officeShortcut("v"))
+        case "撤销" -> Some(officeShortcut("z"))
+        case "重做" -> Some(if (mac) officeShortcut("z", true) else officeShortcut("y"))
+        case "全选" -> Some(officeShortcut("a"))
+        case "全选对象" -> Some(officeShortcut("a"))
+        case "选中数据区" -> Some(officeShortcut("a"))
+        case "加粗" -> Some(officeShortcut("b"))
+        case "斜体" -> Some(officeShortcut("i"))
+        case "下划线" -> Some(officeShortcut("u"))
+        case "链接" -> Some(officeShortcut("k"))
+        case "清除格式" -> Some(officeNamedShortcut(NamedKey.Space, primary = true))
+        case "收起导航窗格" -> Some(officeShortcut("l", true))
+        case "新建幻灯片" -> Some(officeShortcut("m", mac))
+        case "复制幻灯片" -> Some(officeShortcut("d"))
+        case "复制对象" -> Some(officeShortcut("d"))
+        case "删除对象" -> Some(officeNamedShortcut(if (mac) NamedKey.Backspace else NamedKey.Delete))
+        case "删除幻灯片" -> Some(officeNamedShortcut(if (mac) NamedKey.Backspace else NamedKey.Delete))
+        case "清除内容" -> Some(officeNamedShortcut(if (mac) NamedKey.Backspace else NamedKey.Delete))
+        case "置于顶层" -> Some(officeShortcut("]", true))
+        case "置于底层" -> Some(officeShortcut("[", true))
+        case "从头开始放映" -> Some(officeNamedShortcut(NamedKey.F5))
+        case "从当前页放映" -> Some(officeNamedShortcut(NamedKey.F5, true))
+        case "editShape" -> Some(officeNamedShortcut(NamedKey.F2))
+        case "打印…" -> Some(officeShortcut("p"))
+        case "另存为 PDF…" -> Some(officeShortcut("p", true))
+        else -> None
+    }
+}
+
+internal class OfficeContextItem(
+    val label: String,
+    val enabled: Boolean,
+    val divide: Boolean,
+    val shortcut: ShortcutChord?,
+    val action: () -> Unit
+)
+
+/** Commands stay with the originating window and are resolved by native item ID, not label. */
+internal class OfficeContextMenu {
+    val items = ArrayList<OfficeContextItem>()
+    private var divider = false
+
+    fun item(label: String, enabled: Boolean = true, command: String = "", action: () -> Unit) {
+        val shortcut = officeContextShortcut(if (command == "") label else command)
+        items.add(OfficeContextItem(label, enabled, divider, shortcut, action))
+        divider = false
+    }
+
+    fun separator() {
+        divider = items.size > 0L
+    }
+}
+
+private fun contextPosition(event: InputEvent): LogicalPosition? = when (event) {
+    case Pointer(InputPointerEvent.Button(val pointer, val button, ElementState.Pressed, _)) ->
+        if (isContextMenuClick(button, pointer.state.modifiers))
+            Some(pointer.state.logicalPosition)
+        else
+            None
+    case _ -> None
+}
+
+internal fun officeContextClick(event: InputEvent): Boolean = contextPosition(event) != None
+
+internal fun OfficeBridge.contextMenu(
+    event: InputEvent,
+    build: OfficeContextMenu.() -> Unit
+): Boolean {
+    val point = contextPosition(event) ?: return false
+    val menu = OfficeContextMenu()
+    menu.build()
+    if (menu.items.size == 0L) return false
+    return showContext(point, menu)
+}

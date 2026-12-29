@@ -48,6 +48,16 @@ export function createAssistant({ call, apply, editor, focus, onOpen, viewVersio
   const auth = form.elements.namedItem("auth");
   const notice = text => { $("ai-notice").textContent = text; };
   let turn, config = restoreSettings(), epoch = 0;
+  let activeDocument = editor().document, conversations = new WeakMap();
+  const familyNames = {text:"写作助手", sheet:"表格助手", slide:"演示助手"};
+  const empty = $("ai-author-empty");
+  const examples = {
+    text:[...empty.children].map(item => item.textContent),
+    sheet:["一起编辑工作簿", "可按工作表和单元格范围读取内容，编辑数据和公式。修改会署名，可以撤销。",
+      "检查当前表的计算公式", "为当前表增加一行合计公式", "找出空白或异常的数据"],
+    slide:["一起编辑演示文稿", "可按页查看并调整对象、文字和演讲备注。修改会署名，可以撤销。",
+      "梳理这份演示的结构", "精简当前页的文字", "为当前页撰写演讲备注"]
+  };
   const launcher = location.hostname === "127.0.0.1" &&
     document.querySelector('meta[name="office-model-relay"]')?.content === "v1" ? location.origin : null;
 
@@ -63,7 +73,7 @@ export function createAssistant({ call, apply, editor, focus, onOpen, viewVersio
       });
     const answer = JSON.parse(result.source);
     if (answer.code === "Busy") throw new ChatError("请完成输入或文件操作再继续。");
-    if (documentEpoch === epoch && (data.name === "doc_read" || action === "forget" || action === "reset")) refreshGeometry();
+    if (editor().family === "text" && documentEpoch === epoch && (data.name === "doc_read" || action === "forget" || action === "reset")) refreshGeometry();
     if (answer.assignment_changed && documentEpoch === epoch) await refreshActivity();
     if (answer.applied && documentEpoch === epoch) {
       apply(result);
@@ -105,7 +115,12 @@ export function createAssistant({ call, apply, editor, focus, onOpen, viewVersio
     $("ai-send").hidden = !!turn;
     $("ai-send").disabled = !input.value.trim();
     $("ai-settings").disabled = !!turn;
-    $("ai-title").textContent = form.hidden ? "写作助手" : "模型设置";
+    const family = editor().family || "text";
+    if (empty.dataset.family !== family) {
+      [...empty.children].forEach((item,i) => { item.textContent = examples[family][i]; });
+      empty.dataset.family = family;
+    }
+    $("ai-title").textContent = form.hidden ? familyNames[family] : "模型设置";
     $("ai-subtitle").textContent = form.hidden ? config?.model || "未配置模型" : "本站所有文档";
     $("ai-settings").textContent = form.hidden ? "设置" : "返回";
     $("ai-settings").setAttribute("aria-expanded", String(!form.hidden));
@@ -115,7 +130,7 @@ export function createAssistant({ call, apply, editor, focus, onOpen, viewVersio
     const selection = selected?.replace(/\s+/g, " ").trim() || "";
     $("ai-author-scope").textContent = selection
       ? "已选「" + selection.slice(0, 30) + (selection.length > 30 ? "…" : "") + "」"
-      : "协作编辑 · 当前文档";
+      : "协作编辑 · " + ({text:"当前文档",sheet:"当前工作簿",slide:"当前演示文稿"})[family];
     $("ai-return").disabled = !taken;
     $("ai-taken").hidden = !division;
     $("ai-taken").textContent = division;
@@ -150,6 +165,7 @@ export function createAssistant({ call, apply, editor, focus, onOpen, viewVersio
   });
 
   function forget(interrupted = false) {
+    conversations = new WeakMap();
     log.replaceChildren();
     notice("");
     const owner = epoch;
@@ -352,7 +368,7 @@ export function createAssistant({ call, apply, editor, focus, onOpen, viewVersio
       await author("finish", { turn:start.turn, text }, current);
     } catch (error) {
       if (!current()) return;
-      if (start?.ok) await author("stop", { turn:start.turn }, current).catch(() => {});
+      if (start?.ok && current()) await author("stop", { turn:start.turn }, current).catch(() => {});
       if (current()) {
         append(element("p", signal.aborted ? "生成已停止。" : explain(error), "ai-note"));
         if (!applied && !signal.aborted && !input.value.trim() && !message) input.value = question;
@@ -380,7 +396,26 @@ export function createAssistant({ call, apply, editor, focus, onOpen, viewVersio
     else update();
   }
   function resume() {
-    if (!editor().active) turn?.controller.abort();
+    const context = editor();
+    if (context.document && context.document !== activeDocument) {
+      conversations.set(activeDocument, { items:[...log.childNodes], draft:input.value, interrupted:!!turn });
+      const next = conversations.get(context.document);
+      release(true);
+      activeDocument = context.document;
+      if (next) {
+        log.replaceChildren(...next.items);
+        input.value = next.draft;
+      }
+      // A document may have been idle while another workspace changed the
+      // global model settings. Never send prior messages to a new provider.
+      if (!next || next.interrupted) {
+        const owner = epoch;
+        author("reset", {}, () => owner === epoch).catch(error => {
+          if (owner === epoch) notice(explain(error));
+        });
+      }
+    }
+    if (!context.active) turn?.controller.abort();
     update();
   }
   update();

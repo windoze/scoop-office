@@ -6,15 +6,16 @@ import scoop.json.*
 import scoop.text.*
 import scoop.text.layout.LayoutEngine
 
-internal class WordAssistantHost(
-    private val editor: Editor,
+internal class AssistantHost(
+    val editor: Editor?,
     private val wake: () -> Unit,
     private val changed: () -> Unit,
     private val refresh: () -> Unit,
     private val layout: LayoutEngine? = None,
     private val presenceChanged: () -> Unit = {},
     private val settings: AssistantSettings = AssistantSettings(),
-    private val tasks: OfficeTasks = WindowTasks()
+    private val tasks: OfficeTasks = WindowTasks(),
+    private val workspace: ((String, JsonValue) -> JsonValue)? = None
 ) {
     private val messages = ArrayList<AssistantRow>()
     private var turn = 0L
@@ -33,14 +34,19 @@ internal class WordAssistantHost(
     val auth: String get() = settings.profile.auth
     private val key: String get() = settings.profile.key
     var status = ""
-    val takenCount: Long get() = editor.contributions.active.activity.areas.size
+    val takenCount: Long get() = editor?.contributions?.active?.activity?.areas?.size ?: 0L
+    val composing: Boolean
+        get() = when (editor) {
+            case Some(val doc) -> doc.marked != None
+            case None -> false
+        }
     init {
         settings.attach(this)
         status = settings.warning
     }
     val hasKey: Boolean get() = key != ""
     val busy: Boolean get() = worker?.ready != None
-    val canTakeHere: Boolean get() = busy && editor.marked == None
+    val canTakeHere: Boolean get() = busy && editor?.range != None && !composing
     val rows: Array<AssistantRow>
         get() {
             val out = ArrayList<AssistantRow>()
@@ -150,26 +156,29 @@ internal class WordAssistantHost(
     fun clearSettings(): Boolean = saveProfile(AssistantProfile(), "已清除本机模型设置")
 
     fun handoff(action: String) {
-        if (closed || editor.marked != None) return
-        val result = editor.cooperate(action)
+        if (closed || composing) return
+        val doc = editor ?: return
+        val result = doc.cooperate(action)
         status = result.aiString("message")
         presenceChanged()
         refresh()
     }
 
-    private fun exchange(action: String, payload: JsonValue): JsonValue = editor
-        .writing(action, payload, engine = layout)
+    private fun exchange(action: String, payload: JsonValue): JsonValue = when (workspace) {
+        case Some(val dispatch) -> dispatch(action, payload)
+        case None -> editor!!.writing(action, payload, engine = layout)
+    }
 
     // Changing providers must not pass existing messages to the new endpoint.
     private fun forget() {
         stop()
-        val _ = editor.writing("forget", jsonObject {})
+        val _ = exchange("forget", jsonObject {})
         messages.clear()
     }
 
     fun reset() {
         stop()
-        val _ = editor.writing("reset", jsonObject {})
+        val _ = exchange("reset", jsonObject {})
         messages.clear()
         status = ""
     }
@@ -212,7 +221,7 @@ internal class WordAssistantHost(
 
     fun canSend(text: String): Boolean = text.trim() != "" && !busy
     fun send(text: String): Boolean {
-        if (closed || editor.marked != None || !canSend(text)) return false
+        if (closed || composing || !canSend(text)) return false
         if (endpoint == "" || model == "") {
             status = "请先设置模型地址和名称"
             refresh()
@@ -251,7 +260,7 @@ internal class WordAssistantHost(
             }
         }
         pollTest()
-        if (closed || defer || editor.marked != None) return
+        if (closed || defer || composing) return
         val active = worker ?: return
         val complete = active.ready
         val delta = active.takeText()

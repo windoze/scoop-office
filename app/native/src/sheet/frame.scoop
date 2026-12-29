@@ -31,10 +31,10 @@ internal class SheetFrame(
     val firstTab: Long,
     inset: Double = 0.0
 ) {
-    val barHeight = if (book.reading) 40.0 else 83.0
+    val barHeight = if (book.reading) 40.0 else ribbonHeight
     val grid = Rect(
         54.0, barHeight + 70.0, sheetClamp(size.width - 54.0 - inset, 0.0, size.width),
-        sheetClamp(size.height - barHeight - 107.0 - inset, 0.0, size.height)
+        sheetClamp(size.height - barHeight - 70.0 - statusHeight - inset, 0.0, size.height)
     )
     val gridRight: Double get() = grid.x + grid.width
     val gridBottom: Double get() = grid.y + grid.height
@@ -48,13 +48,13 @@ internal class SheetFrame(
     val p: SheetPage get() = book.page
     var drop: SheetDropMark? = None
     val tools = ArrayList<SheetTool>()
-    val bottom: Double get() = size.height - 37.0
+    val bottom: Double get() = size.height - statusHeight
     var visibleEnd = firstTab
     fun band(tab: Long): OfficeBand {
         val b = OfficeBand(size.width, Color(0.047, 0.425, 0.300), Color(0.839, 0.953, 0.907))
         val s = book.style(p.selected?.style ?: 0L)
         b.quick("add", "新建工作表", 104.0)
-        b.tabs(["开始", "单元格", "公式", "数字", "图表", "数据", "条件格式", "图表设计", "工作表"], tab)
+        b.tabs(["开始", "单元格", "公式", "数字", "插入", "数据", "条件格式", "图表设计", "工作表"], tab)
         when (tab) {
             case 0L -> {
                 b.tool("undo", "撤销", enabled = book.history.canUndo)
@@ -110,6 +110,8 @@ internal class SheetFrame(
                 b.gap()
                 b.tool("wrap", "自动换行", s.wrap)
                 b.tool("shrink", "缩小适应", s.shrink)
+                b.tool("rotation", "文字角度…", s.rotation > 0L && s.rotation <= 180L)
+                b.tool("stackedText", "竖排文字", s.rotation == 255L)
                 b.tool("indent", "增加缩进")
                 b.tool("outdent", "减少缩进")
                 b.gap()
@@ -119,6 +121,7 @@ internal class SheetFrame(
                 b.tool("noBorders", "无框线")
                 b.gap()
                 b.tool("fit", "自动列宽")
+                b.tool("autoHeight", "自动行高")
                 b.tool("custom", "自定义填充色")
                 b.tool("noFill", "清除填充")
                 b.tool("clearStyle", "清除格式")
@@ -138,6 +141,17 @@ internal class SheetFrame(
                 b.tool("fillDown", "向下填充")
                 b.tool("fillRight", "向右填充")
                 b.tool("edit", "编辑公式")
+                for (
+                    name in [
+                        "XLOOKUP",
+                        "XMATCH",
+                        "LOOKUP",
+                        "REGEXTEST",
+                        "REGEXEXTRACT",
+                        "REGEXREPLACE"
+                    ]
+                )
+                    b.tool("function-" + name, name)
             }
 
             case 3L -> {
@@ -157,6 +171,11 @@ internal class SheetFrame(
                 b.tool("fmt7", "时间", s.numberFormat == "hh:mm:ss", value = "hh:mm:ss")
                 b.tool("fmt8", "科学计数", s.numberFormat == "0.00E+00", value = "0.00E+00")
                 b.tool("fmt9", "文本", s.numberFormat == "@", value = "@")
+                b.tool("fmt10", "中文日期", value = "[$-804]yyyy年m月d日 dddd")
+                b.tool("fmt11", "累计时长", value = "[h]:mm:ss")
+                b.tool("fmt12", "分数", value = "# ?/?")
+                b.tool("fmt13", "红色负数", value = "#,##0.00;[Red](#,##0.00);-")
+                b.tool("fmt14", "欧元", value = "[$€-407]#,##0.00")
                 b.gap()
                 b.tool("moreDecimals", "增加小数位")
                 b.tool("lessDecimals", "减少小数位")
@@ -165,6 +184,13 @@ internal class SheetFrame(
 
             case 4L -> {
                 val chart = p.selectedChart
+                b.tool("picture", "图片")
+                b.tool("hyperlink", "链接…", (p.selected?.hyperlink ?: "") != "")
+                b.tool("unlink", "移除链接", enabled = (p.selected?.hyperlink ?: "") != "")
+                b.tool("note", "批注…", p.selectedNote != None)
+                b.tool("deleteNote", "删除批注", enabled = p.selectedNote != None)
+                if (p.selectedDrawing?.item?.kind == Some("image")) b.tool("clear", "删除图片")
+                b.gap()
                 b.tool("chart-column", "柱形图", chart?.kind == Some("column"), value = "column")
                 b.tool("chart-bar", "条形图", chart?.kind == Some("bar"), value = "bar")
                 b.tool("chart-line", "折线图", chart?.kind == Some("line"), value = "line")
@@ -181,26 +207,68 @@ internal class SheetFrame(
             }
 
             case 5L -> {
+                if (p.info.pivots.size == 1L) book.slicerControls(b)
                 b.tool("sortAsc", "首列升序");
                 b.tool("sortDesc", "首列降序");
+                b.tool("filterValue", "按首列筛选", p.info.filters.size > 0L)
+                b.tool("filterBlank", "仅空白")
+                b.tool("filter-values", "筛选多个值…")
+                b.tool("filter-compare", "比较筛选…")
+                b.tool("filter-date", "按日期筛选…")
+                b.tool("filter-fill", "按填充色筛选…")
+                b.tool("filter-font", "按字色筛选…")
+                b.tool("filter-icon", "按图标筛选…")
+                b.tool("filter-remove", "清除本列筛选", enabled = p.info.filters.size > 0L)
+                b.tool("filterClear", "清除筛选", enabled = p.info.autoFilter != "")
+                val verified = p.validationHint() != ""
+                b.tool("validation", "验证条件", enabled = verified)
+                b.tool("validate-whole", "验证整数…")
+                b.tool("validate-decimal", "验证小数…")
+                b.tool("validate-date", "验证日期…")
+                b.tool("validate-time", "验证时间…")
+                b.tool("validate-textLength", "验证文本长度…")
+                b.tool("validate-list", "验证列表…")
+                b.tool("validate-prompt", "验证提示…", enabled = verified)
+                b.tool("validate-error", "验证错误信息…", enabled = verified)
+                b
+                    .tool(
+                        "validate-blank",
+                        "允许空白",
+                        p.validation?.allowBlank == Some(true),
+                        enabled = verified
+                    )
+                b.tool("validate-clear", "清除验证", enabled = verified)
                 b.gap()
                 b.tool("pivot-sum", "透视表 · 求和");
                 b.tool("pivot-count", "透视计数");
+                b.tool("pivot-countNums", "数值计数")
                 b.tool("pivot-average", "透视平均")
+                b.tool("pivot-product", "乘积")
                 b.tool("pivot-min", "最小值");
                 b.tool("pivot-max", "最大值");
                 b.tool("crossPivot", "行列透视")
+                b.tool("designPivot", "透视字段…")
                 b.tool("pivot-refresh", "刷新透视表", enabled = p.info.pivots.size > 0L)
             }
 
             case 6L -> {
-                b.tool("greater", "大于…");
-                b.tool("less", "小于…");
-                b.tool("equal", "等于…")
-                b.tool("contains", "包含文字…");
-                b.tool("expression", "使用公式…")
-                b.tool("cf-top10", "前十项");
-                b.tool("cf-bottom10", "后十项")
+                b.tool("rule-greaterThan", "大于…", value = "0")
+                b.tool("rule-greaterThanOrEqual", "大于或等于…", value = "0")
+                b.tool("rule-lessThan", "小于…", value = "0")
+                b.tool("rule-lessThanOrEqual", "小于或等于…", value = "0")
+                b.tool("rule-equal", "等于…")
+                b.tool("rule-notEqual", "不等于…")
+                b.tool("rule-between", "介于…", value = "0, 100")
+                b.tool("rule-notBetween", "不介于…", value = "0, 100")
+                b.tool("rule-containsText", "包含文字…")
+                b.tool("rule-notContainsText", "不包含文字…")
+                b.tool("rule-beginsWith", "开头为…")
+                b.tool("rule-endsWith", "结尾为…")
+                b.tool("rule-expression", "使用公式…")
+                b.tool("rule-top10", "前 N 项…", value = "10")
+                b.tool("rule-bottom10", "后 N 项…", value = "10")
+                b.tool("cf-containsErrors", "包含错误")
+                b.tool("cf-notContainsErrors", "不含错误")
                 b.tool("cf-aboveAverage", "高于平均值");
                 b.tool("cf-belowAverage", "低于平均值")
                 b.tool("cf-duplicateValues", "重复值");
@@ -208,6 +276,7 @@ internal class SheetFrame(
                 b.gap()
                 b.tool("cf-dataBar", "数据条");
                 b.tool("cf-colorScale", "色阶");
+                b.tool("cf-iconSet", "图标集")
                 b.tool("cf-clear", "清除规则")
             }
 
@@ -226,6 +295,61 @@ internal class SheetFrame(
                         chart?.grouping == Some("stacked"),
                         enabled = chart?.kind == Some("column") || chart?.kind == Some("bar")
                     )
+                val canAxis = enabled && chartHasAxes(chart!!.kind) && chart!!.series.size > 0L
+                val index = if (canAxis) book.seriesIndex(chart!!) else 0L
+                val series = if (canAxis) Some(chart!!.series[index]) else None
+                val name = if (canAxis) "系列 " + (index + 1L).toString() + " ›" else "切换系列"
+                b.tool("next-series", name, enabled = canAxis && chart!!.series.size > 1L)
+                b.tool("second-axis", "次坐标轴", series?.secondary == Some(true), enabled = canAxis)
+                val canFit = canAxis && chart!!.grouping == "standard"
+                b
+                    .tool(
+                        "trend-linear",
+                        "线性趋势线",
+                        series?.trendline == Some("linear"),
+                        enabled = canFit,
+                        value = "linear"
+                    )
+                b
+                    .tool(
+                        "trend-exp",
+                        "指数趋势线",
+                        series?.trendline == Some("exp"),
+                        enabled = canFit,
+                        value = "exp"
+                    )
+                b
+                    .tool(
+                        "trend-log",
+                        "对数趋势线",
+                        series?.trendline == Some("log"),
+                        enabled = canFit,
+                        value = "log"
+                    )
+                b
+                    .tool(
+                        "trend-power",
+                        "幂趋势线",
+                        series?.trendline == Some("power"),
+                        enabled = canFit,
+                        value = "power"
+                    )
+                b
+                    .tool(
+                        "trend-poly",
+                        "多项式趋势线",
+                        series?.trendline == Some("poly"),
+                        enabled = canFit,
+                        value = "poly"
+                    )
+                b
+                    .tool(
+                        "trend-avg",
+                        "移动平均",
+                        series?.trendline == Some("movingAvg"),
+                        enabled = canFit,
+                        value = "movingAvg"
+                    )
                 b.tool("remove", "删除图表", enabled = enabled)
             }
 
@@ -236,6 +360,16 @@ internal class SheetFrame(
                 b.tool("sheet-moveLeft", "左移", enabled = book.active > 0L)
                 b.tool("sheet-moveRight", "右移", enabled = book.active < book.pages.size - 1L)
                 b.tool("sheet-remove", "删除工作表", enabled = book.pages.size > 1L)
+                b.gap()
+                b.tool("freeze", "冻结窗格", enabled = p.cursor.row > 0L || p.cursor.column > 0L)
+                b.tool("freezeRow", "冻结首行")
+                b.tool("freezeColumn", "冻结首列")
+                b
+                    .tool(
+                        "thaw",
+                        "取消冻结",
+                        enabled = p.info.frozenRows > 0L || p.info.frozenColumns > 0L
+                    )
                 b.gap()
                 b.tool("sheet-insertRows", "插入行")
                 b.tool("sheet-insertColumns", "插入列")
@@ -267,7 +401,7 @@ internal class SheetFrame(
             tools
                 .add(
                     SheetTool(
-                        "sheet", sheet.name, Rect(tx, bottom + 3.0, width, 31.0),
+                        "sheet", sheet.name, Rect(tx, bottom + 2.0, width, statusHeight - 4.0),
                         i == book.active, tabIndex = i
                     )
                 )
@@ -282,35 +416,71 @@ internal class SheetFrame(
                 SheetTool(
                     "prev",
                     "‹",
-                    Rect(10.0, bottom + 4.0, 29.0, 28.0),
+                    Rect(10.0, bottom + 2.0, 29.0, statusHeight - 4.0),
                     disabled = prior < 0L
                 )
             )
         tools
             .add(
                 SheetTool(
-                    "next", "›", Rect(42.0, bottom + 4.0, 29.0, 28.0),
+                    "next", "›", Rect(42.0, bottom + 2.0, 29.0, statusHeight - 4.0),
                     disabled = visibleEnd >= book.pages.size
                 )
             )
-        if (!book.reading) tools.add(SheetTool("add", "＋", Rect(77.0, bottom + 4.0, 30.0, 28.0)))
+        if (!book.reading)
+            tools.add(SheetTool("add", "＋", Rect(77.0, bottom + 2.0, 30.0, statusHeight - 4.0)))
     }
 
-    fun box(range: XlsxMerge): Rect {
+    // A split that no longer fits after a resize cannot consume the entire
+    // viewport. Keep the stored split and show it again as space returns.
+    val frozenWidth: Double
+        get() {
+            val width = p.x.offset(p.info.frozenColumns)
+            return if (width >= grid.width) 0.0 else width
+        }
+    val frozenHeight: Double
+        get() {
+            val height = p.y.offset(p.info.frozenRows)
+            return if (height >= grid.height) 0.0 else height
+        }
+
+    // Only the bounded offset belongs to the sheet. Hit testing and painting
+    // follow the spring together, without changing a saved scroll position.
+    private var stretch = Point(0.0, 0.0)
+    val shownLeft: Double get() = p.left - stretch.x
+    val shownTop: Double get() = p.top - stretch.y
+    fun present(offset: Point, overscroll: Point) {
+        p.left = offset.x
+        p.top = offset.y
+        stretch = overscroll
+    }
+
+    fun box(range: XlsxMerge): Rect = boxAt(
+        range,
+        if (p.x.offset(range.column) < frozenWidth) 0.0 else shownLeft,
+        if (p.y.offset(range.row) < frozenHeight) 0.0 else shownTop
+    )
+    fun boxAt(range: XlsxMerge, dx: Double, dy: Double): Rect {
         val start = p.x.offset(range.column)
         val top = p.y.offset(range.row)
         return Rect(
-            grid.x + start - p.left, grid.y + top - p.top,
+            grid.x + start - dx, grid.y + top - dy,
             p.x.offset(range.lastColumn + 1L) - start, p.y.offset(range.lastRow + 1L) - top
         )
     }
 
+    private fun local(pos: Double, split: Double, offset: Double, limit: Double): Double = if (pos <
+        split
+    )
+        sheetClamp(pos, 0.0, split)
+    else
+        sheetClamp(pos + offset, split, limit)
     fun column(at: Double): Long = p
         .x
-        .index(sheetClamp(at - grid.x + p.left, 0.0, p.x.offset(sheetCols)))
+        .index(local(at - grid.x, frozenWidth, shownLeft, p.x.offset(sheetCols)))
     fun row(at: Double): Long = p
         .y
-        .index(sheetClamp(at - grid.y + p.top, 0.0, p.y.offset(sheetRows)))
+        .index(local(at - grid.y, frozenHeight, shownTop, p.y.offset(sheetRows)))
 
     private fun maxX(): Double {
         val total = p.x.offset(sheetCols)
@@ -325,25 +495,38 @@ internal class SheetFrame(
         p.top = sheetClamp(p.top + dy, 0.0, maxY())
         p.visited(grid.width, grid.height)
     }
-    fun art(d: XlsxDrawing): Rect = Rect(
-        grid.x + p.x.offset(d.column) - p.left + d.offsetX * 4.0 / 3.0,
-        grid.y + p.y.offset(d.row) - p.top + d.offsetY * 4.0 / 3.0,
+    fun art(d: XlsxDrawing): Rect = artAt(
+        d,
+        if (p.x.offset(d.column) < frozenWidth) 0.0 else shownLeft,
+        if (p.y.offset(d.row) < frozenHeight) 0.0 else shownTop
+    )
+    fun artAt(d: XlsxDrawing, dx: Double, dy: Double): Rect = Rect(
+        grid.x + p.x.offset(d.column) - dx + d.offsetX * 4.0 / 3.0,
+        grid.y + p.y.offset(d.row) - dy + d.offsetY * 4.0 / 3.0,
         sheetClamp(d.width * 4.0 / 3.0, 12.0, 8000.0),
         sheetClamp(d.height * 4.0 / 3.0, 12.0, 8000.0)
     )
     fun reveal() {
         val b = if (p.selectedDrawing?.row != None)
-            art(p.info.drawings[p.chartIndex])
+            artAt(p.info.drawings[p.chartIndex], p.left, p.top)
         else
-            box(p.currentBox())
+            boxAt(p.currentBox(), p.left, p.top)
+        val frozenX = p.x.offset(p.selectedDrawing?.column ?: p.cursor.column) < frozenWidth
+        val frozenY = p.y.offset(p.selectedDrawing?.row ?: p.cursor.row) < frozenHeight
+        val minX = grid.x + frozenWidth
+        val minY = grid.y + frozenHeight
         val right = b.x + b.width - grid.x - grid.width
         val below = b.y + b.height - grid.y - grid.height
         scroll(
-            if (b.x < grid.x || b.width > grid.width)
-                b.x - grid.x
+            if (frozenX)
+                0.0
+            else if (b.x < minX || b.width > gridRight - minX)
+                b.x - minX
             else if (right > 0.0) right else 0.0,
-            if (b.y < grid.y || b.height > grid.height)
-                b.y - grid.y
+            if (frozenY)
+                0.0
+            else if (b.y < minY || b.height > gridBottom - minY)
+                b.y - minY
             else if (below > 0.0) below else 0.0
         )
     }
@@ -352,13 +535,19 @@ internal class SheetFrame(
         if (book.reading || pos.x >= gridRight || pos.y >= gridBottom) return None
         if (pos.y >= grid.y - 29.0 && pos.y < grid.y && pos.x >= grid.x + 4.0) {
             val i = column(pos.x - 4.0)
-            val delta = p.x.offset(i + 1L) + grid.x - p.left - pos.x
+            val delta = p.x.offset(i + 1L) +
+                grid.x -
+                (if (p.x.offset(i) < frozenWidth) 0.0 else shownLeft) -
+                pos.x
             if (delta >= -4.0 && delta <= 4.0)
                 return Some(SheetResize(true, i, pos.x, p.x.length(i)))
         }
         if (pos.x < grid.x && pos.y >= grid.y + 4.0 && pos.y < bottom) {
             val i = row(pos.y - 4.0)
-            val delta = p.y.offset(i + 1L) + grid.y - p.top - pos.y
+            val delta = p.y.offset(i + 1L) +
+                grid.y -
+                (if (p.y.offset(i) < frozenHeight) 0.0 else shownTop) -
+                pos.y
             if (delta >= -4.0 && delta <= 4.0)
                 return Some(SheetResize(false, i, pos.y, p.y.length(i)))
         }

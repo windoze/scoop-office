@@ -1,5 +1,82 @@
 import assert from "node:assert/strict";
 
+async function dragScrollbar(page, target) {
+  const track = await target.evaluate(node => {
+    node.scrollTop = 0;
+    const box = node.getBoundingClientRect();
+    const width = node.offsetWidth - node.clientWidth - node.clientLeft;
+    return { x:box.right-width/2, y:box.top+node.clientTop, height:node.clientHeight,
+      width, overflow:node.scrollHeight-node.clientHeight,
+      behavior:getComputedStyle(node).overscrollBehaviorY };
+  });
+  assert(track.width >= 8 && track.overflow > 0, JSON.stringify(track));
+  assert.equal(track.behavior, "contain");
+  await page.mouse.move(track.x, track.y + 8);
+  await page.mouse.down();
+  await page.mouse.move(track.x, track.y + track.height * .45, {steps:8});
+  await page.mouse.up();
+  assert(await target.evaluate(node => node.scrollTop > 0), "dragging a native thumb scrolls its view");
+}
+
+async function scrolling(page, snapshot) {
+  const insert = page.locator('#panel-tools [aria-label="新建幻灯片"]');
+  for (let n=0;n<10;n++) await insert.click();
+  const list = page.locator(".sl-list");
+  const selected = () => list.locator('[aria-current="true"]').getAttribute("data-thumb");
+  assert.equal(await selected(), "10");
+  const start = (await snapshot()).revision;
+  await dragScrollbar(page, list);
+  assert.equal(await selected(), "10");
+  await page.locator(".sl-stage").focus();
+  await page.keyboard.press("End");
+  assert.equal(await selected(), "12");
+  const visible = () => list.evaluate(node => {
+    const active = node.querySelector('[aria-current="true"]').getBoundingClientRect();
+    const frame = node.getBoundingClientRect();
+    return active.top >= frame.top-1 && active.bottom <= frame.bottom+1 &&
+      active.left >= frame.left-1 && active.right <= frame.right+1;
+  });
+  assert(await visible());
+  await page.keyboard.press("Home");
+  assert.equal(await selected(), "0");
+  assert(await visible());
+  assert.equal((await snapshot()).revision, start);
+  const notes = page.locator(".sl-notes");
+  await notes.fill("第一行\n" + "长备注\n".repeat(20));
+  await notes.blur();
+  const saved = await snapshot();
+  await dragScrollbar(page, notes);
+  assert.equal((await snapshot()).revision, saved.revision);
+  assert.equal(await selected(), "0");
+  await list.locator('[data-thumb="1"]').click();
+  assert.equal(await notes.evaluate(node => node.scrollTop), 0);
+  assert.equal(await selected(), "1");
+
+  const desktop = page.viewportSize();
+  await page.setViewportSize({width:480,height:840});
+  const track = await list.evaluate(node => {
+    node.scrollLeft = 0;
+    const r = node.getBoundingClientRect();
+    return {x:r.left+10, y:r.bottom-(node.offsetHeight-node.clientHeight)/2,
+      width:r.width, overflow:getComputedStyle(node).overflowX};
+  });
+  assert.equal(track.overflow,"auto");
+  await page.mouse.move(track.x,track.y);
+  await page.mouse.down();
+  await page.mouse.move(track.x+track.width*.42, track.y, {steps:8});
+  await page.mouse.up();
+  assert(await list.evaluate(node => node.scrollLeft > 0));
+  assert.equal(await selected(),"1");
+  await page.locator(".sl-stage").focus();
+  await page.keyboard.press("End");
+  assert.equal(await selected(),"12");
+  assert(await visible());
+  await page.setViewportSize(desktop);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert(await visible());
+  console.log("Slide thumbnail and notes scrollbar drags, page reveal and edit history passed");
+}
+
 export async function slidesDrag(page, url) {
   const errors = [];
   const onError = error => errors.push(error.message);
@@ -39,7 +116,7 @@ export async function slidesDrag(page, url) {
   await thumb(0).click();
 
   const drop = (kind, x, y) => page.evaluate(async ({kind, x, y}) => {
-    const board = document.querySelector(".sl-frame .sl-canvas");
+    const board = document.querySelector(".sl-frame .sl-canvas:not(.sl-template-preview)");
     const box = board.getBoundingClientRect();
     const dataTransfer = new DataTransfer();
     if (kind === "image") {
@@ -91,6 +168,8 @@ export async function slidesDrag(page, url) {
   assert.equal((await snapshot()).revision, presenting.revision);
   await page.keyboard.press("Escape");
   await page.waitForSelector(".sl-playing", {state:"detached"});
+  await scrolling(page, snapshot);
+  await thumb(0).click();
   await port.evaluate(connection => connection.close());
   await page.click("#mode");
   assert.equal(await thumb(0).getAttribute("draggable"), "false");

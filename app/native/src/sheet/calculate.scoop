@@ -8,40 +8,19 @@ import scoop.text.*
 internal fun SheetPage.calculationGrid(): XlsxGrid {
     val hidden = HashMap<Long, Boolean>()
     for (row in info.rows)
-        if (row.hidden) hidden[row.index] = true
+        if (row.hidden) hidden[row.index] = row.filtered
     return XlsxGrid(
         info.name,
         { keys() },
         { formulaKeys },
         { k -> get(k) },
         { k, c -> calculated(k, c) }, Some({ k, c -> put(k, c) }), info.merges, { r ->
-            hidden[r] == Some(true)
-        }, info.pivots
+            hidden[r] != None
+        }, info.pivots, { r -> hidden[r] == Some(true) }
     )
 }
 
-internal fun sheetDecimals(format: String, add: Boolean): String {
-    val before = format.substringBefore(";")
-    val part = if (before.contains('.')) before.substringAfter('.') else ""
-    var n = 0L
-    for (ch in part.toMutableCharArray()) {
-        if (ch != '0' && ch != '#') break
-        n += 1L
-    }
-    n = sheetLimit(n + (if (add) 1L else -1L), 0L, 12L)
-    val value = StringBuilder()
-    for (symbol in ["¥", "￥", "€", "$", "£"])
-        if (before.contains(symbol)) value.append(symbol)
-    value.append(if (before.contains("#,##")) "#,##0" else "0")
-    if (n > 0L) value.append(".")
-    while (n > 0L) {
-        value.append("0");
-        n -= 1L
-    }
-    if (before.contains('%')) value.append("%")
-    if (before.contains("E+")) value.append("E+00")
-    return value.toString()
-}
+internal fun sheetDecimals(format: String, add: Boolean): String = xlsxAdjustDecimals(format, add)
 
 internal fun sheetEdges(s: XlsxStyle, mask: Long): XlsxStyle {
     val line = "thin"
@@ -55,7 +34,15 @@ internal fun sheetEdges(s: XlsxStyle, mask: Long): XlsxStyle {
 
 internal fun SheetPage.summary(): String {
     val r = selection
-    if (r.countCells <= 1L) return count.toString() + " 个单元格"
+    if (r.countCells <= 1L) {
+        val validation = validationHint()
+        val note = selectedNote
+        if (note != None) {
+            val title = "批注 · " + note!!.author + " · " + note!!.text
+            return if (validation == "") title else title + " · " + validation
+        }
+        return if (validation == "") count.toString() + " 个单元格" else validation
+    }
     if (r.countCells > sheetBlockLimit) return "已选 " + r.countCells.toString() + " 格"
     var n = 0L
     var sum = 0.0

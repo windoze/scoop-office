@@ -5,7 +5,7 @@ import scoop.ui.*
 import scoop.ui.style.fluent.fluentTheme
 import scoop.window.*
 
-internal fun sheetScrollTheme(): scoop.ui.style.Theme = fluentTheme()
+internal fun officePlatformTheme(): scoop.ui.style.Theme = fluentTheme()
 
 /** ArkUI owns drag, double-click, resize and the three title buttons. */
 private class SystemFrame : OfficeFrameControls {

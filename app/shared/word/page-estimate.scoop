@@ -1,0 +1,19 @@
+package scoop.office.app
+
+import scoop.document.editor.*
+
+/** Estimate the scroll range from the last fully laid out page. A repeated
+ * table header belongs to an earlier page and cannot indicate progress. */
+internal fun wordPageEstimate(book: Book): Long {
+    if (book.complete || book.preview || book.waiting || book.count == 0L) return book.count
+    var through = 0L
+    for (index in book.layout.page(book.count - 1L).pieces) {
+        val piece = book.pieces[index]
+        if (!piece.repeated) through = maxSize(through, piece.range.end)
+    }
+    if (through <= 0L) return book.count
+    return maxSize(
+        book.count,
+        minSize(100000L, (book.story.length * book.count + through - 1L) / through)
+    )
+}

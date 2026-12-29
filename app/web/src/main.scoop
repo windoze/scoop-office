@@ -114,12 +114,13 @@ internal class WebEditor {
         @Unsafe {
             state(
                 generation, editor.doc.input.text.charLength.toInt(),
-                paper.width, paper.height, style.font.size,
+                paper.width, paper.height, wordPointSize(style) / 0.75,
                 if (style.font.weight >= 600) 1 else 0,
                 if (style.font.slant == Slant.Italic) 1 else 0,
-                style.paintId.toInt(), (if (editor.tracking) 1 else 0) +
+                (style.paintId and 2147483647L).toInt(), (if (editor.tracking) 1 else 0) +
                     (if (editor.canUndo) 2 else 0) +
-                    (if (editor.canRedo) 4 else 0)
+                    (if (editor.canRedo) 4 else 0) +
+                    (if (wordScript(style) == "上标") 8 else if (wordScript(style) == "下标") 16 else 0)
             )
         }
         if (actions.message != "") reply(0, actions.message)
@@ -164,12 +165,28 @@ internal class WebEditor {
             }
 
             case 4 -> {
-                if (text == "drop" && argument(3).toInt() != generation) return
+                if ((text == "drop" || text == "context") && argument(3).toInt() != generation)
+                    return
                 // The browser can retain a bitmap longer than the preview cache.
                 val book = pages.lookup(page) ?:
                     pages.visible(e.doc, page, generation) ?:
                     throw IllegalStateException(Some("本页正在排版"))
-                val p = book.hit(page, LayoutPoint(argument(1), argument(2)))
+                val point = LayoutPoint(argument(1), argument(2))
+                if (text == "context") {
+                    val target = wordContext(
+                        book,
+                        page,
+                        point,
+                        e.range,
+                        argument(4) != 0.0,
+                        e.canUndo,
+                        e.canRedo
+                    ) ?:
+                        return
+                    reply(3, wordContextSource(target))
+                    return
+                }
+                val p = book.hit(page, point)
                 if (text == "drop") {
                     // Preview and release only query geometry. The source selection
                     // remains unchanged in every replica until the drop commits.
@@ -222,7 +239,22 @@ internal class WebEditor {
 
             case 6 -> e.type(text)
             case 7 -> e.erase(argument(1) != 0.0, argument(2) != 0.0)
-            case 8 -> actions.run(text, page, String.fromUtf8(incoming(0)))
+
+            case 8 -> {
+                val input = String.fromUtf8(incoming(0))
+                if (isWordForm(text)) {
+                    if (argument(1).toInt() !=
+                        generation ||
+                        argument(2).toLong() !=
+                        e.selection.anchor.offset ||
+                        argument(3).toLong() !=
+                        e.selection.cursor.offset
+                    )
+                        throw IllegalStateException(Some("文档或选区已更改，请重新打开对话框"))
+                    submitWordForm(e, text, input)
+                } else
+                    actions.run(text, page, input)
+            }
 
             case 9 -> {
                 actions.query = text
@@ -250,9 +282,46 @@ internal class WebEditor {
                     actions.run(if (argument(1) == 0.0) "下一处" else "上一处", page)
             }
 
-            case 10 -> {
-                val size = argument(1)
-                if (size >= 6.0 && size <= 96.0) e.format { s -> s.{font: s.font.{size: size}} }
+            case 10 -> applyWordSize(e, argument(1) * 0.75)
+            case 36 -> applyWordColor(e, text)
+
+            case 37 -> {
+                val initial = when (text) {
+                    case "页眉" -> e.doc.paper.header
+                    case "页脚" -> e.doc.paper.footer
+                    case "设置作者" -> e.review.author
+                    case "裁剪图片" -> e.cropText()
+                    case "题注" -> e.captionText()
+                    case "管理样式" -> wordFormSource(e, text, String.fromUtf8(incoming(0)))
+                    case "编号模板" -> wordFormSource(e, text, String.fromUtf8(incoming(0)))
+                    else -> throw IllegalArgumentException()
+                }
+                reply(3, initial)
+                return
+            }
+
+            case 38 -> {
+                reply(3, headingList(e.doc))
+                return
+            }
+
+            case 39 -> {
+                if (argument(1).toInt() != generation)
+                    throw IllegalStateException(Some("文档已更新，请重新选择标题"))
+                val start = argument(2).toLong()
+                if (text == "") {
+                    val pos = Position(start, Affinity.Downstream)
+                    e.select(pos, pos)
+                } else {
+                    val place = when (text) {
+                        case "before" -> ChapterPosition.Before
+                        case "after" -> ChapterPosition.After
+                        case "inside" -> ChapterPosition.Inside
+                        else -> throw IllegalArgumentException()
+                    }
+                    if (!e.moveChapter(start, argument(3).toLong(), place))
+                        throw IllegalArgumentException(Some("无法移至此处，请检查标题级别或跨章节的修订"))
+                }
             }
 
             case 11 -> insertPicture(e, incoming(0))

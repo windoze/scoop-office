@@ -1,0 +1,77 @@
+package scoop.office.app
+
+import scoop.document.editor.*
+import scoop.test.*
+import scoop.json.*
+import scoop.text.*
+
+@Test
+private class WordFormatToolsTest {
+    @Test
+    fun saveApplyAndEditNamedStyles() {
+        val e = WordEdits(wordExample(true)).editor
+        e.type("第一段\n第二段")
+        e.select(ByteRange(0L, 6L))
+        val form = wordForm(e, "管理样式", "+p")
+        assertEquals("+p", form.selected)
+        assertFalse(form.removable)
+        val props = Json
+            .parse(
+                "{\"name\":\"章首\",\"parent\":\"Heading1\",\"next\":\"Normal\",\"size\":\"15\",\"color\":\"#225599\"}"
+            )
+        applyWordForm(e, form.title, form.selected, "both", props)
+        val id = e.activeStyle()
+        assertEquals("章首", e.doc.styles().lookup(id)!!.name)
+        assertEquals(1L, e.doc.formats[0L].heading)
+        assertEquals(0L, e.doc.formats[1L].heading)
+        assertEquals(15.0, wordPointSize(e.current))
+        val saved = wordForm(e, "管理样式")
+        assertEquals(id, saved.selected)
+        assertTrue(saved.removable)
+        val character = Json.parse("{\"name\":\"用语\",\"parent\":\"Emphasis\",\"bold\":\"1\"}")
+        applyWordForm(e, saved.title, "+c", "both", character)
+        val mark = e.activeStyle(true)
+        assertEquals("用语", e.doc.styles().lookup(mark)!!.name)
+        assertEquals(mark, wordForm(e, saved.title).selected)
+        applyWordForm(e, saved.title, mark, "delete", Json.parse("{}"))
+        assertEquals("Emphasis", e.activeStyle(true))
+        e.undo()
+        assertEquals(mark, e.activeStyle(true))
+        assertFailsWith<IllegalArgumentException> {
+            applyWordForm(
+                e, saved.title, id, "save",
+                Json.parse("{\"name\":\"章首\",\"parent\":\"Normal\",\"size\":\"-1\"}")
+            )
+        }
+        assertEquals("章首", e.doc.styles().lookup(id)!!.name)
+    }
+
+    @Test
+    fun numberingDialogMaintainsOtherTemplateLevels() {
+        val e = WordEdits(wordExample(true)).editor
+        e.type("清单")
+        val form = wordForm(e, "编号模板", "2")
+        assertEquals(9L, form.choices.size)
+        val fields = jsonObject {
+            for (field in form.fields) {
+                val value = when (field.key) {
+                    case "pattern" -> "%1.%2.%3"
+                    case "start" -> "5"
+                    case "restart" -> "1"
+                    case "suffix" -> "space"
+                    else -> field.value
+                }
+                add(field.key, JsonValue.fromString(value))
+            }
+        }
+        applyWordForm(e, form.title, form.selected, "both", fields)
+        val n = e.numberingAtCursor()
+        assertEquals(2L, n.level)
+        assertEquals("space", n.levels[2L].suffix)
+        assertEquals(1L, n.levels[2L].restart)
+        assertEquals(5L, n.levels[2L].start)
+        assertEquals(1L, n.levels[1L].start)
+        e.undo()
+        assertEquals(0L, e.numberingAtCursor().level)
+    }
+}

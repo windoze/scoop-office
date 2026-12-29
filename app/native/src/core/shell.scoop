@@ -1,24 +1,26 @@
 package scoop.office.app
 
 import scoop.document.view.PrintDocument
+import scoop.collections.*
 import scoop.graphics.Rect
 import scoop.platform.fs.Path
 import scoop.platform.system.OsString
 import scoop.window.*
 import scoop.window.LogicalSize as WindowSize
 
-private class OutputMenu(
+private class OfficePopup(
     val menu: Menu,
     val popup: PopupSession,
-    val print: MenuItemId,
-    val pdf: MenuItemId
+    val actions: ArrayList<PopupAction>
 )
+
+private class PopupAction(val id: MenuItemId, val run: () -> Unit)
 
 internal class OfficeShell(private val window: Window) {
     private val printer = OfficePrinter(window)
     private var dialog: FileDialogSession<Path>? = None
     private var picked: (Path) -> Unit = { _ -> Unit }
-    private var output: OutputMenu? = None
+    private var output: OfficePopup? = None
     val busy: Boolean get() = dialog?.id != None || output?.popup?.id != None || printer.pending
 
     fun present(playing: Boolean, owned: Boolean): Boolean {
@@ -67,17 +69,31 @@ internal class OfficeShell(private val window: Window) {
         picked = done
     }
 
-    fun menu(app: ActiveApplication, box: Rect) {
+    fun menu(app: ActiveApplication, box: Rect, command: (String) -> Unit) {
+        val items = OfficeContextMenu()
+        items.item("打印…") { command("print") }
+        items.item("另存为 PDF…") { command("pdf") }
+        val rect = LogicalRect(LogicalPosition(box.x, box.y), WindowSize(box.width, box.height))
+        showMenu(app, PopupPlacement.Anchor(rect), items)
+    }
+
+    fun showMenu(app: ActiveApplication, placement: PopupPlacement, items: OfficeContextMenu) {
         val menu = app.createMenu()
         try {
-            val print = menu.insert(MenuItemDescription("打印…"))
-            val pdf = menu.insert(MenuItemDescription("另存为 PDF…"))
-            val rect = LogicalRect(
-                LogicalPosition(box.x, box.y),
-                WindowSize(box.width, box.height)
-            )
-            val popup = window.showPopup(menu, PopupPlacement.Anchor(rect))
-            output = Some(OutputMenu(menu, popup, print, pdf))
+            val actions = ArrayList<PopupAction>()
+            for (item in items.items) {
+                if (item.divide) menu.insert(MenuItemDescription(kind = MenuItemKind.Separator))
+                val key = menu
+                    .insert(
+                        MenuItemDescription(
+                            item.label,
+                            enabled = item.enabled,
+                            shortcut = item.shortcut
+                        )
+                    )
+                if (item.enabled) actions.add(PopupAction(key, item.action))
+            }
+            output = Some(OfficePopup(menu, window.showPopup(menu, placement), actions))
         } catch (error: Throwable) {
             menu.close()
             throw error
@@ -91,14 +107,13 @@ internal class OfficeShell(private val window: Window) {
     fun event(
         event: ApplicationEvent,
         quit: () -> Unit,
-        command: (String) -> Unit,
         announce: (String) -> Unit
     ) {
         when (event) {
             case ExitRequested(_) -> quit()
             case Window(_, WindowEvent.CloseRequested) -> quit()
             case FileDialogCompleted(_) -> completeDialog(announce)
-            case PopupCompleted(val id, val result) -> outputSelected(id, result, command, announce)
+            case PopupCompleted(val id, val result) -> outputSelected(id, result, announce)
             else -> printer.event(event)
         }
     }
@@ -106,7 +121,6 @@ internal class OfficeShell(private val window: Window) {
     private fun outputSelected(
         id: PopupSessionId,
         result: PopupResult,
-        command: (String) -> Unit,
         announce: (String) -> Unit
     ) {
         val active = output ?: return
@@ -115,11 +129,14 @@ internal class OfficeShell(private val window: Window) {
         active.menu.close()
         when (result) {
             case Selected(val item) -> {
-                if (item == active.print) command("print")
-                if (item == active.pdf) command("pdf")
+                for (action in active.actions)
+                    if (item == action.id) {
+                        action.run()
+                        return
+                    }
             }
 
-            case Failed(_) -> announce("无法打开打印菜单")
+            case Failed(_) -> announce("无法打开菜单")
             case Cancelled(_) -> Unit
         }
     }

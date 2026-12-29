@@ -1,0 +1,133 @@
+package scoop.office.app
+
+import scoop.collections.*
+import scoop.graphics.*
+import scoop.office.xlsx.*
+import scoop.test.*
+import scoop.ui.component.*
+
+@Test
+private class SheetPaneTests {
+    @Test
+    fun sheetTracksAndElasticPresentationRespectTheFrozenSplit() {
+        val book = SheetBook(sheetExample(true))
+        book.freeze(1L, 1L)
+        val f = SheetFrame(Size(960.0, 650.0), book, 0L, 15.0)
+        val scroll = SheetScrolling()
+        val behavior = scroll.options.scrollbarBehavior
+        assertEquals(ScrollbarPreset.Static, behavior.preset)
+        assertEquals(ScrollbarPlacement.Gutter, behavior.placement)
+        assertEquals(Some(true), behavior.showTrack)
+        assertTrue(scroll.extendsRange(f, 0.0, 2.0 * f.grid.height))
+        assertFalse(scroll.extendsRange(f, -40.0, -40.0))
+        val a1 = XlsxMerge(0L, 0L, 0L, 0L)
+        val b2 = XlsxMerge(1L, 1L, 1L, 1L)
+        val fixed = f.box(a1)
+        val before = f.box(b2)
+        val zero = Point(0.0, 0.0)
+        f.present(zero, Point(24.0, 42.0))
+        assertEquals(fixed, f.box(a1))
+        assertEquals(before.x + 24.0, f.box(b2).x)
+        assertEquals(before.y + 42.0, f.box(b2).y)
+        assertEquals(1L, f.row(f.box(b2).y + 4.0))
+        assertEquals(1L, f.column(f.box(b2).x + 4.0))
+        assertEquals(1L, f.row(before.y + 3.0))
+        assertEquals(1L, f.column(before.x + 3.0))
+        assertEquals(0.0, book.page.left)
+        assertEquals(0.0, book.page.top)
+        f.present(zero, zero)
+        assertEquals(before, f.box(b2))
+        assertTrue(book.page.go("XFD1048576"))
+        f.reveal()
+        val edge = Point(book.page.left, book.page.top)
+        assertFalse(scroll.extendsRange(f, 30.0, 30.0))
+        f.present(edge, Point(-15.0, -18.0))
+        f.reveal()
+        assertEquals(edge, Point(book.page.left, book.page.top))
+        assertEquals(fixed, f.box(a1))
+        assertEquals(
+            f.gridRight - 15.0,
+            f.box(book.page.currentBox()).x + f.box(book.page.currentBox()).width
+        )
+        val hidden = XlsxSheet(
+            "Data", rows = [XlsxRow(0L, hidden = true)], columns = [
+                XlsxColumn(0L, 0L, hidden = true)
+            ]
+        )
+        val other = SheetFrame(f.size, SheetBook(XlsxWorkbook([hidden])), 0L)
+        assertEquals(1L, other.column(other.grid.x - 3.0))
+        assertEquals(1L, other.row(other.grid.y - 3.0))
+    }
+
+    @Test
+    fun frozenRegionsUseTheSameCoordinatesForScrollingPickingAndDragging() {
+        val book = SheetBook(sheetExample(true))
+        val p = book.page
+        val f = SheetFrame(Size(960.0, 650.0), book, 0L)
+        book.freeze(1L, 1L)
+        f.scroll(p.x.offset(5L), p.y.offset(7L))
+        val first = f.box(XlsxMerge(0L, 0L, 0L, 0L))
+        assertEquals(f.grid.x, first.x)
+        assertEquals(f.grid.y, first.y)
+        assertEquals(0L, f.column(first.x + 2.0))
+        assertEquals(0L, f.row(first.y + 2.0))
+        val cross = Point(first.x + first.width + 2.0, first.y + first.height + 2.0)
+        assertEquals(6L, f.column(cross.x))
+        assertEquals(8L, f.row(cross.y))
+        assertEquals(Some(XlsxAddress(0L, 6L)), f.dropCell(Point(cross.x, first.y + 2.0)))
+        assertEquals(Some(XlsxAddress(8L, 0L)), f.dropCell(Point(first.x + 2.0, cross.y)))
+        p.select(0L, 0L)
+        f.reveal()
+        assertEquals(p.x.offset(5L), p.left)
+        assertEquals(p.y.offset(7L), p.top)
+        book.undo()
+        assertEquals(5L, f.column(first.x + 2.0))
+        book.redo()
+        assertEquals(0L, f.column(first.x + 2.0))
+        book.freeze(0L, 0L)
+        assertEquals(7L, f.row(first.y + 2.0))
+    }
+
+    @Test
+    fun sheetToolsSurviveNarrowWindowsAndUndoWithoutChangingContents() {
+        val book = SheetBook(sheetExample(true))
+        val p = book.page
+        p.select(1L, 1L)
+        book.edit("说明")
+        book.setHyperlink("https://example.org/")
+        book.format("rotation", "135")
+        assertEquals(135L, book.style(p.selected!!.style).rotation)
+        for (width in [640.0, 1440.0]) {
+            val f = SheetFrame(Size(width, 650.0), book, 0L)
+            val commands = ArrayList<String>()
+            for (tab in [1L, 4L, 8L]) {
+                val band = f.band(tab)
+                band.finish()
+                for (item in band.controls)
+                    commands.add(item.id)
+                for (item in band.overflow)
+                    commands.add(item.id)
+            }
+            for (
+                name in [
+                    "hyperlink",
+                    "unlink",
+                    "rotation",
+                    "freeze",
+                    "thaw",
+                    "freezeRow",
+                    "freezeColumn"
+                ]
+            )
+                assertTrue(commands.contains(name))
+        }
+        book.setHyperlink("")
+        assertEquals("", p.selected!!.hyperlink)
+        assertEquals("说明", p.selected!!.value)
+        book.undo()
+        assertEquals("https://example.org/", p.selected!!.hyperlink)
+        book.undo()
+        assertEquals(0L, book.style(p.selected!!.style).rotation)
+        assertEquals("说明", p.selected!!.value)
+    }
+}

@@ -1,0 +1,82 @@
+package scoop.office.app
+
+import scoop.graphics.*
+import scoop.office.xlsx.*
+import scoop.test.*
+
+@Test
+private class SheetContextTest {
+    private fun center(box: Rect): Point = Point(box.x + box.width / 2.0, box.y + box.height / 2.0)
+    private fun command(menu: OfficeContextMenu, title: String): OfficeContextItem? {
+        for (entry in menu.items)
+            if (entry.label == title) return Some(entry)
+        return None
+    }
+
+    @Test fun gridHeadersAndFields() {
+        val b = SheetBook(sheetExample(true))
+        val p = b.page
+        b.paste("地区\t数量\n北\t10\n南\t20")
+        val f = SheetFrame(Size(980.0, 680.0), b, 0L, 15.0)
+        assertTrue(p.go("A2:B3"))
+        val a2 = center(f.box(XlsxMerge(1L, 0L, 1L, 0L)))
+        assertEquals(Some(SheetMenuTarget.Cells), f.selectContext(a2))
+        assertEquals("A2:B3", p.selection.address())
+        assertEquals(None, f.selectContext(center(f.formula)))
+        assertEquals(None, f.selectContext(center(f.nameBox)))
+        assertEquals(None, f.selectContext(Point(f.gridRight + 1.0, a2.y)))
+        assertEquals(Some(SheetMenuTarget.Row), f.selectContext(Point(10.0, a2.y)))
+        assertEquals("A2:B3", p.selection.address())
+        val c = center(f.box(XlsxMerge(0L, 1L, 0L, 1L)))
+        assertEquals(Some(SheetMenuTarget.Column), f.selectContext(Point(c.x, f.grid.y - 9.0)))
+        assertEquals("B1:B3", p.selection.address())
+        assertEquals(Some(SheetMenuTarget.Cells), f.selectContext(a2))
+        assertEquals("A2", p.selection.address())
+        b.setNote("复核")
+        b.setHyperlink("https://example.org")
+        val menu = OfficeContextMenu()
+        menu.sheetCommands(b, SheetMenuTarget.Cells) { id -> if (id == "deleteNote") b.setNote("") }
+        assertTrue(command(menu, "移除链接")!!.enabled)
+        assertTrue(command(menu, "撤销")!!.enabled)
+        assertFalse(command(menu, "重做")!!.enabled)
+        command(menu, "删除批注")!!.action()
+        assertEquals(None, p.selectedNote)
+        b.undo()
+        assertEquals("复核", p.selectedNote!!.text)
+        b.reading = true
+        val read = OfficeContextMenu()
+        read.sheetCommands(b, SheetMenuTarget.Cells) { _ -> Unit }
+        for (name in ["复制", "复制链接", "查看批注"])
+            assertTrue(command(read, name)!!.enabled)
+        for (name in ["粘贴", "剪切", "删除批注", "清除内容", "移除链接", "撤销", "重做"])
+            assertEquals(None, command(read, name)?.label)
+    }
+
+    @Test fun tabsAndDrawingCommands() {
+        val b = SheetBook(XlsxWorkbook([XlsxSheet("A"), XlsxSheet("B")]))
+        val f = SheetFrame(Size(980.0, 680.0), b, 0L)
+        for (tool in f.tools)
+            if (tool.id == "sheet" && tool.tabIndex == 1L)
+                assertEquals(Some(SheetMenuTarget.Tab), f.selectContext(center(tool.bounds)))
+        assertEquals(1L, b.active)
+        val menu = OfficeContextMenu()
+        menu.sheetCommands(b, SheetMenuTarget.Tab) { _ -> Unit }
+        assertTrue(command(menu, "左移")!!.enabled)
+        assertFalse(command(menu, "右移")!!.enabled)
+        b.paste("地区\t数量\n东\t1\n西\t2")
+        assertTrue(b.page.go("A1:B3"))
+        b.chart("column")
+        val drawing = b.page.selectedDrawing!!
+        b.page.select(0L, 0L)
+        assertEquals(Some(SheetMenuTarget.Drawing), f.selectContext(center(f.art(drawing))))
+        val chart = OfficeContextMenu()
+        chart.sheetCommands(b, SheetMenuTarget.Drawing) { id -> b.chart(id) }
+        command(chart, "删除图表")!!.action()
+        assertEquals(0L, b.page.info.drawings.size)
+        b.undo()
+        assertEquals(Some("column"), b.page.selectedChart?.kind)
+        assertEquals(Some(SheetMenuTarget.Corner), f.selectContext(Point(22.0, f.grid.y - 7.0)))
+        assertEquals("A1:B3", b.page.selection.address())
+        assertEquals(None, b.page.selectedChart?.kind)
+    }
+}

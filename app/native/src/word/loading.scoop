@@ -1,0 +1,84 @@
+package scoop.office.app
+
+import scoop.document.editor.Book
+import scoop.graphics.*
+import scoop.math.min
+import scoop.ui.*
+import scoop.ui.component.*
+
+internal fun wordLoading(message: String, name: String = ""): View {
+    val description = if (name.charLength > 26L)
+        name.slice(0L, 16L) + "…" + name.slice(name.charLength - 8L, name.charLength)
+    else
+        name
+    val content = column {
+        this.spacing = 10.0
+        this.alignment = CrossAlignment.Start
+        this
+            .row {
+                this.spacing = 10.0
+                this.alignment = CrossAlignment.Center
+                this
+                    .spinner {
+                        this.theme = Some(officeTheme)
+                        this.size = Some(20.0)
+                        this.color = Some(wordBlue)
+                        this.semantics = Some(ComponentSemantics(name = Some(message)))
+                    }
+                this.label(message) { this.theme = Some(officeTheme) }
+            }
+        if (description != "") this.label(description) { this.theme = Some(officeTheme) }
+        for (width in [194.0, 232.0, 152.0])
+            this
+                .skeleton {
+                    this.theme = Some(officeTheme)
+                    this.height = Some(7.0)
+                    this.width = Some(width)
+                }
+    }
+    return card(content) {
+        this.theme = Some(officeTheme)
+        this.key = ViewKey.Text("word-loading")
+    }
+}
+
+internal fun placeWordLoading(context: MeasureContext, child: Long, bounds: Rect) {
+    if (bounds.width < 112.0 || bounds.height < 84.0) {
+        context.skipChild(child, hidden = true)
+        return
+    }
+    val limits = Constraints(
+        maxWidth = Some(min(318.0, bounds.width)),
+        maxHeight = Some(bounds.height)
+    )
+    val card = context.measureChild(child, limits).size
+    context
+        .placeChild(
+            child,
+            Point(
+                bounds.x + (bounds.width - card.width) / 2.0,
+                bounds.y + (bounds.height - card.height) / 2.0
+            )
+        )
+}
+
+// In the editor a stale page is allowed as a non-interactive backdrop.
+// A reader owns rendered pages of the current layout only.
+internal fun needsPageLoading(book: Book, reading: Boolean): Boolean = book.waiting &&
+    (reading || book.backdrop?.count == None)
+
+internal fun placePageLoading(
+    context: MeasureContext,
+    child: Long,
+    frame: Frame,
+    navigation: WordNavigation,
+    size: Size,
+    reading: Boolean
+) {
+    if (!needsPageLoading(frame.book, reading)) {
+        context.skipChild(child, hidden = true)
+        return
+    }
+    val left = navigation.rail(size.width)
+    placeWordLoading(context, child, Rect(left, frame.y, size.width - left, frame.viewport.extent))
+}

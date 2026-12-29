@@ -130,7 +130,7 @@ private fun withChatFixture(
     startChat: Boolean = true,
     manuscript: String? = None,
     completed: () -> Unit = {},
-    test: (WordAssistantHost, Editor) -> Unit
+    test: (AssistantHost, Editor) -> Unit
 ) {
     val port = AtomicLong(0L)
     val fixture = FixtureServer()
@@ -167,7 +167,7 @@ private fun withChatFixture(
             editor.select(ByteRange(first, first + passage.byteLength))
         } else
             editor.select(ByteRange(0L, 0L))
-        val host = WordAssistantHost(editor, {}, {}, {}, tasks = FixtureTasks(completed))
+        val host = AssistantHost(Some(editor), {}, {}, {}, tasks = FixtureTasks(completed))
         try {
             host.configure(url, "office-fixture", testKey)
             if (startChat) {
@@ -192,7 +192,7 @@ private fun withChatFixture(
     }
 }
 
-private fun pollUntil(host: WordAssistantHost, ready: () -> Boolean) {
+private fun pollUntil(host: AssistantHost, ready: () -> Boolean) {
     while ((host.busy || host.testing) && !ready()) {
         sleep(Duration.milliseconds(2L))
         host.poll()

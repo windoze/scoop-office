@@ -1,0 +1,123 @@
+package scoop.office.app
+
+import scoop.json.*
+import scoop.collections.*
+import scoop.office.OfficeFile
+import scoop.office.editing.*
+import scoop.office.xlsx.*
+import scoop.text.*
+
+private fun sheetIndex(book: XlsxWorkbook, at: OfficePosition, data: JsonValue): Long {
+    val page = if (data.containsKey("sheet")) data.aiLong("sheet") - 1L else at.page
+    requireWork(page >= 0L && page < book.sheets.size, "请核对工作表编号，从 1 开始")
+    return page
+}
+
+private fun partnerAddress(text: String): XlsxAddress = parseXlsxAddress(
+    text.trim().uppercaseAscii()
+) ?:
+    throw IllegalArgumentException(Some("无效的单元格地址，请使用 A1 形式"))
+
+internal fun readPartnerCells(book: XlsxWorkbook, at: OfficePosition, args: JsonValue): JsonValue {
+    val page = sheetIndex(book, at, args)
+    val sheet = book.sheets[page]
+    val area = args.aiString("range")
+    val range = area.split(':')
+    requireWork(range.size <= 2L, "请使用单个矩形范围")
+    val start = if (area != "")
+        partnerAddress(range[0L])
+    else
+        partnerAddress(if (page == at.page) xlsxAddress(at.row, at.column) else "A1")
+    val end = if (area == "")
+        partnerAddress(
+            xlsxAddress(workMin(1048575L, start.row + 19L), workMin(16383L, start.column + 9L))
+        )
+    else if (range.size == 2L) partnerAddress(range[1L]) else start
+    requireWork(start.row <= end.row && start.column <= end.column, "请先写左上角再写右下角")
+    val from = workMax(1L, args.aiLong("from"))
+    val count = if (args.containsKey("count")) args.aiLong("count") else 200L
+    requireWork(count > 0L, "count 应大于零")
+    var seen = 0L
+    val entries = ArrayList<JsonValue>()
+    for (cell in sheet.cells) {
+        if (cell.row <
+            start.row ||
+            cell.row >
+            end.row ||
+            cell.column <
+            start.column ||
+            cell.column >
+            end.column
+        )
+            continue
+        seen += 1L
+        if (seen < from || entries.size >= count) continue
+        entries
+            .add(
+                jsonObject {
+                    add("cell", aiText(xlsxAddress(cell.row, cell.column)))
+                    add("kind", aiText(cell.kind))
+                    add("value", aiText(cell.value))
+                    add("style", aiNumber(cell.style))
+                    if (cell.formula != "") add("formula", aiText("=" + cell.formula))
+                }
+            )
+    }
+    val next = if (seen >= from + entries.size) from + entries.size else 0L
+    return jsonObject {
+        add("sheet", aiNumber(page + 1L))
+        add(
+            "sheets",
+            jsonArray {
+                for (i in 0L..<book.sheets.size) {
+                    val tab = book.sheets[i]
+                    add(
+                        jsonObject {
+                            add("sheet", aiNumber(i + 1L))
+                            add("name", aiText(tab.name))
+                            add("cells", aiNumber(tab.cells.size))
+                            add("hidden", aiFlag(tab.hidden))
+                        }
+                    )
+                }
+            }
+        )
+        add(
+            "range",
+            aiText(xlsxAddress(start.row, start.column) + ":" + xlsxAddress(end.row, end.column))
+        )
+        add(
+            "cells",
+            jsonArray {
+                for (item in entries)
+                    add(item)
+            }
+        )
+        if (next != 0L) add("next", aiNumber(next))
+    }
+}
+
+internal fun editPartnerCells(
+    book: XlsxWorkbook,
+    at: OfficePosition,
+    ops: JsonValue
+): WorkspaceChange {
+    val ids = xlsxSheetIds(book.sheets)
+    val writes = Array<WorkbookWrite>(ops.size) { i ->
+        val op = ops[i]
+        op.aiFields(["op", "sheet", "cell", "value", "style"])
+        val sheet = sheetIndex(book, at, op)
+        val cell = partnerAddress(op.aiString("cell"))
+        val name = op.aiString("op")
+        requireWork(name == "blank" || name == "keep" || op.containsKey("value"), "请提供 value 字符串")
+        val value = op.aiString("value")
+        val content = if (name == "formula" && value.startsWith('=')) value.substring(1L) else value
+        WorkbookWrite(ids[sheet], cell.row, cell.column, name, content, op.aiLong("style"))
+    }
+    val frame = WorkbookFrame(book)
+    val millis = workbookLocalMillis()
+    val patch = WorkbookPatch(frame, writes, localMillis = Some(millis))
+    val updated = applyWorkbookPatch(frame, patch) ?:
+        throw IllegalArgumentException(Some("无法写入。请检查单元格位置、验证条件、合并区域、公式及样式编号，整批尚未修改。"))
+    return WorkspaceChange(OfficeFile.Workbook(updated.book), updated.changes, millis)
+}

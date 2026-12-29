@@ -1,0 +1,60 @@
+package scoop.office.app
+
+import scoop.collections.*
+import scoop.graphics.*
+import scoop.test.*
+
+@Test
+private class RibbonAccess {
+    // Compare the commands exposed by the same document before and after
+    // narrowing the window. A command may move into the More menu.
+    private fun commands(band: OfficeBand): ArrayList<BarItem> {
+        band.finish()
+        val items = ArrayList<BarItem>()
+        var menu = false
+        for (b in band.controls) {
+            val r = b.rect
+            val point = Point(r.x + r.width / 2.0, r.y + r.height / 2.0)
+            assertTrue(point.x >= 0.0 && point.x < band.width)
+            assertEquals(Some(b.id), band.hit(point)?.id)
+            if (b.id == "overflow") menu = b.enabled else items.add(b)
+        }
+        if (band.overflow.size > 0L) assertTrue(menu)
+        for (b in band.overflow)
+            items.add(b)
+        return items
+    }
+
+    private fun verify(make: (Size, Long) -> OfficeBand) {
+        val wide = Size(1280.0, 840.0)
+        val narrow = Size(588.0, 590.0)
+        val tabs = commands(make(wide, 0L))
+        var tested = false
+        for (tab in tabs) {
+            if (tab.tab < 0L) continue
+            tested = true
+            val normal = commands(make(wide, tab.tab))
+            val compact = commands(make(narrow, tab.tab))
+            for (button in normal) {
+                if (!button.enabled) continue
+                var found = false
+                for (item in compact)
+                    if (item.enabled && item.id == button.id && item.value == button.value)
+                        found = true
+                if (!found) throw IllegalStateException(Some(tab.title + " 缺少命令 " + button.id))
+            }
+        }
+        assertTrue(tested)
+    }
+
+    @Test fun sheetTabsKeepTheirActionsWhenNarrowed() {
+        val book = SheetBook(sheetExample(false))
+        verify { size, tab -> SheetFrame(size, book, 0L).band(tab) }
+    }
+
+    @Test fun slideTabsKeepTheirActionsWhenNarrowed() {
+        val doc = DeckSession(slidesExample(false))
+        doc.select(1L)
+        verify { size, tab -> DeckViewport(size, doc, true, 0.0, true, "", "", tab).band }
+    }
+}

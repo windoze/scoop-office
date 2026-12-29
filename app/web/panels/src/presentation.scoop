@@ -89,7 +89,7 @@ private class PresentationController(id: String, initial: PptxPresentation) {
     // operations supply the whole order and are checked as one transaction.
     private fun candidate(data: JsonValue): PptxPresentation {
         val next = projection(data["model"]!!)
-        if (!data.flag("single")) return next
+        if (!data.flag("single")) return pptxResolveTemplates(next)
         val current = edits.current
         val page = next.slides[0L]
         return current.{
@@ -128,7 +128,8 @@ private class PresentationController(id: String, initial: PptxPresentation) {
     private fun respond(
         at: Long,
         result: EditReceipt<PresentationPatch>?,
-        op: String
+        op: String,
+        echo: Boolean = false
     ): JsonValue {
         val reviews = monitor.reviewsSince(at)!!
         val current = edits.current
@@ -155,7 +156,7 @@ private class PresentationController(id: String, initial: PptxPresentation) {
                     add("revision", integer(event.revision))
                     add("base", integer(event.base))
                     add("compensates", integer(event.compensates))
-                    if (op == "undo" || op == "redo" || op == "accept")
+                    if (op == "undo" || op == "redo" || op == "accept" || echo)
                         add("model", slideData(current, projection = true))
                     if (event.operation.targets.size > 0L) {
                         for (key in event.operation.targets)
@@ -211,7 +212,7 @@ private class PresentationController(id: String, initial: PptxPresentation) {
                 port.reject(proposal(data.number("id")) ?: return failure("UnknownProposal"))
             else -> return failure("InvalidRange")
         }
-        return respond(at, Some(result), action)
+        return respond(at, Some(result), action, data.flag("echo"))
     }
 }
 
@@ -225,6 +226,86 @@ private fun presentationPlan(
     val page = data.number("page")
     val slide = deck.slides[page]
     val command = data.string("command")
+    val mode = data.string("mode")
+    val value = data.string("value")
+    val uid = data.number("uid")
+    val member = data.number("member")
+    if (command == "formatLabel") {
+        val item = slide.shapes[data.number("shape")]
+        val style = data["style"]!!
+        val updated = pptxRestyleLabel(item) { f ->
+            f.{
+                size: style.decimal("size", f.size),
+                family: style.string("font", f.family),
+                color: style.string("color", f.color),
+                bold: style["bold"]?.asBoolean() ?: f.bold,
+                italic: style["italic"]?.asBoolean() ?: f.italic,
+                underline: style["underline"]?.asBoolean() ?: f.underline
+            }
+        }
+        return slideRuns(
+            Array<PptxParagraph>(updated.paragraphs.size) { i ->
+                val p = updated.paragraphs[i]
+                p.{align: style.string("align", p.align), bullet: style.string("bullet", p.bullet)}
+            }
+        )
+    }
+    if (command == "duplicateShapes") {
+        val originals = projection(data["model"]!!).slides[0L].shapes
+        val shapes = Array<PptxShape>(originals.size) { i ->
+            pptxDuplicateShape(originals[i]) { identifiers.shape() }
+        }
+        return slideData(PptxPresentation([PptxSlide(shapes)]), projection = true)["slides"]!![0L]
+    }
+    if (command == "templates" || command == "templateShape" || command == "notesNumber") {
+        val next = when (command) {
+            case "templates" ->
+                pptxManageTemplate(deck, page, mode, uid, value) { identifiers.shape() }
+            case "templateShape" -> pptxTemplateProperty(deck, uid, member, mode, value)
+            else ->
+                pptxNotesNumber(deck, page, data.flag("master"), data.flag("visible")) { s ->
+                    if (mode == "") s else pptxShapeProperty(s, mode, value)
+                }
+        }
+        return slideData(next, projection = true)
+    }
+    if (command == "chartNew")
+        return slideData(deck.{slides: [PptxSlide([pptxNewChart()])]}, projection = true)[
+            "slides"
+        ]!![0L]["shapes"]!![0L]
+    if (command ==
+        "cell" ||
+        command ==
+        "table" ||
+        command ==
+        "chart" ||
+        command ==
+        "member" ||
+        command ==
+        "label"
+    ) {
+        val item = slide.shapes[data.number("shape")]
+        val next = when (command) {
+            case "cell" ->
+                pptxTableCommand(
+                    item, data.number("row"), data.number("column"), mode, value,
+                    data.number("rows", 1L), data.number("columns", 1L)
+                )
+            case "table" -> pptxResizeTable(item, data.number("rows"), data.number("columns"))
+            case "chart" -> pptxEditChart(item, data.string("title"), value, data.string("kind"))
+            case "label" -> pptxEditLabel(item, value)
+            else ->
+                pptxGroupMember(item, member) { child ->
+                    if (mode == "chart")
+                        pptxEditChart(child, data.string("title"), value, data.string("kind"))
+                    else
+                        pptxShapeProperty(child, mode, value)
+                }
+        }
+        return slideData(PptxPresentation([PptxSlide([next])]), projection = true)["slides"]!![0L][
+            "shapes"
+        ]!![0L]
+    }
     if (command == "design")
         return slideData(officeSlideDesign(deck, data.string("name")), projection = true)
     if (command == "move" || command == "section") {
@@ -250,12 +331,6 @@ private fun presentationPlan(
                 slide, ids, data.string("mode"),
                 if (ids.size == 1L) deck.width else 0.0, if (ids.size == 1L) deck.height else 0.0
             )
-
-        case "table" -> {
-            val item = slide.shapes[data.number("shape")]
-            val table = pptxResizeTable(item, data.number("rows"), data.number("columns"))
-            return jsonObject { add("text", stringValue(table.text)) }
-        }
 
         else -> throw IllegalArgumentException(Some("Unknown presentation action"))
     }

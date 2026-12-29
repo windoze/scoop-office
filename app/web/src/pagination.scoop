@@ -52,22 +52,7 @@ internal class WebPages(private val studio: Studio) {
     }
 
     private fun report(book: Book, version: Int, progress: Boolean) {
-        var estimate = book.count
-        if (!book.complete && !book.preview && book.count > 0L) {
-            var through = 0L
-            for (index in book.layout.page(book.count - 1L).pieces) {
-                val piece = book.pieces[index]
-                if (!piece.repeated) through = maxSize(through, piece.range.end)
-            }
-            if (through > 0L)
-                estimate = maxSize(
-                    book.count,
-                    minSize(
-                        100000L,
-                        (book.story.length * book.count + through - 1L) / through
-                    )
-                )
-        }
+        val estimate = wordPageEstimate(book)
         @Unsafe {
             pageStatus(
                 version, book.count.toInt(), estimate.toInt(),

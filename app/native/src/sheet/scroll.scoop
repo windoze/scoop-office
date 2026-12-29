@@ -2,6 +2,7 @@ package scoop.office.app
 
 import scoop.document.editor.*
 import scoop.graphics.*
+import scoop.surface.*
 import scoop.ui.*
 import scoop.ui.component.*
 
@@ -11,13 +12,17 @@ internal class SheetScrolling {
     val position = ScrollState()
     private var active: SheetPage? = None
     var drawing: SheetGridDrawing? = None
-    private val theme = sheetScrollTheme()
-    private val overlay = ViewportScrollbarOptions(theme)
-    private val gutter = ViewportScrollbarOptions(
-        theme,
-        scrollbarBehavior = scrollbarBehavior { placement = ScrollbarPlacement.Gutter }
-    )
-    fun options(autoHide: Boolean): ViewportScrollbarOptions = if (autoHide) overlay else gutter
+    val options = officeScrollbarOptions()
+
+    /** A short sheet's thumb represents the used and visited area. Crossing
+     * its end can reveal more blank cells before the actual worksheet edge. */
+    fun extendsRange(f: SheetFrame, dx: Double, dy: Double): Boolean {
+        val p = f.p
+        val w = p.width(f.grid.width)
+        val h = p.height(f.grid.height)
+        return (p.left + f.grid.width + dx > w && w < p.x.offset(sheetCols)) ||
+            (p.top + f.grid.height + dy > h && h < p.y.offset(sheetRows))
+    }
 
     fun move(f: SheetFrame, x: Double, y: Double, reveal: Boolean = false) {
         val page = f.p
@@ -44,18 +49,43 @@ internal class SheetViewport(private val props: Props<SheetPane>, scope: Compone
     private val state: SheetScrolling get() = props.value.scrolling
     private val area = scope.createArea()
     private val viewport = scope.scrollViewport(state.position)
-    private val bars = ViewportScrollbars(scope, viewport, area) {
-        state.options(scope.interactionPreferences.autoHideScrollbars ?: false)
-    }
+    private val bars = ViewportScrollbars(scope, viewport, area) { state.options }
 
     init {
-        // Keep the viewport in the hover path even when the bars have faded.
-        // Ordinary input bubbles to the sheet, while the bars consume drags.
+        area.scope.defaultAction = { ctx, event -> handle(ctx, event) }
         scope
             .observeInteractionPreferences { _ ->
                 bars.update()
                 scope.requestLayout()
             }
+    }
+
+    private fun handle(ctx: RoutedEventContext, event: InputEvent) {
+        val f = state.drawing?.frame ?: return
+        when (event) {
+            case Pointer(InputPointerEvent.Wheel(val ptr, val delta, val phase, val momentum)) -> {
+                val amount = when (delta) {
+                    case Lines(val x, val y) -> Point(-46.0 * x, -38.0 * y)
+                    case Pixels(val x, val y) -> Point(-x, -y)
+                }
+                if (ptr.state.modifiers.shift && amount.x == 0.0 && amount.y != 0.0) {
+                    state.move(f, amount.y, 0.0)
+                    ctx.consume()
+                } else if (state.extendsRange(f, amount.x, amount.y)) {
+                    state.move(f, amount.x, amount.y)
+                    ctx.consume()
+                } else {
+                    // Preserve both phases, including zero-delta release events.
+                    viewport
+                        .consumeScroll(
+                            ctx, if (amount.x != 0.0) 46.0 else 38.0,
+                            ScrollAxes.Both, ScrollChain.Contain, phase, momentum
+                        )
+                }
+            }
+
+            else -> Unit
+        }
     }
 
     public override fun update(): UiInvalidation {
@@ -84,8 +114,7 @@ internal class SheetViewport(private val props: Props<SheetPane>, scope: Compone
         val layout = viewport
             .layout(Size(bounds.width, bounds.height), Size(f.grid.x + w, 29.0 + h))
         viewport.present(context, layout)
-        p.left = layout.snapshot.offset.x
-        p.top = layout.snapshot.offset.y
+        f.present(layout.snapshot.offset, layout.overscroll)
         context.place(area, Rect(0.0, 0.0, context.size.width, context.size.height))
         context
             .draw { paint ->

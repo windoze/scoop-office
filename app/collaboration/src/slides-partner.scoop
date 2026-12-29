@@ -1,0 +1,271 @@
+package scoop.office.app
+
+import scoop.json.*
+import scoop.office.editing.*
+import scoop.office.pptx.*
+import scoop.text.*
+
+private fun slideIndex(number: Long, size: Long): Long {
+    requireWork(number >= 1L && number <= size, "请核对页号或对象号，从 1 开始")
+    return number - 1L
+}
+
+internal fun readPartnerSlides(
+    deck: PptxPresentation,
+    at: OfficePosition,
+    args: JsonValue
+): JsonValue {
+    val pages = deck.slides
+    val index = if (pages.size == 0L)
+        -1L
+    else if (args.containsKey("slide"))
+        slideIndex(args.aiLong("slide"), pages.size)
+    else
+        workMin(at.page, pages.size - 1L)
+    val from = workMax(1L, args.aiLong("from"))
+    val count = if (args.containsKey("count")) args.aiLong("count") else 50L
+    requireWork(count > 0L, "count 应大于零")
+    return jsonObject {
+        add("slide", aiNumber(index + 1L))
+        add("total", aiNumber(pages.size))
+        add("width", JsonValue.fromDouble(deck.width))
+        add("height", JsonValue.fromDouble(deck.height))
+        add(
+            "outline",
+            jsonArray {
+                for (i in 0L..<pages.size) {
+                    val page = pages[i]
+                    val label = if (page.name != "" || page.shapes.size == 0L)
+                        page.name
+                    else
+                        page.shapes[0L].text
+                    add(
+                        jsonObject {
+                            add("slide", aiNumber(i + 1L))
+                            add("title", aiText(shortPart(label, 0L, 120L)))
+                            add("hidden", aiFlag(page.hidden))
+                        }
+                    )
+                }
+            }
+        )
+        if (index >= 0L) {
+            val slide = pages[index]
+            add("notes", aiText(slide.notes))
+            add(
+                "objects",
+                jsonArray {
+                    for (j in 0L..<slide.shapes.size) {
+                        if (j + 1L < from || j + 1L - from >= count) continue
+                        val shape = slide.shapes[j]
+                        add(
+                            jsonObject {
+                                add("shape", aiNumber(j + 1L))
+                                add("name", aiText(shape.name))
+                                add("kind", aiText(shape.kind))
+                                add(
+                                    "text",
+                                    aiText(
+                                        if (shape.chart?.kind != None)
+                                            pptxChartData(shape)
+                                        else
+                                            shape.text
+                                    )
+                                )
+                                add("x", JsonValue.fromDouble(shape.x))
+                                add("y", JsonValue.fromDouble(shape.y))
+                                add("width", JsonValue.fromDouble(shape.width))
+                                add("height", JsonValue.fromDouble(shape.height))
+                                add("fontSize", JsonValue.fromDouble(shape.font.size))
+                                add("fill", aiText(shape.fill))
+                            }
+                        )
+                    }
+                }
+            )
+            if (slide.shapes.size + 1L - from > count) add("next", aiNumber(from + count))
+        }
+    }
+}
+
+private fun JsonValue.dimension(key: String, fallback: Double): Double = this[key]?.asDouble() ?:
+    fallback
+
+private fun JsonValue.swatch(key: String, fallback: String): String {
+    if (!containsKey(key)) return fallback
+    val value = aiString(key).uppercaseAscii()
+    val rgb = if (value.startsWith('#')) value.substring(1L) else value
+    requireWork(rgb.charLength == 6L, "请使用六位 RGB 颜色")
+    for (c in rgb.toMutableCharArray())
+        requireWork((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F'), "无效颜色")
+    return rgb
+}
+
+private fun modifyPartnerShape(original: PptxShape, op: JsonValue): PptxShape {
+    var item = original
+    if (op.containsKey("text")) {
+        val content = op.aiString("text")
+        item = if (original.kind == "table")
+            pptxEditTableText(original, content)
+        else if (original.chart?.kind != None)
+            pptxEditChart(original, original.chart!!.title, content)
+        else
+            original.{
+                text: content,
+                paragraphs: pptxRewriteRuns(original.paragraphs, content, original.font)
+            }
+    }
+    val font = item
+        .font.{
+            size: op.dimension("fontSize", item.font.size),
+            color: op.swatch("color", item.font.color),
+            bold: if (op.containsKey("bold")) op.aiBool("bold") else item.font.bold,
+            italic: if (op.containsKey("italic")) op.aiBool("italic") else item.font.italic
+        }
+    val align = if (op.containsKey("align")) op.aiString("align") else item.align
+    val next = item.{
+        name: if (op.containsKey("name")) op.aiString("name") else item.name,
+        hidden: if (op.containsKey("hidden")) op.aiBool("hidden") else item.hidden,
+        x: op.dimension("x", item.x),
+        y: op.dimension("y", item.y),
+        width: op.dimension("width", item.width),
+        height: op.dimension("height", item.height),
+        rotation: op.dimension("rotation", item.rotation),
+        fill: op.swatch("fill", item.fill),
+        align: align,
+        font: font
+    }
+    requireWork(
+        next.width > 0.0 && next.height > 0.0 && font.size > 0.0 && font.size <= 400.0,
+        "请核对尺寸、字号"
+    )
+    return next
+}
+
+internal fun editPartnerSlides(original: PptxPresentation, ops: JsonValue): PptxPresentation {
+    val base = identifyPresentation(original)
+    val ids = PptxIdentifiers(base)
+    var draft = base
+    for (i in 0L..<ops.size) {
+        val op = ops[i]
+        op
+            .aiFields(
+                [
+                    "op",
+                    "slide",
+                    "shape",
+                    "to",
+                    "text",
+                    "kind",
+                    "name",
+                    "hidden",
+                    "x",
+                    "y",
+                    "width",
+                    "height",
+                    "rotation",
+                    "align",
+                    "fill",
+                    "fontSize",
+                    "color",
+                    "bold",
+                    "italic"
+                ]
+            )
+        val key = op.aiString("op")
+        val slides = draft.slides
+        val index = slideIndex(
+            op.aiLong("slide"),
+            slides.size + (if (key == "add_slide") 1L else 0L)
+        )
+        if (key == "add_slide") {
+            val title: Array<PptxShape> = if (op.aiString("text") == "")
+                []
+            else
+                [
+                    modifyPartnerShape(
+                        PptxShape(
+                            "",
+                            40.0,
+                            30.0,
+                            draft.width - 80.0,
+                            64.0,
+                            font = PptxFont(32.0),
+                            id = ids.shape()
+                        ),
+                        op
+                    )
+                ]
+            val slide = PptxSlide(title, name = op.aiString("name"), id = ids.slide())
+            draft = draft.{
+                slides: Array<PptxSlide>(slides.size + 1L) { j ->
+                    if (j == index) slide else slides[if (j < index) j else j - 1L]
+                }
+            }
+            continue
+        }
+        if (key == "delete_slide") {
+            draft = draft.{
+                slides: Array<PptxSlide>(slides.size - 1L) { j ->
+                    slides[if (j < index) j else j + 1L]
+                }
+            }
+            continue
+        }
+        if (key == "move_slide") {
+            val target = slideIndex(op.aiLong("to"), slides.size)
+            draft = pptxMoveSlide(draft, index, target, target > index)
+            continue
+        }
+        val page = slides[index]
+        val shapes = page.shapes
+        val next = when (key) {
+            case "notes" -> page.{notes: op.aiString("text")}
+            case "page" ->
+                page.{
+                    name: if (op.containsKey("name")) op.aiString("name") else page.name,
+                    hidden: if (op.containsKey("hidden")) op.aiBool("hidden") else page.hidden,
+                    background: op.swatch("fill", page.background),
+                    inheritBackground: if (op.containsKey("fill")) false else page.inheritBackground
+                }
+
+            case "add" -> {
+                val kind = if (op.containsKey("kind")) op.aiString("kind") else "text"
+                requireWork(
+                    kind == "text" || kind == "rect" || kind == "ellipse" || kind == "table",
+                    "请指定文本框、矩形、椭圆或表格"
+                )
+                val item = modifyPartnerShape(
+                    PptxShape("", 40.0, 110.0, kind = kind, id = ids.shape()),
+                    op
+                )
+                page.{
+                    shapes: Array<PptxShape>(shapes.size + 1L) { j ->
+                        if (j == shapes.size) item else shapes[j]
+                    }
+                }
+            }
+
+            case "delete" ->
+                pptxRemoveShapes(page, [shapes[slideIndex(op.aiLong("shape"), shapes.size)].id])
+
+            case "edit" -> {
+                val target = slideIndex(op.aiLong("shape"), shapes.size)
+                val item = modifyPartnerShape(shapes[target], op)
+                page.{
+                    shapes: Array<PptxShape>(shapes.size) { j ->
+                        if (j == target) item else shapes[j]
+                    }
+                }
+            }
+
+            else -> throw IllegalArgumentException(Some("未知幻灯片操作，请核对 op"))
+        }
+        draft = draft.{
+            slides: Array<PptxSlide>(slides.size) { j -> if (j == index) next else slides[j] }
+        }
+    }
+    val update = PresentationEdits().apply(base, PresentationPatch(base, draft)) ?:
+        throw IllegalArgumentException(Some("对象已变化或操作无效，本批没有写入，请重新读取。"))
+    return update.document
+}

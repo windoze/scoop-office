@@ -1,0 +1,176 @@
+package scoop.office.app
+
+import scoop.json.*
+import scoop.office.pptx.*
+
+private fun slideFontJSON(font: PptxFont): JsonValue = jsonObject {
+    add("font", stringValue(font.family))
+    add("size", measure(font.size))
+    add("color", stringValue(font.color))
+    add("bold", boolean(font.bold))
+    add("italic", boolean(font.italic))
+    add("underline", boolean(font.underline))
+}
+
+private fun slideFont(v: JsonValue): PptxFont = PptxFont(
+    v.decimal("size", 18.0), v.string("font", "Arial"), v.string("color", "202124"),
+    v.flag("bold"), v.flag("italic"), v.flag("underline")
+)
+
+internal fun slideRuns(items: Array<PptxParagraph>): JsonValue = listing(items) { p, _ ->
+    jsonObject {
+        add("align", stringValue(p.align))
+        add("level", integer(p.level))
+        add("bullet", stringValue(p.bullet))
+        add(
+            "runs",
+            listing(p.runs) { r, _ ->
+                jsonObject {
+                    add("text", stringValue(r.text))
+                    add("style", slideFontJSON(r.font))
+                    if (r.hyperlink != "") add("hyperlink", stringValue(r.hyperlink))
+                    if (r.field != "") {
+                        add("field", stringValue(r.field))
+                        add("fieldId", stringValue(r.fieldId))
+                    }
+                }
+            }
+        )
+    }
+}
+
+internal fun slideParagraphs(v: JsonValue): Array<PptxParagraph> {
+    val paragraphs = v.list("paragraphs")
+    return Array<PptxParagraph>(paragraphs.size) { i ->
+        val p = paragraphs[i]
+        val runs = p.list("runs")
+        PptxParagraph(
+            Array<PptxRun>(runs.size) { j ->
+                val r = runs[j]
+                PptxRun(
+                    r.string("text"),
+                    slideFont(r["style"] ?: jsonObject {}),
+                    r.string("hyperlink"),
+                    r.string("field"),
+                    r.string("fieldId")
+                )
+            },
+            p.string("align", "left"),
+            p.number("level"),
+            p.string("bullet")
+        )
+    }
+}
+
+private fun slideNumbers(v: JsonValue): Array<Double> = Array<Double>(v.size) { i ->
+    v[i].asDouble()
+}
+
+private fun slideCellData(c: PptxCell): JsonValue = jsonObject {
+    add("columns", integer(c.columns))
+    add("rows", integer(c.rows))
+    add("horizontal", boolean(c.horizontal))
+    add("vertical", boolean(c.vertical))
+    add("fill", stringValue(c.fill))
+    add("stroke", stringValue(c.stroke))
+    add("weight", measure(c.weight))
+    add("anchor", stringValue(c.anchor))
+    add("align", stringValue(c.align))
+    add("paragraphs", slideRuns(c.paragraphs))
+    add("margins", listing(c.margins) { n, _ -> measure(n) })
+    add("borders", listing(c.borders) { x, _ -> stringValue(x) })
+    add("weights", listing(c.weights) { n, _ -> measure(n) })
+}
+
+internal fun slideGridData(shape: PptxShape): JsonValue = jsonObject {
+    val grid = pptxTable(shape)
+    add("widths", listing(grid.widths) { n, _ -> measure(n) })
+    add("heights", listing(grid.heights) { n, _ -> measure(n) })
+    add("styleId", stringValue(grid.styleId))
+    add("firstRow", boolean(grid.firstRow))
+    add("lastRow", boolean(grid.lastRow))
+    add("firstCol", boolean(grid.firstCol))
+    add("lastCol", boolean(grid.lastCol))
+    add("bandRow", boolean(grid.bandRow))
+    add("bandCol", boolean(grid.bandCol))
+    add("accent", stringValue(grid.accent))
+    add(
+        "styles",
+        listing(grid.styles) { style, _ ->
+            jsonObject {
+                add("region", stringValue(style.region))
+                add("fill", stringValue(style.fill))
+                add("color", stringValue(style.color))
+                add("stroke", stringValue(style.stroke))
+                add("bold", boolean(style.bold))
+                add("italic", boolean(style.italic))
+            }
+        }
+    )
+    add("cells", listing(grid.cells) { c, _ -> slideCellData(c) })
+    add(
+        "boxes",
+        listing(pptxTableBoxes(shape)) { box, _ ->
+            jsonObject {
+                add("r", integer(box.row))
+                add("c", integer(box.column))
+                add("x", measure(box.x))
+                add("y", measure(box.y))
+                add("width", measure(box.width))
+                add("height", measure(box.height))
+                add("fill", stringValue(box.cell.fill))
+                add("stroke", stringValue(box.cell.stroke))
+                add("align", stringValue(box.cell.align))
+                add("text", stringValue(box.text))
+                add("style", slideFontJSON(box.font))
+            }
+        }
+    )
+}
+
+internal fun slideGrid(v: JsonValue): PptxTable {
+    val cells = v.list("cells")
+    val styles = v.list("styles")
+    val widths = slideNumbers(v.list("widths"))
+    val heights = slideNumbers(v.list("heights"))
+    if (widths.size ==
+        0L ||
+        heights.size ==
+        0L ||
+        widths.size *
+        heights.size !=
+        cells.size ||
+        cells.size >
+        1000000L
+    )
+        throw IllegalArgumentException(Some("无效的表格尺寸"))
+    return PptxTable(
+        widths, heights, Array<PptxCell>(cells.size) { i ->
+            val c = cells[i]
+            val colors = c.list("borders")
+            PptxCell(
+                c.number("columns", 1L), c.number("rows", 1L), c.flag("horizontal"), c
+                    .flag("vertical"),
+                c.string("fill", "auto"), c.string("stroke", "auto"), c.decimal("weight", 0.75), c
+                    .string("anchor", "t"), c.string("align"),
+                slideParagraphs(c), slideNumbers(c.list("margins")), Array<String>(colors.size) {
+                    j
+                    ->
+                    colors[j].asString()
+                }, slideNumbers(c.list("weights"))
+            )
+        }, v.string("styleId"), v.flag("firstRow"), v.flag("bandRow"), v.flag("firstCol"), v
+            .flag("lastRow"), v.flag("lastCol"), v.flag("bandCol"),
+        Array<PptxTableStyle>(styles.size) { i ->
+            val s = styles[i]
+            PptxTableStyle(
+                s.string("region"),
+                s.string("fill"),
+                s.string("color"),
+                s.string("stroke"),
+                s.flag("bold"),
+                s.flag("italic")
+            )
+        }, v.string("accent", "0A7365")
+    )
+}

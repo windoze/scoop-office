@@ -85,27 +85,71 @@ h2 { font-size:21px }
 kbd { background:#f0f3f8; padding:3px 9px; border-radius:5px; color:#3b506b }
 /* The same three accent colours follow a file into its workspace. */
 header { box-shadow:0 2px 6px #2135660a; border-color:#d8e0ef }
-.top { background:linear-gradient(110deg,color-mix(in srgb,var(--wash) 72%,white),#f9fbff); padding:12px 18px; border-bottom:1px solid var(--rule) }
-#go-home { padding:0; gap:9px }
-#go-home strong { font-size:18px; letter-spacing:-.6px }
+.top { background:linear-gradient(110deg,color-mix(in srgb,var(--wash) 72%,white),#f9fbff); padding:5px 14px; border-bottom:1px solid var(--rule) }
+#go-home { padding:0; gap:7px }
+#go-home img { width:25px; height:25px }
+@media(min-width:811px) {
+  .top > button, .top > select, .top > input { height:29px; padding-block:0; line-height:normal; font-size:13px }
+  #name { margin-inline-start:auto; text-align:center; font-size:14px; min-width:130px }
+  .top .sep, .top .space { display:none }
+  #status { margin-inline-end:auto }
+  nav { min-height:32px; gap:7px; padding-inline:13px; font-size:13px }
+  nav > button, #panel-actions button { height:28px; padding-block:0 }
+  #tabs { gap:4px }
+  #tabs button { height:32px; padding:1px 10px 0 }
+  #ribbon { min-height:42px; padding-inline:13px }
+  #ribbon button,#ribbon select,#ribbon .family-picker,
+  #panel-tools select,#panel-tools .family-picker,#panel-tools input:not([type=color]) {
+    height:29px; padding-block:0; line-height:normal
+  }
+  #ribbon select,#panel-tools select,.sheet-size { text-align-last:center }
+  footer button, footer label { height:26px; display:inline-flex; align-items:center; line-height:normal }
+  footer label { gap:5px }
+  #page { height:22px; line-height:normal }
+  footer .sep,#zoom { margin-block:0 }
+}
+@media (max-width:810px) {
+  body[data-family=text] nav { flex-wrap:wrap }
+  #tabs { flex:1 0 100%; order:1; flex-wrap:wrap; row-gap:0 }
+  #tabs button { height:31px; padding:1px 8px 0 }
+}
+aside>div { flex:none; padding:8px 9px 7px; gap:2px }
+aside>div button { padding:0 8px; height:29px; font-size:13px }
+aside>div button[aria-pressed=true] { background:var(--wash); color:var(--accent); font-weight:600 }
+#fold { padding:0; min-width:28px; color:var(--quiet) }
+#headings { background:transparent; border:none; color:#233552; border-radius:0; padding:3px 8px;
+  width:100%; flex:1; min-height:0; font-size:13px; scrollbar-width:thin }
+#headings option { padding:7px; border-radius:5px; text-overflow:ellipsis; overflow:hidden }
+#headings option:checked { background:var(--wash); color:var(--accent); font-weight:600 }
+#headings option:hover { background:#e8edf5 }
+#no-headings { color:var(--quiet); font-size:13px; line-height:1.6; margin:10px 17px }
+#headings:empty { display:none }
+#go-home strong { font-size:16px; letter-spacing:-.6px }
 #name { font-weight:580; background:transparent }
 #name:hover,#name:focus { background:white }
-#switches { background:#ffffffad; border:1px solid #dce2ee; border-radius:11px }
-#switches button { color:#53627a; padding:0 12px }
-#switches [aria-pressed=true], #mode[aria-pressed=true] { background:var(--wash); color:var(--accent); box-shadow:none }
+#mode[aria-pressed=true] { background:var(--wash); color:var(--accent); box-shadow:none }
 #status { color:var(--quiet) }
 #formats { border-color:#d8e0ee }
-#ribbon { background:white; gap:4px; border-color:#edf0f6; padding-block:10px }
+#ribbon { background:white; gap:3px; border-color:#edf0f6; padding-block:5px }
+@media (min-width:811px) and (max-width:1440px) {
+  #ribbon,.sheet-tools { gap:2px }
+  #ribbon .sep,.sheet-tools .sep { margin-inline:3px }
+  #ribbon button:not(.icon-only),.sheet-tools button:not(.icon-only) { padding-inline:6px }
+  #ribbon select { margin-inline:1px }
+  #ribbon .family-picker,#panel-tools .sheet-tools .family-picker { width:132px }
+  #ribbon .icon-only,#panel-tools .sheet-tools .icon-only { min-width:29px; width:29px }
+  body[data-family=sheet] #panel-actions span { display:none }
+}
 #ribbon button:hover, nav button:hover { background:var(--wash); color:var(--accent) }
 #fileMenu { top:96px }
 #tabs button { border-width:2px }
-body:not([data-family=text]) nav { background:white; padding-block:10px; border:none }
+body:not([data-family=text]) nav { background:white; padding-block:5px; border:none }
 main { background:#eaedf4 }
 aside { background:#f8f9fd; border-color:#d8dfec; width:194px }
 #thumbs .mini { border-radius:5px }
 #thumbs button.active .mini { box-shadow:0 3px 12px #1d52d725 }
 #paper .sheet { box-shadow:0 3px 14px #16294b14,0 0 0 1px #43507314 }
-footer { padding-block:4px }
+footer { padding-block:2px }
 @media(max-width:1180px) {
   .home-width { width:91% }
   .top strong,#status { display:none }
@@ -113,7 +157,6 @@ footer { padding-block:4px }
   #create button { padding-left:6% }
 }
 @media(max-width:930px) {
-  #switches button { padding-inline:8px }
   #create .art { width:52%; top:9% }
   #create strong { font-size:16px }
   .top { padding:9px 10px 5px }
@@ -158,4 +201,47 @@ footer { padding-block:4px }
   #print-preview>div:first-child { padding:10px; gap:4px; font-size:13px }
   #print-preview h2 { margin-right:auto; font-size:15px }
   #print-preview a { padding:0 5px }
+}
+
+.office-context-menu {
+  position:fixed; inset:auto; z-index:1100; margin:0; padding:4px;
+  min-width:min(174px,calc(100vw - 12px)); width:max-content; max-width:calc(100vw - 12px);
+  max-height:calc(100dvh - 12px); overflow:auto; overscroll-behavior:contain;
+  background:#fff; color:#19273b; border:1px solid #d1d9e5; border-radius:8px;
+  box-shadow:0 8px 28px #10234526,0 1px 4px #172c4014; outline:0;
+}
+.office-context-menu button {
+  display:flex; align-items:center; justify-content:space-between; gap:24px; width:100%;
+  min-height:28px; height:auto; padding:4px 11px; border:0; border-radius:4px;
+  color:inherit; font-size:13px; font-weight:400; background:transparent; text-align:left;
+}
+.office-context-menu button:enabled:is(:hover,:focus-visible) { color:#fff; background:#2159bb; outline:0 }
+.office-context-menu button:disabled { opacity:.42 }
+.office-context-menu kbd { margin-left:auto; padding:0; background:none; color:inherit; font:inherit; font-size:12px; opacity:.75 }
+.office-context-menu hr { height:1px; background:#e2e6ef; border:0; margin:4px 7px }
+
+/* Keep the reveal target transparent to the paper until the pointer approaches. */
+#reopen-nav {
+  display:none; position:absolute; z-index:4; top:8px; left:9px; width:32px; height:32px;
+  padding:0; align-items:center; justify-content:center; border:1px solid #cdd6e4;
+  border-radius:7px; color:#354461; background:white; box-shadow:0 2px 6px #1c33511a;
+}
+body.folded[data-family=text] #reopen-nav { display:flex }
+@media (hover:hover) and (pointer:fine) {
+  #reopen-nav:not(.near):not(:focus-visible) { opacity:0; pointer-events:none }
+}
+#reopen-nav:hover, #reopen-nav:focus-visible { color:var(--accent); background:var(--wash) }
+
+/* Retain native tracking, gestures and scroll physics on editor surfaces. */
+:is(#viewport,#thumbs,#headings,.grid-view,.sl-list,.sl-options,.sl-tabs,.sl-notes,.sl-speaker,.sl-edit) {
+  scrollbar-width:thin;
+  scrollbar-color:#aab6c9 #eef1f6;
+}
+@supports selector(::-webkit-scrollbar) {
+  :is(#viewport,#thumbs,#headings,.grid-view,.sl-list,.sl-options,.sl-tabs,.sl-notes,.sl-speaker,.sl-edit) { scrollbar-width:auto; scrollbar-color:auto }
+  :is(#viewport,#thumbs,#headings,.grid-view,.sl-list,.sl-options,.sl-tabs,.sl-notes,.sl-speaker,.sl-edit)::-webkit-scrollbar { width:12px; height:12px }
+  :is(#viewport,#thumbs,#headings,.grid-view,.sl-list,.sl-options,.sl-tabs,.sl-notes,.sl-speaker,.sl-edit)::-webkit-scrollbar-track,
+  :is(#viewport,#thumbs,#headings,.grid-view,.sl-list,.sl-options,.sl-tabs,.sl-notes,.sl-speaker,.sl-edit)::-webkit-scrollbar-corner { background:#eef1f6 }
+  :is(#viewport,#thumbs,#headings,.grid-view,.sl-list,.sl-options,.sl-tabs,.sl-notes,.sl-speaker,.sl-edit)::-webkit-scrollbar-thumb { background:#adb9cb; border:2px solid #eef1f6; border-radius:6px }
+  :is(#viewport,#thumbs,#headings,.grid-view,.sl-list,.sl-options,.sl-tabs,.sl-notes,.sl-speaker,.sl-edit)::-webkit-scrollbar-thumb:hover { background:#7788a3 }
 }

@@ -1,0 +1,168 @@
+package scoop.office.app
+
+import scoop.collections.*
+import scoop.office.xlsx.*
+import scoop.text.*
+
+private fun pivotSource(book: SheetBook, p: XlsxPivot): SheetPage {
+    for (sheet in book.pages)
+        if (sheet.info.name == p.source) return sheet
+    throw IllegalArgumentException(Some("未找到透视表数据源"))
+}
+
+private fun pivotIndex(raw: String): Long {
+    val n = raw.trim().toLongOrNone() ?: 0L
+    if (n < 1L || n > 16384L) throw IllegalArgumentException(Some("字段序号从 1 开始"))
+    return n - 1L
+}
+
+private fun pivotColumns(input: String): Array<Long> {
+    if (input.trim() == "") return []
+    val parts = input.split(',')
+    return Array<Long>(parts.size) { i -> pivotIndex(parts[i]) }
+}
+
+private fun pivotSummary(raw: String): String = when (raw.trim()) {
+    case "平均" -> "average"
+    case "平均值" -> "average"
+    case "求和" -> "sum"
+    case "计数" -> "count"
+    case "数值计数" -> "countNums"
+    case "最小" -> "min"
+    case "最大" -> "max"
+    case "乘积" -> "product"
+    else -> raw.trim()
+}
+
+internal fun SheetBook.pivotDraft(): String {
+    if (page.info.pivots.size != 1L) {
+        val n = page.selection.lastColumn - page.selection.column + 1L
+        return if (n >= 4L) "1,2 | | 3:求和,4:求和" else "1 | | " + n.toString() + ":求和"
+    }
+    val spec = page.info.pivots[0L]
+    val out = StringBuilder()
+    for (fields in [spec.rows, spec.columns]) {
+        for (i in 0L..<fields.size) {
+            if (i > 0L) out.append(',')
+            out.append((fields[i] + 1L).toString())
+        }
+        out.append(" | ")
+    }
+    val values = spec.measures
+    for (i in 0L..<values.size) {
+        if (i > 0L) out.append(',')
+        out.append((values[i].field + 1L).toString() + ":" + values[i].operation)
+    }
+    return out.toString()
+}
+
+internal fun SheetBook.designPivot(input: String) {
+    val parts = input.replace("，", ",").replace("：", ":").split('|')
+    if (parts.size != 3L)
+        throw IllegalArgumentException(Some("请输入行 | 列 | 值，例如 1,2 | 3 | 4:求和,5:平均"))
+    val rows = pivotColumns(parts[0L])
+    val cols = pivotColumns(parts[1L])
+    if (rows.size == 0L) throw IllegalArgumentException(Some("请选择至少一个行字段"))
+    val entries = parts[2L].split(',')
+    val values = Array<XlsxMeasure>(entries.size) { i ->
+        val field = entries[i].trim()
+        XlsxMeasure(
+            pivotIndex(field.substringBefore(':')),
+            if (field.contains(':')) pivotSummary(field.substringAfter(':')) else "sum"
+        )
+    }
+    val existing = page.info.pivots.size == 1L
+    val old = if (existing)
+        page.info.pivots[0L]
+    else
+        XlsxPivot("", page.info.name, page.selection, 0L, 0L)
+    val spec = old.{
+        rowField: rows[0L],
+        columnField: if (cols.size > 0L) cols[0L] else -1L,
+        valueField: values[0L].field,
+        operation: values[0L].operation,
+        rowFields: rows,
+        columnFields: cols,
+        values: values
+    }
+    pivot(if (existing) "refresh" else "sum", design = Some(spec))
+}
+
+internal fun SheetBook.slicerDraft(): String {
+    val spec = page.info.pivots[0L]
+    if (spec.slicers.size == 0L) return (spec.rowField + 1L).toString()
+    val out = StringBuilder()
+    for (i in 0L..<spec.slicers.size) {
+        if (i > 0L) out.append(" | ")
+        val slicer = spec.slicers[i]
+        out.append((slicer.field + 1L).toString())
+        for (j in 0L..<slicer.selected.size) {
+            out.append(if (j == 0L) "=" else ",")
+            out.append(slicer.selected[j])
+        }
+    }
+    return out.toString()
+}
+
+internal fun SheetBook.slicePivot(input: String) {
+    val spec = page.info.pivots[0L]
+    val sheet = pivotSource(this, spec)
+    val parts = input.replace("，", ",").split('|')
+    val slicers = Array<XlsxSlicer>(parts.size) { i ->
+        val item = parts[i].trim()
+        val field = pivotIndex(item.substringBefore('='))
+        val selected = ArrayList<String>()
+        if (item.contains('='))
+            for (member in item.substringAfter('=').split(','))
+                if (member.trim() != "") selected.add(member.trim())
+        XlsxSlicer(
+            field,
+            selected.toArray(),
+            sheet.cell(spec.range.row, spec.range.column + field)?.value ?: ""
+        )
+    }
+    pivot("refresh", design = Some(spec.{slicers: slicers}))
+}
+
+internal fun SheetBook.slicerControls(b: OfficeBand) {
+    val spec = page.info.pivots[0L]
+    b.tool("slicePivot", "切片器…", spec.slicers.size > 0L)
+    if (spec.slicers.size == 0L) return
+    b.tool("clearSlicers", "删除切片器")
+    var source: SheetPage? = None
+    for (item in pages)
+        if (item.info.name == spec.source) source = Some(item)
+    val sheet = source ?: return
+    for (i in 0L..<spec.slicers.size) {
+        val s = spec.slicers[i]
+        val prefix = "slice:" + i.toString() + ":"
+        b.tool(prefix + "all", s.caption + " · 全部", s.selected.size == 0L)
+        val choices = sheet.slicerChoices(spec, s.field)
+        for (j in 0L..<choices.size) {
+            val label = choices[j]
+            val title = if (label.charLength > 20L) label.substring(0L, 19L) + "…" else label
+            b.tool(prefix + (j + 1L).toString(), title, label in s.selected, value = label)
+        }
+        b.gap()
+    }
+}
+
+internal fun SheetBook.toggleSlicer(id: String, value: String) {
+    val spec = page.info.pivots[0L]
+    val index = id.split(':')[1L].toLong()
+    val filters = Array<XlsxSlicer>(spec.slicers.size) { i ->
+        val s = spec.slicers[i]
+        if (i != index)
+            s
+        else {
+            val selected = ArrayList<String>()
+            if (!id.endsWith(":all")) {
+                for (prior in s.selected)
+                    if (prior != value) selected.add(prior)
+                if (value !in s.selected) selected.add(value)
+            }
+            s.{selected: selected.toArray()}
+        }
+    }
+    pivot("refresh", design = Some(spec.{slicers: filters}))
+}

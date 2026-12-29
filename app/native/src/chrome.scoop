@@ -18,6 +18,7 @@ private struct OfficeFrame(
 
 internal class SuiteRoot(private val suite: Suite, scope: ComponentScope) : Component(scope) {
     private var pulse: Long by state(0L)
+    private val controls = officeControls(scope.nativeWindow)
     public override fun onMount() {
         suite.redraw = { pulse += 1L }
     }
@@ -84,12 +85,12 @@ internal class SuiteRoot(private val suite: Suite, scope: ComponentScope) : Comp
         views.add(prompt)
         val frame = element(
             OfficeFrame(suite, pulse, suite.show, suite.playing, name != ""),
-            { props, mount -> SuiteChrome(props, mount) }, views.toArray()
+            { props, mount -> SuiteChrome(props, mount, controls) }, views.toArray()
         )
         return suite
             .desktop
             .menu(
-                frame,
+                controls?.decorate(frame, suite.playing) ?: frame,
                 OfficeMenuState(
                     suite.show >= 0L, suite.show == 0L, !suite.busy &&
                         suite.prompt ==
@@ -126,13 +127,16 @@ private val examples = ["河岸街区观察笔记", "河岸街区建设清单", 
 
 private struct ActionRect(val id: String, val box: Rect, val title: String = "")
 
-private class SuiteChrome(private val props: Props<OfficeFrame>, scope: ComponentScope) :
+private class SuiteChrome(
+    private val props: Props<OfficeFrame>,
+    scope: ComponentScope,
+    private val controls: OfficeFrameControls?
+) :
     Element<Unit>(scope) {
     private val app: Suite get() = props.value.suite
     private val studio: Studio get() = app.desktop.studio
     private val actions = ArrayList<ActionRect>()
     private val icons = scope.resource { OfficeIcons() }
-    private val controls = officeControls(scope.nativeWindow)
     private val integrated: Boolean
         get() = when (controls) {
             case Some(_) -> true
@@ -165,7 +169,12 @@ private class SuiteChrome(private val props: Props<OfficeFrame>, scope: Componen
             }
             when (event) {
                 case Pointer(
-                    InputPointerEvent.Button(_, MouseButton.Left, ElementState.Pressed, val count)
+                    InputPointerEvent.Button(
+                        val pointer,
+                        MouseButton.Left,
+                        ElementState.Pressed,
+                        val count
+                    )
                 ) -> {
                     if (dest == "output") {
                         for (target in actions)
@@ -176,7 +185,7 @@ private class SuiteChrome(private val props: Props<OfficeFrame>, scope: Componen
                         ctx.consume()
                     } else if (integrated && (ctx.localPosition?.y ?: headerHeight) < headerHeight
                     ) {
-                        controls?.drag(scope.nativeWindow, count >= 2)
+                        controls?.drag(scope.nativeWindow, pointer.state, count)
                         ctx.consume()
                     }
                 }

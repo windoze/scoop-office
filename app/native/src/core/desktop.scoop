@@ -125,7 +125,7 @@ internal class WindowStart(doc: Story) : Closeable {
 }
 
 internal enum TitleMode {
-    Standard, Leading, Trailing
+    Standard, Leading, Client
 }
 
 internal class Desktop(
@@ -172,7 +172,8 @@ internal struct OfficeMenuState(
 )
 
 internal interface OfficeFrameControls {
+    public fun decorate(content: View, full: Boolean): View = content
     public fun observe(scope: ComponentScope, changed: (Double, Double) -> Unit)
-    public fun drag(window: Window, twice: Boolean)
+    public fun drag(window: Window, pointer: PointerState, count: Int)
     public fun menu(window: Window): Boolean
 }

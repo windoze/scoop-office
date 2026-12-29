@@ -5,27 +5,35 @@ import scoop.document.editor.*
 import scoop.platform.fs.Path
 import scoop.platform.system.OperatingSystem
 import scoop.platform.system.operatingSystem
+import scoop.time.Duration
 import scoop.ui.*
 import scoop.window.*
 import scoop.window.asyncio.runWithAsyncio
 import scoop.window.LogicalSize as WindowSize
 
-private class SystemFrame(private val mode: TitleMode) : OfficeFrameControls {
+private class DesktopFrame(private val mode: TitleMode) : OfficeFrameControls {
+    private val titleClicks = OfficeTitleClicks()
+    public override fun decorate(content: View, full: Boolean): View = if (mode == TitleMode.Client)
+        officeClientFrame(content, full)
+    else
+        content
+
     private fun margins(value: WindowFrameMetrics?, changed: (Double, Double) -> Unit) {
-        var left = if (mode == TitleMode.Leading) 82.0 else 0.0
-        var right = if (mode == TitleMode.Trailing) 148.0 else 0.0
+        if (mode == TitleMode.Client) {
+            changed(0.0, officeControlWidth)
+            return
+        }
+        var left = 82.0
         when (value) {
             case Some(val metrics) ->
                 for (item in metrics.systemButtons) {
                     val r = item.bounds
                     val edge = r.origin.x + r.size.width + 10.0
-                    if (mode == TitleMode.Leading && edge > left) left = edge
-                    val width = metrics.metrics.logicalSize.width - r.origin.x + 8.0
-                    if (mode == TitleMode.Trailing && width > right) right = width
+                    if (edge > left) left = edge
                 }
             case None -> Unit
         }
-        changed(left, right)
+        changed(left, 0.0)
     }
 
     public override fun observe(scope: ComponentScope, changed: (Double, Double) -> Unit) {
@@ -38,10 +46,22 @@ private class SystemFrame(private val mode: TitleMode) : OfficeFrameControls {
             }
     }
 
-    public override fun drag(window: Window, twice: Boolean) {
-        if (twice)
-            window.requestMaximized(!(window.isMaximized ?: false))
-        else if (window.frameCapabilities.beginMove) window.beginMove()
+    public override fun drag(window: Window, pointer: PointerState, count: Int) {
+        val twice = if (operatingSystem == OperatingSystem.Linux)
+            titleClicks
+                .press(
+                    pointer,
+                    count,
+                    window.interactionPreferences.doubleClickInterval ?: Duration.milliseconds(500L)
+                )
+        else
+            count >= 2
+        if (twice) {
+            if (window.performTitlebarGesture(WindowTitlebarGesture.DoubleClick) ==
+                RequestStatus.Unsupported
+            )
+                window.requestMaximized(!(window.isMaximized ?: false))
+        } else if (window.frameCapabilities.beginMove) window.beginMove()
     }
 
     public override fun menu(window: Window): Boolean {
@@ -53,7 +73,7 @@ private class SystemFrame(private val mode: TitleMode) : OfficeFrameControls {
 
 internal fun officeControls(window: Window): OfficeFrameControls? {
     val mode = officeTitle(window)
-    return if (mode == TitleMode.Standard) None else Some(SystemFrame(mode))
+    return if (mode == TitleMode.Standard) None else Some(DesktopFrame(mode))
 }
 
 internal class DocumentWindow(val window: Window, val start: WindowStart, var name: String) {
@@ -184,7 +204,7 @@ private class DocumentWindows(
                     size = WindowSize(1280.0, 840.0)
                     // The initial Metal layer has no drawable yet.
                     transparent = operatingSystem == OperatingSystem.Darwin
-                    if (active.desktopCapabilities().frame.extendedContent) officeFrame()
+                    officeFrame(active.desktopCapabilities().frame)
                 }
             )
         val doc = DocumentWindow(window, WindowStart(initial), caption)

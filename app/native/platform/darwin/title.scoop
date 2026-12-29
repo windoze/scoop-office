@@ -3,7 +3,8 @@ package scoop.office.app
 import scoop.window.*
 import scoop.window.platform.macos.*
 
-internal fun WindowAttributesBuilder.officeFrame() {
+internal fun WindowAttributesBuilder.officeFrame(capabilities: WindowFrameCapabilities) {
+    if (!capabilities.extendedContent) return
     frame = WindowFrame.System(WindowContentMode.Extended)
     macOSTitlebar {
         transparent = true

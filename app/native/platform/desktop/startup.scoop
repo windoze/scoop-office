@@ -40,8 +40,15 @@ internal class OfficeLaunch(val title: String, first: Boolean) {
 
 internal class OfficeLaunchRoot(private val launch: OfficeLaunch, scope: ComponentScope) :
     Component(scope) {
-    public override fun render(): View = launch.workspace ?:
-        component({ mount -> LaunchPanel(launch, mount) }, ViewKey.Text("launch"))
+    public override fun render(): View {
+        when (launch.workspace) {
+            case Some(val content) -> return content
+            case None -> Unit
+        }
+        val panel = component({ mount -> LaunchPanel(launch, mount) }, ViewKey.Text("launch"))
+        if (officeTitle(scope.nativeWindow) != TitleMode.Client) return panel
+        return officeClientFrame(windowDragRegion(panel), false)
+    }
 }
 
 internal fun officeLaunchIcon(): Image = Image.decode(includeBytes("icon.png"))

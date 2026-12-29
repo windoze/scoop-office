@@ -1,0 +1,155 @@
+package scoop.office.app
+
+import scoop.graphics.*
+import scoop.math.hypot
+import scoop.surface.*
+import scoop.time.Duration
+import scoop.ui.*
+import scoop.ui.component.*
+import scoop.window.*
+
+private val buttonWidth = 46.0
+
+internal val officeControlWidth = 3.0 * buttonWidth
+
+/** GTK may reset the press count when the compositor takes over a move.
+ * Retain the first title press on this window only. */
+internal class OfficeTitleClicks {
+    private var last: PointerState? = None
+
+    fun press(pointer: PointerState, count: Int, interval: Duration): Boolean {
+        val first = last
+        last = None
+        if (count >= 2) return true
+        when (first) {
+            case Some(val start) -> {
+                val elapsed = pointer.time.mark() - start.time.mark()
+                val a = start.logicalPosition
+                val b = pointer.logicalPosition
+                if (pointer.deviceId ==
+                    start.deviceId &&
+                    elapsed >=
+                    Duration.ZERO &&
+                    elapsed <=
+                    interval &&
+                    hypot(a.x - b.x, a.y - b.y) <=
+                    5.0
+                )
+                    return true
+            }
+
+            case None -> Unit
+        }
+        last = Some(pointer)
+        return false
+    }
+}
+
+/** Use the same vector glyphs and native button hit regions during startup
+ * and editing. Keep the content mounted when presentation starts or ends. */
+internal fun officeClientFrame(content: View, full: Boolean): View {
+    val views = ArrayList<View>()
+    views.add(content)
+    if (!full)
+        views
+            .add(
+                windowControls {
+                    this.followPlatform = false
+                    this.theme = Some(officeTheme)
+                    this.size = ButtonSize.Icon
+                    this.style = buttonStyle {
+                        this.surface { this.suggestedSize = Some(Size(buttonWidth, headerHeight)) }
+                    }
+                    this.semantics = { button, maximized ->
+                        val label = when (button) {
+                            case Minimize -> "最小化"
+                            case Maximize -> if (maximized) "还原" else "最大化"
+                            case Close -> "关闭窗口"
+                        }
+                        ComponentSemantics(name = Some(label))
+                    }
+                }
+            )
+    return element(full, { props, mount -> ClientFrame(props, mount) }, views.toArray())
+}
+
+private class ClientFrame(private val full: Props<Boolean>, scope: ComponentScope) :
+    Element<Unit>(scope) {
+    private val handles = ArrayList<WindowRegionHandle>()
+
+    public override fun onMount() {
+        val caps = scope.nativeWindow.frameCapabilities
+        // GTK owns the outside resize band when the platform outline is active.
+        if (caps.clientOutline || !caps.resizeHitRegions) return
+        for (edge in officeResizeEdges)
+            handles.add(scope.createWindowRegion(WindowRegionKind.Hit(WindowHitRole.Resize(edge))))
+    }
+
+    public override fun measure(context: MeasureContext, constraints: Constraints): LayoutResult<
+        Unit
+    > {
+        val content = context.measureChild(0L, constraints)
+        context.placeChild(0L, Point(0.0, 0.0))
+        if (!full.value) {
+            val size = Size(officeControlWidth, headerHeight)
+            val _ = context.measureChild(1L, Constraints.tight(size))
+            context.placeChild(1L, Point(content.size.width - size.width, 0.0))
+        }
+        return LayoutResult(content, Unit)
+    }
+
+    public override fun scene(context: SceneContext, layout: Unit) {
+        val size = context.size
+        val showEdge = !full.value &&
+            !scope.nativeWindow.isFullscreen &&
+            !(scope.nativeWindow.isMaximized ?: false) &&
+            size.width >=
+            2.0 &&
+            size.height >=
+            2.0
+        // Native hit testing takes the first match, even over the close button.
+        if (showEdge)
+            for (i in 0L..<handles.size)
+                context.place(handles[i], officeResizeBounds(officeResizeEdges[i], size))
+        context.children()
+        if (!showEdge) return
+        context
+            .draw { frame ->
+                frame
+                    .canvas
+                    .drawRect(
+                        Rect(0.5, 0.5, size.width - 1.0, size.height - 1.0),
+                        Paint(Color(0.72, 0.75, 0.8), PaintingStyle.Stroke, 1.0)
+                    )
+            }
+    }
+}
+
+internal val officeResizeEdges = [
+    WindowResizeEdge.TopLeft,
+    WindowResizeEdge.TopRight,
+    WindowResizeEdge.BottomLeft,
+    WindowResizeEdge.BottomRight,
+    WindowResizeEdge.Top,
+    WindowResizeEdge.Bottom,
+    WindowResizeEdge.Left,
+    WindowResizeEdge.Right
+]
+
+/** Logical coordinates keep the same resize margin across per-monitor DPI changes. */
+internal fun officeResizeBounds(edge: WindowResizeEdge, size: Size): Rect {
+    val x = if (size.width < 8.0) size.width * 0.5 else 4.0
+    val y = if (size.height < 8.0) size.height * 0.5 else 4.0
+    val right = size.width - x
+    val bottom = size.height - y
+    return when (edge) {
+        case TopLeft -> Rect(0.0, 0.0, x, y)
+        case TopRight -> Rect(right, 0.0, x, y)
+        case BottomLeft -> Rect(0.0, bottom, x, y)
+        case BottomRight -> Rect(right, bottom, x, y)
+        case Top -> Rect(x, 0.0, right - x, y)
+        case Bottom -> Rect(x, bottom, right - x, y)
+        case Left -> Rect(0.0, y, x, bottom - y)
+        case Right -> Rect(right, y, x, bottom - y)
+    }
+}

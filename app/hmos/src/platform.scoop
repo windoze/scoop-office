@@ -23,7 +23,7 @@ private class SystemFrame : OfficeFrameControls {
             }
     }
 
-    public override fun drag(window: Window, twice: Boolean) {}
+    public override fun drag(window: Window, pointer: PointerState, count: Int) {}
     public override fun menu(window: Window): Boolean = false
 }
 

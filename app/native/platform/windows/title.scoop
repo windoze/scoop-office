@@ -2,17 +2,16 @@ package scoop.office.app
 
 import scoop.window.*
 
-internal fun WindowAttributesBuilder.officeFrame() {
-    frame = WindowFrame.System(WindowContentMode.Extended)
+internal fun WindowAttributesBuilder.officeFrame(capabilities: WindowFrameCapabilities) {
+    // The opaque client surface can paint over DWM's extended caption.
+    // Client controls publish native button hit regions, including HTMAXBUTTON.
+    if (!capabilities.client) return
+    frame = WindowFrame.Client
+    // Keep the home logo and Open button clear of the three caption buttons.
+    constraints = WindowSizeConstraints(Some(LogicalSize(officeControlWidth + 192.0, 68.0)))
 }
 
-internal fun officeTitle(window: Window): TitleMode {
-    if (!window.frameCapabilities.extendedContent) return TitleMode.Standard
-    // DWM owns the caption buttons and handles hit testing, including Snap.
-    // Do not cover the caption when the window manager reports no safe bounds.
-    if ((window.frameMetrics?.systemButtons?.size ?: 0L) == 0L) {
-        window.setFrame(WindowFrame.System(WindowContentMode.Standard))
-        return TitleMode.Standard
-    }
-    return TitleMode.Trailing
-}
+internal fun officeTitle(window: Window): TitleMode = if (window.frameCapabilities.client)
+    TitleMode.Client
+else
+    TitleMode.Standard

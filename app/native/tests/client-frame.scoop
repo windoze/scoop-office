@@ -1,0 +1,97 @@
+package scoop.office.app
+
+import scoop.graphics.*
+import scoop.platform.system.OperatingSystem
+import scoop.platform.system.operatingSystem
+import scoop.platform.time.MonotonicTimeSource
+import scoop.test.*
+import scoop.time.Duration
+import scoop.window.*
+
+@Test
+private class ClientFrameTests {
+    private val capabilities = WindowFrameCapabilities(
+        client = true, extendedContent = false, systemResizeEdges = true,
+        beginMove = true, beginResize = true, windowMenu = true, windowRegion = false,
+        inputRegion = false, ignoreMouse = false, shadow = true, resizeHitRegions = true,
+        systemButtonHitRegions = operatingSystem == OperatingSystem.Windows,
+        clientOutline = operatingSystem == OperatingSystem.Linux
+    )
+
+    @Test fun clientFramesDoNotRequireExtendedContent() {
+        val caps = capabilities
+        val attrs = windowAttributes { this.officeFrame(caps) }
+        if (operatingSystem == OperatingSystem.Darwin) {
+            assertEquals(WindowFrame.System(WindowContentMode.Standard), attrs.frame)
+            val extended = windowAttributes { this.officeFrame(caps.{extendedContent: true}) }
+            assertEquals(WindowFrame.System(WindowContentMode.Extended), extended.frame)
+        } else {
+            assertEquals(WindowFrame.Client, attrs.frame)
+            val outline = if (operatingSystem == OperatingSystem.Linux)
+                WindowClientOutline.Platform
+            else
+                WindowClientOutline.None
+            assertEquals(outline, attrs.clientOutline)
+            if (operatingSystem == OperatingSystem.Windows) {
+                val minimum = attrs.constraints.min!!
+                assertTrue(minimum.width >= officeControlWidth + 192.0)
+                assertTrue(minimum.height >= headerHeight)
+            }
+        }
+        val fallback = windowAttributes { this.officeFrame(caps.{client: false}) }
+        assertEquals(WindowFrame.System(WindowContentMode.Standard), fallback.frame)
+        assertEquals(WindowClientOutline.None, fallback.clientOutline)
+    }
+
+    @Test fun resizeHitsStopBeforeTheCaptionButtons() {
+        val size = Size(1066.5, 643.25)
+        val unit = officeControlWidth / 3.0
+        for (edge in officeResizeEdges) {
+            val bounds = officeResizeBounds(edge, size)
+            for (n in 0L..2L) {
+                val x = size.width - (n.toDouble() + 0.5) * unit
+                assertFalse(bounds.contains(Point(x, headerHeight / 2.0)))
+            }
+        }
+        assertEquals(
+            Rect(size.width - 4.0, 0.0, 4.0, 4.0),
+            officeResizeBounds(WindowResizeEdge.TopRight, size)
+        )
+        assertEquals(
+            Rect(4.0, 0.0, size.width - 8.0, 4.0),
+            officeResizeBounds(WindowResizeEdge.Top, size)
+        )
+    }
+
+    @Test fun resizeEdgesStayInsideTinyWindows() {
+        val size = Size(5.5, 3.0)
+        for (edge in officeResizeEdges) {
+            val box = officeResizeBounds(edge, size)
+            assertTrue(box.width >= 0.0 && box.height >= 0.0)
+            assertTrue(box.x >= 0.0 && box.x + box.width <= size.width)
+            assertTrue(box.y >= 0.0 && box.y + box.height <= size.height)
+        }
+    }
+
+    @Test fun titleClicksAreLocalAndExpireAfterTheSystemInterval() {
+        val sides = ModifierSides(None, None)
+        val mods = Modifiers(false, false, false, false, false, false, sides, sides, sides, sides)
+        val now = MonotonicTimeSource.now()
+        val start = PointerState(
+            LogicalPosition(40.0, 18.0), PhysicalPosition(80.0, 36.0), 2.0, mods,
+            InputTime.Observed(now)
+        )
+        val interval = Duration.milliseconds(300L)
+        val near = start.{time: InputTime.Observed(now + Duration.milliseconds(180L))}
+        val late = start.{time: InputTime.Observed(now + Duration.milliseconds(600L))}
+        val a = OfficeTitleClicks()
+        val b = OfficeTitleClicks()
+        assertFalse(a.press(start, 1, interval))
+        assertFalse(b.press(near, 1, interval))
+        assertTrue(a.press(near, 1, interval))
+        assertFalse(a.press(near, 1, interval))
+        assertFalse(a.press(late, 1, interval))
+        assertFalse(b.press(near.{logicalPosition: LogicalPosition(140.0, 18.0)}, 1, interval))
+        assertTrue(a.press(late, 2, interval))
+    }
+}

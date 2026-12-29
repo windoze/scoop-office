@@ -2,7 +2,15 @@ package scoop.office.app
 
 import scoop.window.*
 
-// Leave the GTK frame and its content bounds untouched.
-internal fun WindowAttributesBuilder.officeFrame() {}
+internal fun WindowAttributesBuilder.officeFrame(capabilities: WindowFrameCapabilities) {
+    if (!capabilities.client) return
+    frame = WindowFrame.Client
+    // Keep GTK's outer resize band, shadow and corner clipping without its header.
+    if (capabilities.clientOutline) clientOutline = WindowClientOutline.Platform
+}
 
-internal fun officeTitle(window: Window): TitleMode = TitleMode.Standard
+// GTK can report no frame metrics until the first configure event.
+internal fun officeTitle(window: Window): TitleMode = if (window.frameCapabilities.client)
+    TitleMode.Client
+else
+    TitleMode.Standard

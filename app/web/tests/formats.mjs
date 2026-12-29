@@ -327,6 +327,14 @@ export async function checkFormats(run, base) {
       ext
     );
   }
+  // The empty title frames survive a file round trip, but their editing
+  // prompts must never become slide content.
+  const cover = slideExample(true);
+  for (const deck of [cover,open(save(cover,"pptx"),"pptx")]) {
+    assert.equal(deck.slides.length,1);
+    assert.equal(deck.slides[0].layout,"title");
+    assert.deepEqual(deck.slides[0].shapes.map(s=>[s.placeholder,s.text]),[["ctrTitle",""],["subTitle",""]]);
+  }
   // Separate from the legacy payload above, exercise the full authored deck.
   const { prepareDeck, styles } = await import(new URL("presentation.mjs", base));
   const authored = prepareDeck(slideExample());
@@ -366,7 +374,7 @@ export async function checkFormats(run, base) {
   // Media must survive an edit and a save without riding in the JSON snapshot.
   const picture =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
-  const sample = slideExample(true);
+  const sample = {width:960,height:540,slides:[{shapes:[]}]};
   sample.slides[0].shapes.push({
     kind: "picture",
     x: 10,

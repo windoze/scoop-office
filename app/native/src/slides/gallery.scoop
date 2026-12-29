@@ -1,0 +1,175 @@
+package scoop.office.app
+
+import scoop.document.editor.Studio
+import scoop.graphics.*
+import scoop.office.pptx.*
+
+private fun dashedSlot(c: Canvas, rect: Rect, dash: Double, ink: Color, stroke: Double) {
+    if (rect.width <= 0.0 || rect.height <= 0.0) return
+    val x = rect.x
+    val y = rect.y
+    val right = x + rect.width
+    val bottom = y + rect.height
+    // Imported files can contain frames many times larger than the page.
+    val length = deckClamp(dash, (rect.width + rect.height) / 1024.0, 1000000.0)
+    path {
+        var dx = x
+        while (dx < right) {
+            val end = if (dx + length > right) right else dx + length
+            moveTo(Point(dx, y))
+            lineTo(Point(end, y))
+            moveTo(Point(dx, bottom))
+            lineTo(Point(end, bottom))
+            dx += length * 1.6
+        }
+        var dy = y
+        while (dy < bottom) {
+            val end = if (dy + length > bottom) bottom else dy + length
+            moveTo(Point(x, dy))
+            lineTo(Point(x, end))
+            moveTo(Point(right, dy))
+            lineTo(Point(right, end))
+            dy += length * 1.6
+        }
+    }
+        .use { outline -> c.drawPath(outline, Paint(ink, PaintingStyle.Stroke, stroke)) }
+}
+
+// These guides are drawn over the editable canvas only. They never enter the
+// retained slide drawing used by thumbnails, print, or the slide show.
+internal fun drawSlideSlot(c: Canvas, studio: Studio, view: DeckViewport, item: PptxShape) {
+    if (!emptySlideSlot(item) || item.hidden || item.width <= 0.0 || item.height <= 0.0) return
+    val hint = slideSlotHint(item.placeholder)
+    val rise = view.slotRise(item)
+    val frame = Rect(0.0, -rise, item.width, item.height + rise)
+    val pic = item.placeholder == "pic"
+    val font = deckClamp(item.font.size, 1.0, item.width / (hint.charLength.toDouble() + 1.0))
+    val line = if (pic) item.height else deckClamp(1.42 * font, 1.0, item.height)
+    c
+        .withState { layer ->
+            layer.clipRect(view.page)
+            layer.concat(view.matrix(item))
+            dashedSlot(layer, frame, 4.0 / view.scale, Color(0.61, 0.63, 0.65), 1.0 / view.scale)
+            boxLabel(
+                layer, studio, Rect(0.0, 0.0, item.width, line), hint, font,
+                deckColor(item.font.color), left = item.align == "left"
+            )
+        }
+}
+
+internal class SlideGallery(size: Size, top: Double, anchor: Rect, val inserting: Boolean) {
+    private val width = deckClamp(size.width - 12.0, 1.0, 468.0)
+    private val cellWidth = (width - 12.0) / 3.0
+    private val cellHeight = deckClamp(
+        (size.height - top - 48.0) / 4.0, 1.0,
+        (cellWidth - 16.0) * 0.5625 + 33.0
+    )
+    val box = Rect(
+        deckClamp(anchor.x, 6.0, size.width - width - 6.0), top + 2.0,
+        width, 36.0 + cellHeight * 4.0
+    )
+    fun cell(index: Long): Rect = Rect(
+        box.x + 6.0 + (index % 3L).toDouble() * cellWidth,
+        box.y + 29.0 + (index / 3L).toDouble() * cellHeight,
+        cellWidth, cellHeight
+    )
+    fun hit(point: Point): Long {
+        for (i in 0L..<officeSlideLayouts.size)
+            if (cell(i).contains(point)) return i
+        return -1L
+    }
+    fun paint(c: Canvas, studio: Studio, doc: DeckSession, focus: Long) {
+        c
+            .drawRoundRect(
+                Rect(box.x - 1.0, box.y + 2.0, box.width + 2.0, box.height + 2.0),
+                9.0, 9.0, Paint(Color(0.06, 0.1, 0.14, 0.14))
+            )
+        c.drawRoundRect(box, 8.0, 8.0, Paint(Color.White))
+        c.drawRoundRect(box, 8.0, 8.0, Paint(deckEdge, PaintingStyle.Stroke))
+        boxLabel(
+            c, studio, Rect(box.x + 6.0, box.y, box.width - 12.0, 29.0),
+            doc.deck.theme.name + " 主题", 13.0, deckInk, true, true
+        )
+        for (i in 0L..<officeSlideLayouts.size) {
+            val kind = officeSlideLayouts[i]
+            val selected = !inserting && kind == doc.current.layout
+            val active = i == focus
+            val cell = cell(i)
+            if (active || selected)
+                c
+                    .drawRoundRect(
+                        cell,
+                        5.0,
+                        5.0,
+                        Paint(if (active) deckSoft else Color(0.95, 0.96, 0.97))
+                    )
+            val h = deckClamp(cell.height - 33.0, 0.0, (cell.width - 16.0) * 0.5625)
+            val w = h / 0.5625
+            val x = cell.x + (cell.width - w) * 0.5
+            val y = cell.y + 6.0
+            if (h > 1.0) {
+                val thumbnail = Rect(x, y, w, h)
+                c.drawRect(thumbnail, Paint(Color.White))
+                c
+                    .drawRect(
+                        thumbnail,
+                        Paint(
+                            if (active || selected) deckAccent else deckEdge,
+                            PaintingStyle.Stroke, if (active) 1.4 else 1.0
+                        )
+                    )
+                for (slot in officeSlideSlots(kind)) {
+                    val r = Rect(x + slot.x * w, y + slot.y * h, slot.width * w, slot.height * h)
+                    dashedSlot(c, r, 2.6, deckMuted, 0.8)
+                    if (r.height >= 14.0 && r.width >= 18.0) {
+                        val cx = r.x + r.width * 0.5
+                        val cy = r.y + r.height * 0.5
+                        if (slot.role == "pic") {
+                            c
+                                .drawRoundRect(
+                                    Rect(cx - 6.0, cy - 5.0, 12.0, 10.0), 1.0, 1.0,
+                                    Paint(deckMuted, PaintingStyle.Stroke)
+                                )
+                            c
+                                .drawLine(
+                                    Point(cx - 5.0, cy + 4.0),
+                                    Point(cx + 1.0, cy - 1.0),
+                                    Paint(deckMuted)
+                                )
+                            c
+                                .drawLine(
+                                    Point(cx + 1.0, cy - 1.0),
+                                    Point(cx + 6.0, cy + 3.0),
+                                    Paint(deckMuted)
+                                )
+                            c.drawRect(Rect(cx - 4.0, cy - 3.0, 2.0, 2.0), Paint(deckMuted))
+                        } else if (slot.role == "obj") {
+                            for (j in 0L..<6L)
+                                c
+                                    .drawRect(
+                                        Rect(
+                                            cx - 7.0 + 5.0 * (j % 3L).toDouble(),
+                                            cy - 4.5 + 5.0 * (j / 3L).toDouble(), 3.5, 3.5
+                                        ),
+                                        Paint(deckMuted)
+                                    )
+                        } else if (slot.rotation != 0.0) {
+                            val height = r.height * 0.48
+                            for (x in [cx - 3.0, cx + 1.0])
+                                c
+                                    .drawRect(
+                                        Rect(x, cy - height * 0.5, 1.6, height),
+                                        Paint(deckMuted)
+                                    )
+                        }
+                    }
+                }
+            }
+            boxLabel(
+                c, studio, Rect(cell.x, cell.y + cell.height - 25.0, cell.width, 22.0),
+                officeSlideLayoutName(kind), if (cell.width < 112.0) 11.0 else 12.0,
+                if (active || selected) deckAccent else deckInk, active || selected
+            )
+        }
+    }
+}

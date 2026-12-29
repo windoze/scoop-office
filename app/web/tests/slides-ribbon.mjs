@@ -1,7 +1,107 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
+async function slideLayouts(page,url) {
+  await page.goto(url);
+  await page.click("[data-new=slide]");
+  const frame = page.locator(".sl-frame");
+  const hints = frame.locator(".sl-hint");
+  await hints.first().waitFor();
+  assert.deepEqual(await hints.allTextContents(),["单击此处添加标题","单击此处添加副标题"]);
+  assert.equal(await page.locator(".sl-mini .sl-hint").count(),0);
+  const port = await page.evaluateHandle(async () => {
+    const entry = document.querySelector('script[src$="/editor.mjs"]').src;
+    return (await import(entry)).connectPresentation({actor:"observer",instance:"layouts"},{});
+  });
+  const deck = () => port.evaluate(p => p.snapshot().document);
+  const last = async () => (await deck()).slides.at(-1);
+  assert.equal((await deck()).slides.length,1);
+  assert.equal((await last()).layout,"title");
+  assert.deepEqual((await last()).shapes.map(s=>[s.placeholder,s.text]),[["ctrTitle",""],["subTitle",""]]);
+  await page.keyboard.press("Control+m");
+  assert.equal((await last()).layout,"obj");
+  await page.click("#panel-undo");
+  assert.equal((await deck()).slides.length,1);
+  // The clickable empty header extends above the first line of actual text.
+  await hints.first().click({position:{x:12,y:12}});
+  const field = frame.locator(".sl-edit");
+  assert.equal(await field.inputValue(),"");
+  await field.fill("季度分享");
+  await field.press("Escape");
+  assert.equal((await last()).shapes[0].text,"季度分享");
+  await page.click("#panel-undo");
+  assert.equal(await hints.count(),2);
+  await page.click("#panel-redo");
+  await hints.first().press("Enter");
+  assert.equal(await field.inputValue(),"");
+  await field.press("Escape");
+  await page.click(".sl-play");
+  await page.locator(".sl-playing").waitFor();
+  assert.equal(await hints.count(),0);
+  await page.keyboard.press("Escape");
+  await page.locator(".sl-playing").waitFor({state:"detached"});
+  assert.equal(await hints.count(),1);
+  await page.locator(".sl-stage").press("Control+m");
+  assert.equal((await last()).layout,"obj");
+  assert.deepEqual((await last()).shapes.map(s=>s.placeholder),["title","obj"]);
+  const layouts = [
+    ["标题幻灯片","title",2],["标题和内容","obj",2],["节标题","secHead",2],
+    ["两栏内容","twoObj",3],["比较","twoTxTwoObj",5],["仅标题","titleOnly",1],
+    ["空白","blank",0],["内容与标题","objTx",3],["图片与标题","picTx",3],
+    ["标题和竖排文字","vertTx",2],["竖排标题与文本","vertTitleAndTx",2]
+  ];
+  const toggle = page.getByRole("button",{name:"选择新建幻灯片版式"});
+  const menu = page.getByRole("menu",{name:"新建幻灯片版式"});
+  await toggle.press("ArrowDown");
+  assert.deepEqual(await menu.getByRole("menuitem").allTextContents(),layouts.map(([label])=>label));
+  await page.keyboard.press("ArrowDown");
+  assert.equal(await menu.locator(":focus").textContent(),"两栏内容");
+  await page.keyboard.press("Escape");
+  await menu.waitFor({state:"hidden"});
+  assert.equal((await deck()).slides.length,2);
+  for (const [label,kind,count] of layouts) {
+    await toggle.click();
+    const choice = menu.getByRole("menuitem",{name:label,exact:true});
+    assert.equal(await choice.locator(".sl-layout-box").count(),count);
+    await choice.click();
+    const slide = await last();
+    assert.equal(slide.layout,kind);
+    assert.equal(slide.shapes.length,count);
+    assert.equal(await hints.count(),count);
+    assert(slide.shapes.every((s,i)=>s.text==="" && s.placeholderIndex===i));
+    if (kind === "vertTx") assert.deepEqual(slide.shapes.map(s=>s.rotation),[0,90]);
+    if (kind === "vertTitleAndTx") assert.deepEqual(slide.shapes.map(s=>s.rotation),[90,90]);
+    if (kind !== "picTx") continue;
+    const file = page.waitForEvent("filechooser");
+    await frame.locator(".sl-picture-hint").click();
+    await (await file).setFiles({name:"示意图.png",mimeType:"image/png",
+      buffer:await readFile(new URL("../../../packaging/icon.png",import.meta.url))});
+    await frame.locator(".sl-selected img").waitFor();
+    assert.deepEqual((await last()).shapes.map(s=>s.kind),["text","text","picture"]);
+    await page.click("#panel-undo");
+    assert.equal(await frame.locator(".sl-picture-hint").count(),1);
+    await page.click("#panel-redo");
+    await frame.locator("img").waitFor();
+  }
+  const slides = (await deck()).slides;
+  assert.equal(new Set(slides.map(s=>s.uid)).size,layouts.length+2);
+  await page.locator(".sl-tabs").getByText("设计",{exact:true}).click();
+  for (const [name] of layouts) assert.equal(await page.locator(".sl-options").getByText(name,{exact:true}).count(),1);
+  await page.locator(".sl-options").getByText("标题幻灯片",{exact:true}).click();
+  const cover = await last();
+  assert.deepEqual(cover.shapes.map(s=>s.rotation),[0,0]);
+  assert.deepEqual(cover.shapes.map(s=>s.size),slides[0].shapes.map(s=>s.size));
+  assert(!JSON.stringify(await deck()).includes("单击此处添加"));
+  await page.click("#mode");
+  assert.equal(await hints.count(),0);
+  await page.click("#mode");
+  assert.equal(await hints.count(),2);
+  await page.evaluate(() => { window.onbeforeunload = null; });
+  console.log("Presentation cover, layout gallery, placeholders, picture replacement and playback passed");
+}
+
 export async function slidesRibbon(page, url) {
+  await slideLayouts(page,url);
   await page.goto(url + "?app=slide");
   await page.locator(".sl-frame .sl-object").first().waitFor();
   const port = await page.evaluateHandle(async () => {
@@ -23,6 +123,7 @@ export async function slidesRibbon(page, url) {
   const n = original.slides.length;
   await top("新建幻灯片");
   assert.equal((await doc()).slides.length, n+1);
+  assert.equal((await doc()).slides[1].layout,"obj");
   await top("复制当前幻灯片");
   let pages = (await doc()).slides;
   assert.equal(pages.length, n+2);

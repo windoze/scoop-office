@@ -224,8 +224,13 @@ private fun presentationPlan(
     data: JsonValue
 ): JsonValue {
     val page = data.number("page")
-    val slide = deck.slides[page]
     val command = data.string("command")
+    if (command == "newSlide") {
+        val section = if (deck.slides.size == 0L) PptxSection() else deck.slides[page].section
+        val added = newOfficeSlide(deck, section, data.string("kind"), identifiers)
+        return slideData(deck.{slides: [added]}, projection = true)["slides"]!![0L]
+    }
+    val slide = deck.slides[page]
     val mode = data.string("mode")
     val value = data.string("value")
     val uid = data.number("uid")
@@ -343,6 +348,7 @@ internal fun presentationEdit(data: JsonValue): JsonValue {
     val action = data.string("action")
     val session = data.string("session")
     when (action) {
+        case "cover" -> return slideData(newOfficePresentation(), projection = true)
         case "styles" ->
             return jsonObject {
                 add(
@@ -359,6 +365,30 @@ internal fun presentationEdit(data: JsonValue): JsonValue {
                     jsonObject {
                         for (kind in officeSlideLayouts)
                             add(kind, stringValue(officeSlideLayoutName(kind)))
+                    }
+                )
+                add(
+                    "layoutSlots",
+                    jsonObject {
+                        for (kind in officeSlideLayouts)
+                            add(
+                                kind,
+                                listing(officeSlideSlots(kind)) { slot, index ->
+                                    jsonObject {
+                                        add("role", stringValue(slot.role))
+                                        add("index", integer(index))
+                                        add("x", measure(slot.x))
+                                        add("y", measure(slot.y))
+                                        add("width", measure(slot.width))
+                                        add("height", measure(slot.height))
+                                        add("rise", measure(slot.rise))
+                                        add("size", measure(slot.size))
+                                        add("align", stringValue(slot.align))
+                                        add("rotation", measure(slot.rotation))
+                                        add("hint", stringValue(slot.hint))
+                                    }
+                                }
+                            )
                     }
                 )
             }

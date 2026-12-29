@@ -197,8 +197,20 @@ internal fun drawSlides(
                         case Some(val item) -> selectionFrame(stage, view, item)
                         case None -> Unit
                     }
-                } else
+                } else {
                     art.paint(stage, doc.deck, doc.page, page, doc.selected, drag)
+                    if (doc.editable)
+                        for (i in 0L..<doc.current.shapes.size) {
+                            if (field == "shape" && doc.selected == i) continue
+                            val item = doc.current.shapes[i]
+                            drawSlideSlot(
+                                stage,
+                                studio,
+                                view,
+                                if (doc.selected == i) drag ?: item else item
+                            )
+                        }
+                }
                 if (!view.templateView && doc.editable && doc.selected >= 0L && field != "shape")
                     for (i in 0L..<doc.current.shapes.size) {
                         val target = doc.current.shapes[i]

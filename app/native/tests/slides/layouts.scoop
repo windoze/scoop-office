@@ -1,0 +1,115 @@
+package scoop.office.app
+
+import scoop.graphics.*
+import scoop.office.editing.pptxEditLabel
+import scoop.office.pptx.*
+import scoop.test.*
+
+@Test
+private class SlideLayouts {
+    @Test fun coverHintsAreNotDocumentContent() {
+        val doc = DeckSession(newOfficePresentation())
+        assertFalse(doc.history.isDirty)
+        assertEquals("title", doc.current.layout)
+        assertEquals(2L, doc.current.shapes.size)
+        val title = doc.current.shapes[0L]
+        val sub = doc.current.shapes[1L]
+        assertEquals("ctrTitle", title.placeholder)
+        assertEquals("subTitle", sub.placeholder)
+        assertTrue(title.font.size > sub.font.size && title.align == "center")
+        for (w in [600.0, 1120.0]) {
+            val view = DeckViewport(Size(w, 680.0), doc, true, 0.0, true, "", "")
+            val r = view.page
+            fun hit(x: Double, y: Double): Long = view
+                .shapeAt(Point(r.x + x * r.width, r.y + y * r.height))
+            assertEquals(0L, hit(0.5, 0.17))
+            assertEquals(0L, hit(0.5, 0.48))
+            assertEquals(1L, hit(0.5, 0.56))
+            assertEquals(-1L, hit(0.07, 0.4))
+        }
+        val saved = readPptx(writePptx(doc.deck))
+        for (shape in saved.slides[0L].shapes)
+            assertEquals("", shape.text)
+        doc.select(0L)
+        doc.updateShape(pptxEditLabel(title, "开场"))
+        doc.layout("blank")
+        assertEquals(1L, doc.current.shapes.size)
+        assertEquals("开场", doc.shape!!.text)
+        assertEquals("", doc.shape!!.placeholder)
+        doc.undo()
+        assertEquals(2L, doc.current.shapes.size)
+        assertEquals("开场", doc.current.shapes[0L].text)
+    }
+
+    @Test fun galleryUsesActualSlideGeometryAndOneUndoEntry() {
+        val doc = DeckSession(newOfficePresentation())
+        assertEquals(11L, officeSlideLayouts.size)
+        for (size in [Size(450.0, 490.0), Size(1320.0, 900.0)]) {
+            val view = DeckViewport(size, doc, true, 0.0, true, "", "", galleryMode = "addMenu")
+            val menu = view.gallery!!
+            assertTrue(menu.box.x >= 0.0 && menu.box.x + menu.box.width <= size.width)
+            assertTrue(menu.box.y + menu.box.height <= size.height)
+            for (i in 0L..<officeSlideLayouts.size) {
+                val rect = menu.cell(i)
+                val center = Point(rect.x + rect.width * 0.5, rect.y + rect.height * 0.5)
+                assertEquals(i, menu.hit(center))
+                assertTrue(view.dropPoint(center) == None)
+            }
+        }
+        val expected = [2L, 2L, 2L, 3L, 5L, 1L, 0L, 3L, 3L, 2L, 2L]
+        for (i in 0L..<officeSlideLayouts.size) {
+            val kind = officeSlideLayouts[i]
+            doc.insertPage(layout = kind)
+            assertEquals(kind, doc.current.layout)
+            assertEquals(expected[i], doc.current.shapes.size)
+            val slots = officeSlideSlots(kind)
+            for (s in doc.current.shapes) {
+                val spec = slots[s.placeholderIndex]
+                assertEquals(spec.role, s.placeholder)
+                assertEquals(spec.rotation, s.rotation)
+                assertEquals("", s.text)
+                assertTrue(s.id > 0L)
+            }
+            val id = doc.current.id
+            doc.undo()
+            assertEquals(i + 1L, doc.count)
+            doc.redo()
+            assertEquals(id, doc.current.id)
+        }
+        val reopened = readPptx(writePptx(doc.deck))
+        for (i in 0L..<officeSlideLayouts.size) {
+            val slide = reopened.slides[i + 1L]
+            assertEquals(officeSlideLayouts[i], slide.layout)
+            assertEquals(expected[i], slide.shapes.size)
+        }
+        doc.insertPage()
+        assertEquals("obj", doc.current.layout)
+    }
+
+    @Test fun layoutKeepsAFilledSubtitleInTheBodyWhenTitleIsEmpty() {
+        val doc = DeckSession(newOfficePresentation())
+        doc.select(1L)
+        doc.updateShape(pptxEditLabel(doc.shape!!, "项目背景"))
+        doc.layout("obj")
+        assertEquals("obj", doc.shape!!.placeholder)
+        assertEquals("项目背景", doc.shape!!.text)
+        assertEquals("title", doc.current.shapes[0L].placeholder)
+        assertEquals("", doc.current.shapes[0L].text)
+    }
+
+    @Test fun pictureSlotPreservesAspectRatioIdentityAndUndo() {
+        val doc = DeckSession(newOfficePresentation())
+        doc.insertPage(layout = "picTx")
+        doc.select(2L)
+        val slot = doc.shape!!
+        doc.fillPictureSlot(slot, PptxShape(width = 120.0, height = 40.0, kind = "picture"))
+        val picture = doc.shape!!
+        assertEquals(slot.id, picture.id)
+        assertEquals("picture", picture.kind)
+        assertTrue(picture.width <= slot.width + 0.01 && picture.height <= slot.height)
+        assertTrue(picture.width / picture.height > 2.99 && picture.width / picture.height < 3.01)
+        assertEquals(3L, doc.current.shapes.size)
+        doc.undo()
+        assertTrue(emptySlideSlot(doc.shape!!))
+    }
+}

@@ -77,6 +77,10 @@ export async function slidesContext(page, url) {
 
   await right(thumb(0));
   await item("新建幻灯片");
+  assert.equal((await current()).layout,"obj");
+  assert.deepEqual((await objects()).map(s=>s.placeholder),["title","obj"]);
+  await tab("设计");
+  await page.locator(".sl-options").getByRole("button",{name:"空白",exact:true}).click();
   assert.equal((await objects()).length,0);
   await blank();
   assert(await option("全选对象").isDisabled());

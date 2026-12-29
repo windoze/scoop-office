@@ -63,7 +63,8 @@ internal class DeckViewport(
     field: String,
     private val tab: Long = 0L,
     outline: SlideOutline = SlideOutline(),
-    scrollbarWidth: Double = 0.0
+    scrollbarWidth: Double = 0.0,
+    private val galleryMode: String = ""
 ) {
     private val pageWidth = deckClamp(doc.deck.width, 1.0, 1000000.0)
     private val pageHeight = deckClamp(doc.deck.height, 1.0, 1000000.0)
@@ -77,6 +78,11 @@ internal class DeckViewport(
     val templateView = tab == 10L && doc.editable && doc.inspector.template?.id != None
     private val controls = ArrayList<SlideButton>()
     val band = OfficeBand(size.width, deckAccent, deckSoft)
+    private fun addPageTools() {
+        band.tool("add", "新建页", kind = "primary")
+        band.tool("addMenu", "▾", galleryMode == "addMenu")
+        band.tool("layoutMenu", "版式 ▾", galleryMode == "layoutMenu", doc.count > 0L)
+    }
     private fun toolbar(): Double {
         if (doc.playing) return 0.0
         if (!doc.editable) {
@@ -102,7 +108,7 @@ internal class DeckViewport(
                 band.tool("undo", "撤销", enabled = doc.history.canUndo)
                 band.tool("redo", "重做", enabled = doc.history.canRedo)
                 band.gap()
-                band.tool("add", "新建页", kind = "primary")
+                addPageTools()
                 band.tool("duplicate", "复制页", enabled = doc.count > 0L)
                 band.gap()
                 band
@@ -155,7 +161,7 @@ internal class DeckViewport(
                 band.tool("line", "线条")
                 band.gap()
                 band.tool("paste", "粘贴", enabled = doc.count > 0L)
-                band.tool("add", "新建幻灯片")
+                addPageTools()
             }
 
             case 2L -> {
@@ -197,7 +203,7 @@ internal class DeckViewport(
                 band.tool("section-down", "下移节", enabled = grouped)
                 band.tool("section-remove", "移除节", enabled = grouped)
                 band.gap()
-                band.tool("add", "新建幻灯片", kind = "primary")
+                addPageTools()
                 band.tool("duplicate", "复制页", enabled = doc.count > 0L)
                 band.tool("remove", "删除页", enabled = doc.count > 1L)
                 band.gap()
@@ -218,6 +224,7 @@ internal class DeckViewport(
                     band.tool("theme-" + n, n, doc.deck.theme.name == n)
                 band.gap()
                 val k = doc.current.layout
+                band.tool("layoutMenu", "版式 ▾", galleryMode == "layoutMenu", doc.count > 0L)
                 band.tool("layout-title", "标题页", k == "title")
                 band.tool("layout-obj", "标题和内容", k == "obj")
                 band.tool("layout-twoObj", "两栏", k == "twoObj")
@@ -377,6 +384,10 @@ internal class DeckViewport(
         return ribbonHeight
     }
     val top = toolbar()
+    val gallery = if (doc.editable && (galleryMode == "addMenu" || galleryMode == "layoutMenu"))
+        Some(SlideGallery(size, top, band.position(galleryMode), galleryMode == "addMenu"))
+    else
+        None
     val notes = Rect(rail, footer - notesHeight, extent(size.width - rail), notesHeight)
     val noteBody = if (doc.playing && doc.show.notes && !doc.show.blackout)
         Rect(24.0, size.height - 44.0, extent(size.width - 40.0), 38.0)
@@ -456,11 +467,22 @@ internal class DeckViewport(
             0L ||
             !stage.contains(p) ||
             !page.contains(p) ||
+            gallery?.box?.contains(p) ==
+            Some(true) ||
             paletteBox?.contains(p) ==
             Some(true)
         )
             return None
         return Some(local(p))
+    }
+    fun slotRise(item: PptxShape): Double {
+        if (!doc.editable || templateView || !emptySlideSlot(item)) return 0.0
+        val kind = doc.current.layout
+        if (kind != "title" && kind != "secHead") return 0.0
+        val slot = officeSlideSlots(kind)[0L]
+        if (item.placeholder != slot.role || item.placeholderIndex != 0L || item.rotation != 0.0)
+            return 0.0
+        return deckClamp(slot.rise * pageHeight, 0.0, extent(item.y))
     }
     fun shapeAt(p: Point): Long {
         if (!page.contains(p)) return -1L
@@ -473,11 +495,12 @@ internal class DeckViewport(
             if (shape.hidden) continue
             val local = shapeMatrix(shape).inverse()?.map(pt) ?: continue
             val margin = if (shape.kind == "line") 4.0 / scale else 0.0
+            val rise = slotRise(shape)
             val hit = Rect(
                 -margin,
-                -margin,
+                -margin - rise,
                 extent(shape.width) + 2.0 * margin,
-                extent(shape.height) + 2.0 * margin
+                extent(shape.height) + 2.0 * margin + rise
             )
             if (!hit.contains(local)) continue
             if (shape.kind == "ellipse") {

@@ -158,6 +158,8 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
     private var drops: DropArea? = None
     private var preview: PptxShape? = None
     private var palette = ""
+    private var galleryMode = ""
+    private var galleryFocus = -1L
     private var hover = ""
     private var field = ""
     private val ribbon = OfficeRibbon(scope)
@@ -172,7 +174,12 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
             if (ctx.phase == RoutedPhase.Notification) {
                 when (event) {
                     case Pointer(InputPointerEvent.Cancelled(_, _)) -> abortDrag()
-                    case FocusChanged(false) -> abortDrag()
+
+                    case FocusChanged(false) -> {
+                        galleryMode = ""
+                        abortDrag()
+                    }
+
                     else -> Unit
                 }
             } else if (ctx.phase == RoutedPhase.Capture && field != "" && !input.isComposing) {
@@ -183,6 +190,7 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
         .resource { TextEditHost(scope, input, TextEditAppearance(scope.defaultFonts)) }
     private val semantic = scope.semantics(SemanticRole.TextField)
     private fun commitDraft() {
+        galleryMode = ""
         if (field != "") finish()
         thumbnail = None
         endDrag()
@@ -271,6 +279,7 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
             notesPage = -1L
             field = ""
             palette = ""
+            galleryMode = ""
             ribbon.reset()
             gesture = None
             thumbnail = None
@@ -280,6 +289,7 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
             reveal = true
         } else if (delivery != pane.delivery) {
             delivery = pane.delivery
+            galleryMode = ""
             art.clear()
             reveal = true
             // Keep the IME and selection when the active target survived.
@@ -464,6 +474,10 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
             doc.current.notes
         else {
             val item = doc.shape ?: return
+            if (kind == "shape" && emptySlideSlot(item) && item.placeholder == "pic") {
+                pickPicture(Some(item))
+                return
+            }
             if (!pptxCanEditLabel(item)) return
             originalSize = item.font.size
             if (kind == "size") item.font.size.toString() else item.text
@@ -481,7 +495,7 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
         focusField = true
         repaint()
     }
-    private fun pickPicture() {
+    private fun pickPicture(slot: PptxShape? = None) {
         if (!doc.editable) return
         val point = doc.history.currentPoint
         val index = doc.page
@@ -495,7 +509,11 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
                     doc.page
                 ) {
                     try {
-                        doc.add(slidePicture(doc.deck, bytes))
+                        val image = slidePicture(doc.deck, bytes)
+                        when (slot) {
+                            case Some(val target) -> doc.fillPictureSlot(target, image)
+                            case None -> doc.add(image)
+                        }
                         repaint()
                     } catch (error: Exception) {
                         bridge.notify(error.message ?: "无法打开图片")
@@ -505,6 +523,18 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
     }
     private fun choose(item: BarItem) {
         if (!doc.editable) return
+        val previous = galleryMode
+        galleryMode = ""
+        if (item.id == "addMenu" || item.id == "layoutMenu") {
+            finish()
+            if (previous != item.id) {
+                area.requestFocus()
+                galleryMode = item.id
+                galleryFocus = -1L
+            }
+            repaint()
+            return
+        }
         if (item.tab >= 0L) {
             finish()
             palette = ""
@@ -524,6 +554,7 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
     }
     private fun action(id: String) {
         finish()
+        galleryMode = ""
         palette = ""
         if (id.startsWith("inspect-") || id.startsWith("property-")) {
             val command = id.substringAfter('-')
@@ -728,10 +759,27 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
         }
         return true
     }
+    private fun applyGallery(index: Long) {
+        val insert = galleryMode == "addMenu"
+        galleryMode = ""
+        if (index >= 0L && index < officeSlideLayouts.size && doc.editable) {
+            val kind = officeSlideLayouts[index]
+            if (insert) {
+                doc.insertPage(layout = kind)
+                reveal = true
+            } else
+                doc.layout(kind)
+        }
+        repaint()
+    }
     private fun press(view: DeckViewport, p: Point, times: Int, extend: Boolean) {
         abortDrag()
         area.requestFocus()
         focusStage = false
+        if (galleryMode != "") {
+            applyGallery(view.gallery?.hit(p) ?: -1L)
+            return
+        }
         if (doc.playing) {
             if (doc.show.blackout) {
                 doc.show.toggleBlack();
@@ -793,7 +841,9 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
                         val point = shapeMatrix(shape).inverse()?.map(view.local(p)) ?: return
                         doc.inspector.selectCell(shape, point.x, point.y)
                     }
-                    if (times >= 2 && !resize) {
+                    if (!resize && emptySlideSlot(shape)) {
+                        begin("shape")
+                    } else if (times >= 2 && !resize) {
                         if (shape.kind == "chart" && shape.chart?.kind != None)
                             action("property-chart.data")
                         else
@@ -811,6 +861,10 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
         if (doc.playing || (field != "" && input.isComposing)) return false
         if (!view.stage.contains(at) && !view.strip.contains(at) && !view.notes.contains(at))
             return false
+        if (galleryMode != "") {
+            applyGallery(-1L)
+            return true
+        }
         if (view.paletteBox?.contains(at) == Some(true)) return false
         abortDrag()
         if (field != "") finish()
@@ -872,6 +926,14 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
             }
 
             case None -> {
+                if (galleryMode != "") {
+                    val cell = view.gallery?.hit(p) ?: -1L
+                    if (galleryFocus != cell) {
+                        galleryFocus = cell
+                        scope.requestFrame()
+                    }
+                    return
+                }
                 var hit = ""
                 for (b in view.buttons)
                     if (b.rect.contains(p)) hit = b.command
@@ -961,6 +1023,29 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
     }
     private fun keyDown(key: KeyEvent): Boolean {
         if (key.state != ElementState.Pressed || key.synthetic) return false
+        if (galleryMode != "") {
+            val delta = when (key.logicalKey) {
+                case Named(NamedKey.Escape) -> {
+                    applyGallery(-1L);
+                    return true
+                }
+
+                case Named(NamedKey.Enter) -> {
+                    applyGallery(galleryFocus);
+                    return true
+                }
+
+                case Named(NamedKey.ArrowRight) -> 1L
+                case Named(NamedKey.ArrowLeft) -> -1L
+                case Named(NamedKey.ArrowDown) -> 3L
+                case Named(NamedKey.ArrowUp) -> -3L
+                else -> return true
+            }
+            val count = officeSlideLayouts.size
+            galleryFocus = if (galleryFocus < 0L) 0L else (galleryFocus + delta + count) % count
+            scope.requestFrame()
+            return true
+        }
         if (thumbnail?.origin != None) {
             abortDrag()
             if (key.logicalKey == LogicalKey.Named(NamedKey.Escape)) return true
@@ -1143,7 +1228,8 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
             field,
             ribbon.tab,
             pane.outline,
-            pane.stripScroll.gutter
+            pane.stripScroll.gutter,
+            galleryMode
         )
         fun place(index: Long, box: Rect) {
             val inner = if (box.width > 0.0 && box.height > 0.0) box.size else Size(0.0, 0.0)
@@ -1262,6 +1348,11 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
         context.children()
         if (doc.editable)
             ribbon.scene(context, view.band, bridge.studio, area) { item -> choose(item) }
+        when (view.gallery) {
+            case Some(val menu) ->
+                context.draw { paint -> menu.paint(paint.canvas, bridge.studio, doc, galleryFocus) }
+            case None -> Unit
+        }
         if (doc.playing && doc.show.running) {
             context
                 .onFrameComplete { result ->

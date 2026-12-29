@@ -6,7 +6,19 @@ import scoop.office.editing.pptxCanEditLabel
 
 internal val officeSlideThemes = ["Scoop", "海岸", "夜幕", "暖纸"]
 
-internal val officeSlideLayouts = ["title", "obj", "twoObj", "titleOnly", "blank"]
+internal val officeSlideLayouts = [
+    "title",
+    "obj",
+    "secHead",
+    "twoObj",
+    "twoTxTwoObj",
+    "titleOnly",
+    "blank",
+    "objTx",
+    "picTx",
+    "vertTx",
+    "vertTitleAndTx"
+]
 
 internal fun officeTheme(name: String): PptxTheme = when (name) {
     case "海岸" ->
@@ -112,9 +124,120 @@ internal fun officeSlideDesign(deck: PptxPresentation, name: String): PptxPresen
 internal fun officeSlideLayoutName(kind: String): String = when (kind) {
     case "title" -> "标题幻灯片"
     case "obj" -> "标题和内容"
+    case "secHead" -> "节标题"
     case "twoObj" -> "两栏内容"
+    case "twoTxTwoObj" -> "比较"
     case "titleOnly" -> "仅标题"
-    else -> "空白"
+    case "blank" -> "空白"
+    case "objTx" -> "内容与标题"
+    case "picTx" -> "图片与标题"
+    case "vertTx" -> "标题和竖排文字"
+    case "vertTitleAndTx" -> "竖排标题与文本"
+    else -> throw IllegalArgumentException(Some("未知幻灯片版式"))
+}
+
+// Layouts, previews and hit testing use the same normalized geometry. The
+// extra height above a bottom-aligned title belongs to the editor only.
+internal struct SlideSlot(
+    val role: String,
+    val x: Double,
+    val y: Double,
+    val width: Double,
+    val height: Double,
+    val size: Double,
+    val align: String = "left",
+    val rotation: Double = 0.0,
+    val rise: Double = 0.0
+) {
+    val hint: String
+        get() = slideSlotHint(role)
+}
+
+internal fun slideSlotHint(role: String): String = when (role) {
+    case "title" -> "单击此处添加标题"
+    case "ctrTitle" -> "单击此处添加标题"
+    case "subTitle" -> "单击此处添加副标题"
+    case "pic" -> "单击此处添加图片"
+    case "obj" -> "单击此处添加内容"
+    case "body" -> "单击此处添加文本"
+    else -> ""
+}
+
+internal fun officeSlideSlots(kind: String): Array<SlideSlot> {
+    val title = SlideSlot("title", 0.065, 0.065, 0.87, 0.175, 40.0)
+    return when (kind) {
+        case "title" ->
+            [
+                SlideSlot("ctrTitle", 0.125, 0.16, 0.75, 0.364, 60.0, "center", rise = 0.19),
+                SlideSlot("subTitle", 0.125, 0.532, 0.75, 0.25, 24.0, "center")
+            ]
+        case "obj" -> [title, SlideSlot("obj", 0.065, 0.268, 0.87, 0.655, 26.0)]
+        case "secHead" ->
+            [
+                SlideSlot("title", 0.065, 0.27, 0.87, 0.38, 48.0, rise = 0.216),
+                SlideSlot("body", 0.065, 0.67, 0.87, 0.205, 24.0)
+            ]
+        case "twoObj" ->
+            [
+                title,
+                SlideSlot("obj", 0.065, 0.268, 0.425, 0.655, 24.0),
+                SlideSlot("obj", 0.51, 0.268, 0.425, 0.655, 24.0)
+            ]
+        case "twoTxTwoObj" ->
+            [
+                title,
+                SlideSlot("body", 0.065, 0.268, 0.425, 0.105, 26.0),
+                SlideSlot("obj", 0.065, 0.386, 0.425, 0.537, 22.0),
+                SlideSlot("body", 0.51, 0.268, 0.425, 0.105, 26.0),
+                SlideSlot("obj", 0.51, 0.386, 0.425, 0.537, 22.0)
+            ]
+        case "titleOnly" -> [title]
+        case "blank" -> []
+        case "objTx" ->
+            [
+                SlideSlot("title", 0.065, 0.09, 0.315, 0.22, 32.0),
+                SlideSlot("body", 0.065, 0.33, 0.315, 0.55, 20.0),
+                SlideSlot("obj", 0.41, 0.09, 0.525, 0.79, 22.0)
+            ]
+        case "picTx" ->
+            [
+                SlideSlot("title", 0.065, 0.09, 0.315, 0.22, 32.0),
+                SlideSlot("body", 0.065, 0.33, 0.315, 0.55, 20.0),
+                SlideSlot("pic", 0.41, 0.17, 0.525, 0.71, 22.0, "center")
+            ]
+        case "vertTx" ->
+            [title, SlideSlot("body", 0.065, 0.268, 0.87, 0.655, 26.0, rotation = 90.0)]
+        case "vertTitleAndTx" ->
+            [
+                SlideSlot("title", 0.735, 0.075, 0.2, 0.85, 40.0, rotation = 90.0),
+                SlideSlot("body", 0.065, 0.075, 0.65, 0.85, 26.0, rotation = 90.0)
+            ]
+        else -> throw IllegalArgumentException(Some("未知幻灯片版式"))
+    }
+}
+
+internal fun emptySlideSlot(shape: PptxShape): Boolean = shape.kind ==
+    "text" &&
+    shape.text ==
+    "" &&
+    slideSlotHint(shape.placeholder) !=
+    ""
+
+internal fun fitSlidePicture(box: PptxShape, image: PptxShape): PptxShape {
+    if (image.width <= 0.0 || image.height <= 0.0) return image
+    val ratio = box.width / image.width
+    val fit = if (ratio * image.height > box.height) box.height / image.height else ratio
+    val w = image.width * fit
+    val h = image.height * fit
+    return image.{
+        x: box.x + (box.width - w) * 0.5,
+        y: box.y + (box.height - h) * 0.5,
+        width: w,
+        height: h,
+        inherited: false,
+        placeholder: box.placeholder,
+        placeholderIndex: box.placeholderIndex
+    }
 }
 
 internal fun officeSlideLayout(
@@ -122,69 +245,133 @@ internal fun officeSlideLayout(
     page: Long,
     kind: String,
     allocateShape: () -> Long
+): PptxSlide = placeSlideSlots(deck, deck.slides[page], kind, allocateShape)
+
+internal fun newOfficeSlide(
+    deck: PptxPresentation,
+    section: PptxSection,
+    kind: String,
+    identifiers: PptxIdentifiers
+): PptxSlide = placeSlideSlots(
+    deck,
+    PptxSlide([], id = identifiers.slide(), section = section, background = deck.theme.colors[1L]),
+    kind
+) { identifiers.shape() }
+
+internal fun newOfficePresentation(): PptxPresentation {
+    val deck = PptxPresentation([])
+    return deck.{slides: [newOfficeSlide(deck, PptxSection(), "title", PptxIdentifiers(deck))]}
+}
+
+private fun noSlideSource(item: PptxShape): Boolean = when (item.source) {
+    case Some(_) -> false
+    case None -> true
+}
+
+private fun placeSlideSlots(
+    deck: PptxPresentation,
+    current: PptxSlide,
+    kind: String,
+    allocateShape: () -> Long
 ): PptxSlide {
-    val current = deck.slides[page]
-    val slots = when (kind) {
-        case "blank" -> 0L
-        case "twoObj" -> 3L
-        case "titleOnly" -> 1L
-        else -> 2L
-    }
+    val slots = officeSlideSlots(kind)
     val items = ArrayList<PptxShape>()
-    val title = kind == "title"
-    val two = kind == "twoObj"
-    var index = 0L
+    val occupied = MutableArray<Boolean>(slots.size) { _ -> false }
     fun place(s: PptxShape, k: Long): PptxShape {
-        val heading = k == 0L
-        val role = if (heading)
-            (if (title) "ctrTitle" else "title")
-        else if (title) "subTitle" else "body"
-        val x = if (two && k == 2L) 0.52 else 0.07
-        val y = if (title) (if (heading) 0.31 else 0.54) else if (heading) 0.07 else 0.27
-        val w = if (two && !heading) 0.41 else 0.86
-        val h = if (heading) 0.17 else if (title) 0.19 else 0.63
+        val slot = slots[k]
+        val w = deck.width * slot.width
+        val h = deck.height * (slot.height - slot.rise)
+        if (s.kind == "picture")
+            return fitSlidePicture(
+                PptxShape(
+                    x = slot.x * deck.width, y = slot.y * deck.height, width = w, height = h,
+                    placeholder = "pic", placeholderIndex = k
+                ), s
+            )
+        val vertical = slot.rotation == 90.0
+        val heading = slot.role == "title" || slot.role == "ctrTitle"
+        val font = if (s.text != "")
+            s.font
+        else
+            PptxFont(
+                slot.size * deck.height / 540.0,
+                if (heading) deck.theme.heading else deck.theme.body,
+                deck.theme.colors[0L]
+            )
         return s.{
             inherited: false,
-            placeholder: role,
+            placeholder: slot.role,
             placeholderIndex: k,
-            x: x * deck.width,
-            y: y * deck.height,
-            width: w * deck.width,
-            height: h * deck.height,
-            align: if (title) "center" else "left",
+            x: slot.x * deck.width + (if (vertical) (w - h) / 2.0 else 0.0),
+            y: (slot.y + slot.rise) * deck.height + (if (vertical) (h - w) / 2.0 else 0.0),
+            width: if (vertical) h else w,
+            height: if (vertical) w else h,
+            rotation: slot.rotation,
+            align: slot.align,
+            font: font,
             paragraphs: Array<PptxParagraph>(s.paragraphs.size) { j ->
-                s.paragraphs[j].{align: if (title) "center" else "left"}
+                s.paragraphs[j].{align: slot.align}
             }
         }
     }
-    for (s in current.shapes) {
-        if (index < slots && s.kind == "text") {
-            items.add(place(s, index));
-            index += 1L
-        } else
-            items.add(s.{placeholder: "", placeholderIndex: 0L})
-    }
-    while (index < slots) {
-        val first = index == 0L
-        val font = PptxFont(
-            if (first) 36.0 else 22.0,
-            if (first) deck.theme.heading else deck.theme.body,
-            deck.theme.colors[0L],
-            first
-        )
-        items
-            .add(
-                place(
-                    PptxShape(
-                        if (first) "标题" else if (title) "副标题" else "内容",
-                        id = allocateShape(),
-                        font = font
-                    ),
-                    index
+    // Give filled objects precedence, even when the title above them is empty.
+    // Unused text and media remain independent, with their ids and z-order.
+    val assigned = MutableArray<Long>(current.shapes.size) { _ -> -1L }
+    for (pass in 0L..<2L) {
+        for (i in 0L..<current.shapes.size) {
+            val item = current.shapes[i]
+            if (item.hidden || (item.kind != "text" && item.kind != "picture")) continue
+            if (emptySlideSlot(item) != (pass == 1L)) continue
+            val picture = item.kind == "picture" || item.placeholder == "pic"
+            val old = item.placeholderIndex
+            var candidate = -1L
+            for (k in 0L..<slots.size) {
+                val role = slots[k].role
+                if (occupied[k] || (role == "pic") != picture) continue
+                // A filled subtitle or right column must not migrate to the
+                // empty main title just because it occurs later in z-order.
+                val title = role == "title" || role == "ctrTitle"
+                if (item.placeholder !=
+                    "" &&
+                    title !=
+                    (item.placeholder == "title" || item.placeholder == "ctrTitle")
                 )
-            )
-        index += 1L
+                    continue
+                if (candidate < 0L || k == old) candidate = k
+                if (k == old) break
+            }
+            if (candidate >= 0L) {
+                assigned[i] = candidate
+                occupied[candidate] = true
+            }
+        }
     }
+    for (i in 0L..<current.shapes.size) {
+        val item = current.shapes[i]
+        if (assigned[i] >= 0L) {
+            items.add(place(item, assigned[i]))
+            continue
+        }
+        if (emptySlideSlot(item) &&
+            item.fill ==
+            "" &&
+            item.stroke ==
+            "" &&
+            !item.hidden &&
+            noSlideSource(item) &&
+            item.embedded?.mime ==
+            None
+        ) {
+            var animated = false
+            for (a in current.animations)
+                if (a.target == item.id) animated = true
+            if (!animated) continue
+        }
+        items
+            .add(if (item.placeholder == "") item else item.{placeholder: "", placeholderIndex: 0L})
+    }
+    for (k in 0L..<slots.size)
+        if (!occupied[k]) items.add(place(PptxShape(id = allocateShape()), k))
     return current.{
         layoutId: 0L,
         layout: kind,

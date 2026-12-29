@@ -411,21 +411,15 @@ internal class DeckSession(initial: PptxPresentation, private val changed: () ->
             publish(result, "重做 · " + label)
         }
     }
-    fun insertPage(copy: Boolean = false) {
+    fun insertPage(copy: Boolean = false, layout: String = "obj") {
         additional.clear()
         if (!editable) return
         val pages = deck.slides
         val at = if (count == 0L) 0L else page + 1L
-        val nextSlide = identifiers.slide()
         val added = if (copy)
-            current.{id: nextSlide}
+            current.{id: identifiers.slide()}
         else
-            PptxSlide(
-                [],
-                id = nextSlide,
-                section = current.section,
-                background = deck.theme.colors[1L]
-            )
+            newOfficeSlide(deck, current.section, layout, identifiers)
         commit(
             Array<PptxSlide>(count + 1L) { i ->
                 if (i == at) added else pages[if (i < at) i else i - 1L]

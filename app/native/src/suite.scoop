@@ -491,7 +491,11 @@ internal class Suite(
                 when (k) {
                     case 0L -> textPane(link, WordEdits(wordExample(blank)))
                     case 1L -> SheetPane(link, sheetExample(blank))
-                    case _ -> slidePane(link, slidesExample(blank))
+                    case _ ->
+                        slidePane(
+                            link,
+                            if (blank) newOfficePresentation() else slidesExample(false)
+                        )
                 }
             }
         }

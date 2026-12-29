@@ -30,7 +30,8 @@ export const defaultTransition = () => ({
   advance: -1,
   click: true,
 });
-export const { styles, layouts } = panelEdit("presentation", {action:"styles"});
+export const { styles, layouts, layoutSlots } = panelEdit("presentation", {action:"styles"});
+export const coverDeck = () => panelEdit("presentation", {action:"cover"});
 
 // Media, imported object indexes and DOM identity stay with the host. Only
 // the typed, editable projection crosses the synchronous Wasm boundary.

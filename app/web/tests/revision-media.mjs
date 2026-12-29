@@ -4,12 +4,11 @@ import { readFile } from "node:fs/promises";
 // Change one note per revision while keeping a large image byte-identical.
 // Check the embedded file rather than a thumbnail or a reconstructed image.
 export async function checkRevisionMedia(run, base) {
-  const { slideExample } = await import(new URL("slides.mjs", base));
   const media = await readFile(new URL("../../../packaging/icon.png", import.meta.url));
   const format = "slidelite", position = { page: 0 }, count = 12;
   const history = (action, args) => run("panelHistory", action, [],
     JSON.stringify({ format, position, ...args }));
-  const model = { ...slideExample(true), position };
+  const model = { width:960,height:540,slides:[{shapes:[]}],position };
   const page = model.slides[0];
   page.shapes.push({
     x: 10, y: 10, width: 100, height: 100, kind: "picture",

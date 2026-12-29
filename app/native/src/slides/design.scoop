@@ -10,7 +10,28 @@ internal fun DeckSession.design(name: String) {
 
 internal fun DeckSession.layout(kind: String) {
     if (!editable || count == 0L) return
-    replace(officeSlideLayout(deck, page, kind) { allocateShape() })
+    val next = officeSlideLayout(deck, page, kind) { allocateShape() }
+    val id = shape?.id ?: -1L
+    var at = -1L
+    for (i in 0L..<next.shapes.size)
+        if (next.shapes[i].id == id) at = i
+    replace(next, at, "更改版式")
+}
+
+internal fun DeckSession.fillPictureSlot(slot: PptxShape, picture: PptxShape) {
+    if (!editable ||
+        shape?.id !=
+        Some(slot.id) ||
+        !emptySlideSlot(slot) ||
+        slot.placeholder !=
+        "pic" ||
+        picture.width <=
+        0.0 ||
+        picture.height <=
+        0.0
+    )
+        return
+    updateShape(fitSlidePicture(slot, picture))
 }
 
 internal fun DeckSession.section(action: String, label: String = "") {

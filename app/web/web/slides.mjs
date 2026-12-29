@@ -1,5 +1,5 @@
 import { commandHint } from "./shortcuts.mjs";
-import { prepareDeck, allocate, styles, layouts, defaultTransition, planSlides, placeShape, withImportedMedia } from "./presentation.mjs";
+import { prepareDeck, allocate, styles, layouts, layoutSlots, coverDeck, planSlides, placeShape, withImportedMedia } from "./presentation.mjs";
 import { chartSvg, chartKinds } from "./charts.mjs";
 import { player } from "./slide-player.mjs";
 import { fontPicker, syncFont, fontCSS } from "./type-controls.mjs";
@@ -60,8 +60,8 @@ export function slideSummary(event, model) {
 
 // The sample uses exactly the same editable objects as an opened file.
 export function slideExample(blank = false) {
+  if (blank) return coverDeck();
   const deck = { width:960, height:540, slides:[page()] };
-  if (blank) return deck;
   const ink = "1D363B", rust = "C65133", paper = "FAF7EF", teal = "48887C", sand = "DBB171";
   const box = (x, y, w, h, fill) => shape("rect", x, y, w, h, { fill });
   const dot = (x, y, d, fill) => shape("ellipse", x, y, d, d, { fill });
@@ -116,6 +116,21 @@ function el(tag, className, text) {
   if (className) node.className = className;
   if (text !== undefined) node.textContent = text;
   return node;
+}
+
+function layoutPreview(kind) {
+  const preview = el("span","sl-layout-preview");
+  preview.setAttribute("aria-hidden","true");
+  for (const slot of layoutSlots[kind]) {
+    const box = el("span","sl-layout-box");
+    for (const [property,key] of [["left","x"],["top","y"],["width","width"],["height","height"]])
+      box.style[property] = slot[key] * 100 + "%";
+    if (slot.role === "obj") box.append(el("span","sl-layout-content"));
+    if (slot.role === "pic") box.append(icon("image"));
+    if (slot.rotation) box.classList.add("sl-layout-vertical");
+    preview.append(box);
+  }
+  return preview;
 }
 
 function paintFont(node, font) {
@@ -324,7 +339,8 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
   root.append(rail,pane);
   host.replaceChildren(root);
   const readonly = () => reading || playing;
-  const canText = item => item && !["object","picture","line","group","chart"].includes(item.kind);
+  const canText = item => item && !["object","picture","line","group","chart"].includes(item.kind) &&
+    !(item.placeholder === "pic" && !item.text);
   const controls = [];
   let removeSlide, copySlide, size, family, bold, italic, underline, ink, fill, pageBackground;
   let clipboard;
@@ -415,19 +431,90 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     try { patch(target,values); } finally { writing = false; }
   }
   notes.oninput = () => editValue(slide(),{notes:notes.value});
-  function insertSlide(copy) {
+  function insertSlide(copy, kind = "obj") {
     if (readonly()) return;
+    if (!templateCanvas.hidden) tab = "";
     const at = slide() ? index + 1 : 0;
     // Source IDs address the immutable imported data, including passive objects.
-    const added = copy && slide() ? structuredClone(slide()) : {
-      ...page("",model.theme.colors[1]), transition:defaultTransition(), animations:[],
-      section:slide()?.section||"",sectionName:slide()?.sectionName||"",layout:"blank",layoutName:"空白"
-    };
-    added.uid=allocate(model,"slide");
+    const added = copy && slide()
+      ? {...structuredClone(slide()),uid:allocate(model,"slide")}
+      : planSlides(model,index,"newSlide",{kind});
     selected = undefined;
     index = at;
     change(() => slides.splice(at,0,added));
     reveal();
+    stage.focus({preventScroll:true});
+  }
+  function newSlideMenu() {
+    const add = tool("新建页","新建幻灯片",() => insertSlide(false),"plus","sl-new");
+    const toggle = tool("","选择新建幻灯片版式",null,null,"sl-layout-toggle");
+    const menu = el("div","sl-layout-menu");
+    const heading = el("strong");
+    menu.popover = "auto";
+    menu.setAttribute("role","menu");
+    menu.setAttribute("aria-label","新建幻灯片版式");
+    toggle.popoverTargetElement = menu;
+    toggle.setAttribute("aria-haspopup","menu");
+    toggle.setAttribute("aria-expanded","false");
+    menu.append(heading);
+    const choices = Object.entries(layouts).map(([kind,label]) => {
+      const choice = el("button","sl-layout-choice");
+      choice.type = "button";
+      choice.setAttribute("role","menuitem");
+      choice.tabIndex = -1;
+      choice.append(layoutPreview(kind),el("span","",label));
+      choice.onclick = () => {
+        menu.hidePopover();
+        insertSlide(false,kind);
+      };
+      menu.append(choice);
+      return choice;
+    });
+    choices[0].autofocus = true;
+    const position = () => {
+      const {left,bottom} = add.getBoundingClientRect();
+      menu.style.setProperty("--sl-left",left + "px");
+      menu.style.setProperty("--sl-top",bottom + 6 + "px");
+    };
+    menu.addEventListener("beforetoggle",event => {
+      const open = event.newState === "open";
+      toggle.setAttribute("aria-expanded",open);
+      if (open) {
+        heading.textContent = model.theme.name + " 主题";
+        position();
+      }
+    });
+    window.addEventListener("resize",() => {
+      if (menu.matches(":popover-open")) position();
+    },{signal});
+    toggle.onkeydown = event => {
+      if (event.key !== "ArrowDown") return;
+      event.preventDefault();
+      menu.showPopover();
+      choices[0].focus();
+    };
+    menu.onkeydown = event => {
+      const i = choices.indexOf(event.target);
+      const next = {ArrowLeft:i-1,ArrowRight:i+1,ArrowUp:i-3,ArrowDown:i+3,Home:0,End:choices.length-1}[event.key];
+      if (event.key === "Tab") return menu.hidePopover();
+      if (next === undefined) return;
+      event.preventDefault();
+      choices[clamp(next,0,choices.length-1)].focus();
+    };
+    // Immediately after creating a document the home button is hidden and
+    // focus is on the body. Keep the shortcut local to the slide editor.
+    document.addEventListener("keydown",event => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.key.toLowerCase() !== "m" ||
+          event.defaultPrevented || event.isComposing || composing || readonly() || !templateCanvas.hidden ||
+          root.closest("[inert],[hidden]") || document.querySelector("dialog[open]")) return;
+      if (event.target !== document.body && !root.contains(event.target) && !toolbar.contains(event.target)) return;
+      if (event.target !== editing && event.target.closest("textarea,input,select,[contenteditable=true]")) return;
+      event.preventDefault();
+      if (menu.matches(":popover-open")) menu.hidePopover();
+      editing?.blur();
+      insertSlide(false);
+    },{signal});
+    toolbar.append(menu);
   }
   function deleteSlide() {
     if (readonly() || slides.length <= 1) return;
@@ -506,11 +593,19 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
   file.type = "file";
   file.accept = "image/png,image/jpeg,image/webp";
   file.hidden = true;
+  let imageRequest;
+  file.oncancel = () => { imageRequest = undefined; };
   file.onchange = () => {
-    const source = file.files[0];
+    const source = file.files[0], request = imageRequest;
+    imageRequest = undefined;
     file.value = "";
-    if (source) insertImage(source);
+    if (source && !signal.aborted && (!request || request.version === generation))
+      insertImage(source,undefined,request?.slot);
   };
+  function pickImage(slot) {
+    imageRequest = {version:generation, slot};
+    file.click();
+  }
   function dropPoint(clientX, clientY) {
     if (signal.aborted || readonly() || !templateCanvas.hidden || !slide() || composing || dragged || gesture ||
         !Number.isFinite(clientX) || !Number.isFinite(clientY)) return;
@@ -522,7 +617,7 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     Object.assign(item, placeShape(model, item, point));
     return addShape(item);
   }
-  async function insertImage(source, at) {
+  async function insertImage(source, at, slot) {
     const target = slide(), version = generation;
     let image;
     try {
@@ -535,6 +630,24 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     if (at) {
       const next = dropPoint(at.clientX, at.clientY);
       if (!next || next.x !== at.x || next.y !== at.y) return false;
+    }
+    if (slot) {
+      if (!target.shapes.includes(slot) || slot.text || slot.placeholder !== "pic") return false;
+      const factor = Math.min(slot.width/image.width,slot.height/image.height);
+      const w = image.width*factor, h = image.height*factor;
+      const picture = shape("picture",slot.x+(slot.width-w)/2,slot.y+(slot.height-h)/2,w,h,{
+        uid:allocate(model,"shape"), placeholder:"pic", placeholderIndex:slot.placeholderIndex,
+        rotation:slot.rotation, image:image.src, insertedImage:image.src
+      });
+      // Replace the empty frame and retarget its effects in a single undo step.
+      multiple.clear();
+      selected = picture;
+      batch([[target,{
+        shapes:target.shapes.map(s => s === slot ? picture : s),
+        animations:target.animations.map(a => a.target === slot.uid ? {...a,target:picture.uid} : a)
+      }]]);
+      stage.focus({preventScroll:true});
+      return target.shapes.includes(picture);
     }
     const factor = Math.min(width*.7 / image.width, height*.7 / image.height, 1);
     return place(shape("picture", 0, 0, image.width*factor, image.height*factor, {
@@ -583,14 +696,14 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
   });
   frame.addEventListener("drop", () => frame.classList.remove("sl-drop"));
   if (!reading) {
-    tool("新建页","新建幻灯片",() => insertSlide(false),"plus");
+    newSlideMenu();
     copySlide = tool("","复制当前幻灯片",() => insertSlide(true),"copyPage");
     removeSlide = tool("","删除当前幻灯片",deleteSlide,"removePage");
     divider();
     tool("","插入文本框",() => add("text"),"textbox");
     tool("","插入矩形",() => add("rect"),"rect");
     tool("","插入椭圆",() => add("ellipse"),"ellipse");
-    tool("","插入图片",() => file.click(),"image");
+    tool("","插入图片",() => pickImage(),"image");
     toolbar.append(file);
     divider();
     family = fontPicker(font=>format({font}));
@@ -700,10 +813,15 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     const shapes = next.shapes.map(shape => {
       const item = prior.get(shape.uid);
       if (!item) return shape;
-      const {placeholder, placeholderIndex, x, y, width, height, align} = shape;
-      updates.push([item, placeholder
-        ? {placeholder, placeholderIndex, x, y, width, height, align, inherited:false, formatted:true}
-        : {placeholder, placeholderIndex}]);
+      const {placeholder, placeholderIndex, x, y, width, height, rotation, align, paragraphs} = shape;
+      const attrs = {placeholder, placeholderIndex};
+      if (placeholder) {
+        Object.assign(attrs,{x,y,width,height,rotation,align,inherited:false,formatted:true});
+        if (paragraphs && item.paragraphs) attrs.paragraphs = paragraphs;
+        if (!item.text && item.kind === "text")
+          for (const key of ["font","size","color","bold","italic","underline"]) attrs[key] = shape[key];
+      }
+      updates.push([item,attrs]);
       return item;
     });
     updates.push([current, {layout:kind, layoutId:0, layoutName:next.layoutName, shapes}]);
@@ -1145,6 +1263,35 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     }
   }
 
+  // Only the editable canvas gets hints. Thumbnails, playback and file data
+  // keep the empty shapes and their object indexes without any helper text.
+  function editableShape(item,i) {
+    const node = drawShape(item,i);
+    node.setAttribute("aria-label",item.label || item.text.slice(0,80) || item.kind);
+    const slot = layoutSlots[slide().layout]?.[item.placeholderIndex];
+    if (item.kind === "text" && !item.text && slot && slot.role === item.placeholder) {
+      const hint = el("span","sl-hint",slot.hint);
+      hint.style.setProperty("--sl-rise",slot.rise * height + "px");
+      hint.setAttribute("role","button");
+      hint.tabIndex = 0;
+      hint.onkeydown = event => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        event.stopPropagation();
+        mark(item);
+        begin();
+      };
+      if (slot.role === "pic") {
+        hint.classList.add("sl-picture-hint");
+        hint.prepend(icon("image"));
+      }
+      node.append(hint);
+    }
+    const handle = el("div","sl-handle");
+    handle.dataset.resize = "1";
+    node.append(handle);
+    return node;
+  }
   function paint(board, current, interactive = false) {
     board.replaceChildren();
     board.style.width = width + "px";
@@ -1159,14 +1306,7 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     board.style.backgroundImage = url ? `url("${url}")` : "none";
     board.style.backgroundSize = "100% 100%";
     current?.shapes.forEach((item, i) => {
-      const node = drawShape(item,i);
-      if (interactive && !readonly()) {
-        node.setAttribute("aria-label",item.label || item.text.slice(0,80) || item.kind);
-        const handle = el("div","sl-handle");
-        handle.dataset.resize = "1";
-        node.append(handle);
-      }
-      board.append(node);
+      board.append(interactive && !readonly() ? editableShape(item,i) : drawShape(item,i));
     });
     if (current?.showMaster !== false) {
       const art = el("div","sl-backdrop");
@@ -1433,10 +1573,12 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     return size;
   }
   function begin(selectAll=false) {
-    if (readonly() || !canText(selected) || editing) return;
+    if (readonly() || !selected || editing) return;
     const item = selected;
     const node = canvas.children[slide().shapes.indexOf(item)];
     if (!node) return;
+    if (node.querySelector(".sl-picture-hint")) return pickImage(item);
+    if (!canText(item)) return;
     const field = el("textarea","sl-edit");
     field.value = item.text;
     field.setAttribute("aria-label",item.kind === "table" ? "表格内容，以制表符分列" : "编辑对象文字");
@@ -1463,10 +1605,7 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
       if (field !== editing) return;
       editing = undefined;
       field.remove();
-      const replacement = drawShape(item,slide().shapes.indexOf(item));
-      const handle = node.querySelector(".sl-handle");
-      if (handle) replacement.append(handle);
-      node.replaceWith(replacement);
+      node.replaceWith(editableShape(item,slide().shapes.indexOf(item)));
       mark(selected);
     };
     field.onkeydown = event => {
@@ -1558,7 +1697,7 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
       current:() => !signal.aborted && generation === version && !playing && current === slide() && chosen === selected,
       open:openContextTab, insertSlide, deleteSlide, movePage, section, present, step,
       notes:() => toggle.click(), fold:() => row.click(), hide:() => patch(current,{hidden:!current.hidden}),
-      add, addChart, picture:() => file.click(), background:() => pageBackground.click(),
+      add, addChart, picture:() => pickImage(), background:() => pageBackground.click(),
       selectAll, copySelection, paste:() => copyItem(clipboard), duplicate:() => copyItem(selection()), removeShape,
       canText, begin, layer, arrange, color:() => ink.click(), fill:() => fill.click(), editCell, resizeTable,
       cycleChart:() => {
@@ -1611,9 +1750,12 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
   };
   stage.onlostpointercapture = stage.onpointerup = stage.onpointercancel = event => {
     if (!gesture || gesture.id!==event.pointerId) return;
-    const { item, values } = gesture;
+    const { item, node, values, resize } = gesture;
     gesture = undefined;
-    if (!values) return;
+    if (!values) {
+      if (event.type === "pointerup" && !resize && multiple.size === 1 && node.querySelector(".sl-hint")) begin();
+      return;
+    }
     if (event.type==="pointercancel") refresh();
     else if("x" in values)shiftShapes(item,values.x,values.y);
     else patch(item,values);
@@ -1641,7 +1783,6 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
       format({[name]:!selected[name]});
     }
     else if (!readonly() && mod && key==="a")selectAll();
-    else if (!readonly() && mod && key === "m") insertSlide(false);
     else if (!readonly() && mod && key === "d") { if(selected) copyItem(selection()); else insertSlide(true); }
     else if (selected && !readonly() && mod && key==="c") copySelection();
     else if (!readonly() && selected && mod && key==="x") copySelection(true);

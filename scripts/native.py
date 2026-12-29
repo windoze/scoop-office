@@ -10,8 +10,6 @@ import sys
 import tempfile
 import tomllib
 
-from office_graphics import word_graphics
-
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "app/native"
 TEXT = ROOT / "vendor/scoop-text"
@@ -45,7 +43,7 @@ def write_glyphs(destination):
         + cases + '    else -> ""\n}\n', "utf-8")
 
 
-def stage(project, pane=None, local_window=None, ui=ROOT.parent / "scoop-ui"):
+def stage(project, pane=None, local_window=None):
     """Stage Office host code. The editor is a regular library dependency."""
     project.mkdir(parents=True, exist_ok=True)
     for name in ("src", "tests"):
@@ -77,7 +75,8 @@ def stage(project, pane=None, local_window=None, ui=ROOT.parent / "scoop-ui"):
             shutil.copytree(ROOT / "app/shared" / part, project / "src/shared" / part)
     if pane:
         (project / "src/probe.scoop").write_text("package scoop.office.app\nfun main() {}\n")
-    manifest = word_graphics(project, (APP / "Cone.toml").read_text(encoding="utf-8"), ui)
+    shutil.copyfile(ROOT / "app/graphics/pictures.scoop", project / "src/word-pictures.scoop")
+    manifest = (APP / "Cone.toml").read_text(encoding="utf-8")
     if local_window:
         window = local_window.resolve()
         if not (window / "Cone.toml").is_file():
@@ -199,7 +198,7 @@ def main():
     host = args.target or default_target(info["Host"])
     cache = Path(os.environ.get("SCOOP_PACKAGE_CACHE_DIR", Path.home() / ".scoop/packages")).resolve()
     project = ROOT / "build" / ("native-" + (args.pane or host))
-    stage(project, args.pane, args.ui / "src/scoop.window" if args.local_window else None, args.ui)
+    stage(project, args.pane, args.ui / "src/scoop.window" if args.local_window else None)
     if args.stage:
         return
     target = ["--target", host]

@@ -104,7 +104,7 @@ python3 scripts/native.py --bundle
 
 Word 97–2003 DOC 可以显示并另存正文中的浮动图片、文本框、直线和简单组合图，以及分节页脚里的页码框和装饰图片。保存为 DOC 时按编辑后的锚点重建 OfficeArt 索引。另存为 DOCX 时使用原始图片和 VML 图形。复杂绘图、分节和字体的兼容范围见 [DOC 读写说明](vendor/scoop-text/src/scoop.office.doc/README.md)。
 
-开发中的 TIFF、EMF 和 WMF 解码器来自相邻 `../scoop-ui` 仓库下的 `scoop.graphics.tiff` 和 `scoop.graphics.emf`。桌面构建可用 `--ui` 指定完整源码目录。仅有 Skia 头文件时，构建脚本会提示缺少这些解码器并继续使用标准图片格式。
+桌面版和网页版通过 `scoop.graphics.tiff` 和 `scoop.graphics.emf` 解码 TIFF、EMF 和 WMF。构建时从包仓库取得解码器，文档中保留原始图片数据。
 
 桌面版使用 `scoop.window` 0.1.13 或以上版本，另存为时可切换格式并自动更新扩展名。开发窗口库时可用 `python3 scripts/native.py --local-window --bundle` 直接编译相邻的 `../scoop-ui`。库在其他位置时加 `--ui 路径`。
 

@@ -33,10 +33,12 @@ kind = "executable"
 "scoop:scoop.std" = "0.1.0"
 "scoop:scoop.platform" = "0.1.10"
 "scoop:scoop.graphics" = "0.1.8"
+"scoop:scoop.graphics.tiff" = "0.1.0"
+"scoop:scoop.graphics.emf" = "0.1.0"
 "scoop:scoop.graphics.text" = "0.1.7"
 "scoop:scoop.surface" = "0.1.7"
 "scoop:scoop.ui" = "0.1.10"
-"scoop:scoop.ui.component" = "0.1.4"
+"scoop:scoop.ui.component" = "0.1.8"
 "scoop:scoop.ui.style" = "0.1.4"
 "scoop:scoop.ui.style.macos" = { version = "0.1.4", when = { os = "darwin" } }
 "scoop:scoop.ui.style.fluent" = { version = "0.1.4", when = { os = ["windows", "linux", "hmos"] } }

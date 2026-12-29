@@ -7,7 +7,6 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tempfile
 import tomllib
 from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
@@ -72,7 +71,7 @@ def packages(project, cache):
         if coordinate == resolution["root-coordinate"] or source["kind"] == "sysroot":
             continue
         group, name, version = coordinate.split(":")
-        if source["kind"] == "path" and group == "scoop" and (name in office_members() or name in {"scoop.llm.compat", "scoop.graphics.tiff", "scoop.graphics.emf", "scoop.archive"}):
+        if source["kind"] == "path" and group == "scoop" and (name in office_members() or name == "scoop.llm.compat"):
             path = (project / source["path"]).resolve()
             if path != project.parent.resolve() / name:
                 raise ValueError(f"Unexpected Office dependency: {path}")
@@ -84,41 +83,6 @@ def packages(project, cache):
         (path,) = (cache / "registry-v6").glob(f"*/src/{group}/{name}/{version}")
         result[name] = path
     return result
-
-
-def stage_archive_reader(project, dependencies):
-    """Work around whole-array pinning in the Wasm GC 0.1.14 runtime.
-
-    scoop.archive 0.1.0 passes the entire ZIP to NativeByteBuffer.writeBytes
-    for each 8 KiB read. On Wasm the array is copied to linear memory before
-    applying the offset. Keep the registry cache immutable and limit this
-    compatibility override to the affected reader in the web worker.
-    """
-    source = dependencies["scoop.archive"]
-    if source.name != "0.1.0":
-        return False
-    target = project.parent / "scoop.archive"
-    shutil.copytree(source, target)
-    reader = target / "src/memory.scoop"
-    contents = reader.read_text(encoding="utf-8")
-    original = "        buffer.writeBytes(bytes, position, length)"
-    if contents.count(original) != 1:
-        raise ValueError("Unexpected scoop.archive 0.1.0 byte reader")
-    chunked = """        if (length > 0L) {
-            val start = position
-            if (length == bytes.size)
-                buffer.writeBytes(bytes)
-            else
-                buffer.writeBytes(Array<Byte>(length) { i -> bytes[start + i] })
-        }"""
-    reader.write_text(contents.replace(original, chunked), encoding="utf-8")
-    manifest = project / "Cone.toml"
-    text = manifest.read_text(encoding="utf-8")
-    if text.count("[overrides]\n") != 1:
-        raise ValueError("Missing WebAssembly dependency overrides")
-    override = '"scoop:scoop.archive" = { path = "../scoop.archive" }'
-    manifest.write_text(text.replace("[overrides]\n", f"[overrides]\n{override}\n", 1), encoding="utf-8")
-    return True
 
 
 def notices(work, bundle, sdk, dependencies):
@@ -212,9 +176,8 @@ def prepare_project(project):
     shutil.copyfile(HERE / "mount.c", project / "mount.c")
     shutil.copytree(HERE / "common", project / "src/common")
     manifest = (HERE / "Cone.toml").read_text().replace('"../../vendor/scoop-text/src/', '"../')
-    sys.path.insert(0, str(HERE.parents[1] / "scripts"))
-    from office_graphics import word_graphics
-    (project / "Cone.toml").write_text(word_graphics(project, manifest, stage=True))
+    shutil.copyfile(HERE.parent / "graphics/pictures.scoop", project / "src/word-pictures.scoop")
+    (project / "Cone.toml").write_text(manifest)
 
 
 def compile_office(work, bundle, offline):
@@ -230,14 +193,6 @@ def compile_office(work, bundle, offline):
     for command in ("resolve", "fetch"):
         subprocess.run(["scoop", "pm", command, project, *pm_flags], check=True)
     dependencies = packages(project, cache)
-    if stage_archive_reader(project, dependencies):
-        subprocess.run(
-            ["scoop", "pm", "resolve", project, *flags, "--package-cache-dir", cache, "--offline"],
-            check=True,
-        )
-        dependencies = packages(project, cache)
-        if dependencies["scoop.archive"] != (work / "scoop.archive").resolve():
-            raise ValueError("WebAssembly build did not use the staged ZIP reader")
     subprocess.run(
         [
             "scoop",

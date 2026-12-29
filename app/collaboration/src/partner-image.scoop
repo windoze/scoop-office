@@ -1,0 +1,37 @@
+package scoop.office.app
+
+import scoop.graphics.GraphicsException
+import scoop.graphics.Image
+import scoop.io.encoding.Base64
+import scoop.text.*
+
+// Decode only embedded raster images. No editor delegates link handling to a host.
+internal fun partnerRasterImage(raw: String): (Array<Byte>, String, Int, Int) {
+    val png = raw.startsWith("data:image/png;base64,")
+    requireWork(png || raw.startsWith("data:image/jpeg;base64,"), "请提供内嵌 PNG 或 JPEG，不可引用外部文件")
+    val bytes = Base64.Default.decode(raw.substringAfter(','))
+    val signature = if (png) [137, 80, 78, 71, 13, 10, 26, 10] else [255, 216, 255]
+    requireWork(bytes.size > signature.size && bytes.size <= 16777216L, "图片大小无效")
+    for (i in 0L..<signature.size)
+        requireWork((bytes[i].toInt() and 255) == signature[i], "图片内容与格式不符")
+    val mime = if (png) "image/png" else "image/jpeg"
+    return try {
+        Image
+            .decode(bytes)
+            .use { image ->
+                requireWork(
+                    image.width >
+                        0 &&
+                        image.height >
+                        0 &&
+                        image.width.toLong() *
+                        image.height.toLong() <=
+                        25165824L,
+                    "图片尺寸无效或过大"
+                )
+                (bytes, mime, image.width, image.height)
+            }
+    } catch (_: GraphicsException) {
+        throw IllegalArgumentException(Some("无法解码图片"))
+    }
+}

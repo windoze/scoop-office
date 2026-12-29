@@ -2,6 +2,7 @@ package scoop.office.app
 
 import scoop.collections.*
 import scoop.document.editing.*
+import scoop.office.OfficeFile
 import scoop.office.xlsx.*
 import scoop.office.editing.*
 import scoop.text.*
@@ -139,7 +140,7 @@ internal class SheetBook(initial: XlsxWorkbook, val clock: () -> Long = { workbo
             }
             active = saved.active
             selection(step, forward)
-            recalculate()
+            recalculate(localMillis)
             return
         }
         active = step.index
@@ -185,6 +186,22 @@ internal class SheetBook(initial: XlsxWorkbook, val clock: () -> Long = { workbo
         if (reading || changes.size == 0L) return false
         commit(change().{batch: changes}, label, "ai", Some(time))
         return true
+    }
+
+    fun publishEdit(edit: WorkspaceChange, label: String): Boolean {
+        if (!edit.whole) return publishEdit(edit.cells, label, edit.time)
+        val position = edit.position ?: return false
+        return when (edit.model) {
+            case Workbook(val saved) ->
+                restore(
+                    saved,
+                    position,
+                    label,
+                    "ai",
+                    if (edit.time == 0L) None else Some(edit.time)
+                )
+            else -> false
+        }
     }
 
     fun publish(receipt: WorkbookReceipt) {
@@ -277,7 +294,13 @@ internal class SheetBook(initial: XlsxWorkbook, val clock: () -> Long = { workbo
         }
     }
 
-    fun restore(saved: XlsxWorkbook, position: OfficePosition): Boolean {
+    fun restore(
+        saved: XlsxWorkbook,
+        position: OfficePosition,
+        label: String = "恢复工作簿版本",
+        actor: String = "local",
+        localMillis: Long? = None
+    ): Boolean {
         if (reading ||
             position.page <
             0L ||
@@ -302,7 +325,7 @@ internal class SheetBook(initial: XlsxWorkbook, val clock: () -> Long = { workbo
                 structure: Some(SheetStructureChange(snapshot(), next, true)),
                 destination: Some(cell)
             },
-            "恢复工作簿版本"
+            label, actor, localMillis
         )
         return true
     }

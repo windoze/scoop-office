@@ -1,0 +1,308 @@
+package scoop.office.app
+
+import scoop.collections.*
+import scoop.json.*
+import scoop.office.xlsx.*
+import scoop.text.*
+
+// Page by matching entry, not by coordinates. A long entry keeps the same
+// index until every Unicode scalar has been returned.
+internal class WorkbookReadPage(args: JsonValue) {
+    private val from = args["from"]?.asLong() ?: 1L
+    private val count = args["count"]?.asLong() ?: 100L
+    private val start = args["offset"]?.asLong() ?: 0L
+    private var index = 0L
+    private var bytes = 0L
+    val items = ArrayList<JsonValue>()
+    var next = 0L
+    var nextOffset = 0L
+    val offset: Long get() = if (index == from) start else 0L
+    val done: Boolean get() = next > 0L
+
+    init {
+        requireWork(
+            from >= 1L && count >= 1L && start >= 0L,
+            "from、count 从 1 开始，offset 为非负字符数"
+        )
+    }
+    fun take(): Boolean {
+        if (done) return false
+        index += 1L
+        if (index < from) return false
+        if (items.size >= count || bytes >= 12000L) next = index
+        return !done
+    }
+    fun put(item: JsonValue, length: Long = -1L) {
+        val text = Json.stringify(item)
+        if (items.size > 0L && bytes + text.byteLength > 14000L) {
+            next = index
+            return
+        }
+        // Imported metadata such as a very long list of validation areas can
+        // exceed a whole response. Preserve it as losslessly reassemblable JSON.
+        if (length < 0L && (text.byteLength > 14000L || offset > 0L)) {
+            requireWork(offset < text.charLength, "offset 超出条目")
+            val fragment = shortPart(text, offset, 2000L)
+            val begin = offset
+            val end = offset + fragment.charLength
+            items
+                .add(
+                    jsonObject {
+                        add("jsonFragment", aiText(fragment))
+                        add("offset", aiNumber(begin))
+                        add("length", aiNumber(text.charLength))
+                    }
+                )
+            if (end < text.charLength) {
+                next = index
+                nextOffset = end
+            }
+            bytes += fragment.byteLength
+            return
+        }
+        if (length >= 0L) {
+            requireWork(offset <= length, "offset 超出内容")
+            if (length > offset + 1600L) {
+                next = index
+                nextOffset = offset + 1600L
+            }
+        }
+        items.add(item)
+        bytes += text.byteLength
+    }
+}
+
+private fun workbookSummary(sheet: XlsxSheet, i: Long, id: Long): JsonValue {
+    var top = workbookRows
+    var left = workbookColumns
+    var bottom = 0L
+    var right = 0L
+    var formulas = 0L
+    var links = 0L
+    for (c in sheet.cells) {
+        if (c.formula != "") formulas += 1L
+        if (c.hyperlink != "") links += 1L
+        top = workMin(top, c.row)
+        left = workMin(left, c.column)
+        bottom = workMax(bottom, c.row)
+        right = workMax(right, c.column)
+    }
+    val area = if (top == workbookRows)
+        ""
+    else
+        XlsxMerge(top, left, bottom, right).workbookAddress()
+    val expressions = formulas
+    val urls = links
+    return jsonObject {
+        add("sheet", aiNumber(i + 1L))
+        add("id", aiNumber(id))
+        add("name", aiText(sheet.name))
+        add("hidden", aiFlag(sheet.hidden))
+        add("cells", aiNumber(sheet.cells.size))
+        add("usedRange", aiText(area))
+        add("formulas", aiNumber(expressions))
+        add("links", aiNumber(urls))
+        add("merges", aiNumber(sheet.merges.size))
+        add("rows", aiNumber(sheet.rows.size))
+        add("columns", aiNumber(sheet.columns.size))
+        add("notes", aiNumber(sheet.notes.size))
+        add("rules", aiNumber(sheet.rules.size))
+        add("validations", aiNumber(sheet.validations.size))
+        add("filters", aiNumber(sheet.filters.size))
+        add("pivots", aiNumber(sheet.pivots.size))
+        add("drawings", aiNumber(sheet.drawings.size))
+        add("frozenRows", aiNumber(sheet.frozenRows))
+        add("frozenColumns", aiNumber(sheet.frozenColumns))
+        add("autoFilter", aiText(sheet.autoFilter))
+    }
+}
+
+private fun workbookCellEntry(
+    book: XlsxWorkbook,
+    index: Long,
+    c: XlsxCell,
+    page: WorkbookReadPage
+) {
+    val style = book.styles[c.style]
+    val display = xlsxDisplay(c, style, book.date1904)
+    val formula = if (c.formula == "") "" else "=" + c.formula
+    val length = workMax(
+        workMax(c.value.charLength, display.charLength),
+        workMax(formula.charLength, c.hyperlink.charLength)
+    )
+    val offset = page.offset
+    page
+        .put(
+            jsonObject {
+                add("sheet", aiNumber(index + 1L))
+                add("cell", aiText(xlsxAddress(c.row, c.column)))
+                add("kind", aiText(c.kind))
+                add("value", aiText(shortPart(c.value, offset, 1600L)))
+                add("style", aiNumber(c.style))
+                if (display != c.value) add("display", aiText(shortPart(display, offset, 1600L)))
+                if (formula != "") add("formula", aiText(shortPart(formula, offset, 1600L)))
+                if (c.hyperlink != "")
+                    add("hyperlink", aiText(shortPart(c.hyperlink, offset, 1600L)))
+                if (c.arrayRef != "") add("arrayRef", aiText(c.arrayRef))
+                if (c.spill != "") add("spill", aiText(c.spill))
+                if (c.tokens.size > 0L) add("legacyTokenBytes", aiNumber(c.tokens.size))
+                if (length > 1600L || offset > 0L) {
+                    add("offset", aiNumber(offset))
+                    add("length", aiNumber(length))
+                    if (offset + 1600L < length) add("next_offset", aiNumber(offset + 1600L))
+                }
+            },
+            length
+        )
+}
+
+private fun workbookCellView(
+    book: XlsxWorkbook,
+    current: Long,
+    box: XlsxMerge,
+    view: String,
+    all: Boolean,
+    query: String,
+    page: WorkbookReadPage
+) {
+    val target = book.sheets[current].name.lowercaseAscii()
+    val find = query.lowercaseAscii()
+    for (i in 0L..<book.sheets.size) {
+        if (i != current && !all && view != "dependents") continue
+        val sheet = book.sheets[i]
+        for (c in xlsxCells(sheet)) {
+            if (page.done) return
+            if (view != "dependents" && !box.workbookContains(c.row, c.column)) continue
+            if (view == "links" && c.hyperlink == "") continue
+            if (view in ["formulas", "dependencies", "dependents"] && c.formula == "") continue
+            if (find !=
+                "" &&
+                !c.value.lowercaseAscii().contains(find) &&
+                !c.formula.lowercaseAscii().contains(find) &&
+                !c.hyperlink.lowercaseAscii().contains(find) &&
+                !xlsxDisplay(c, book.styles[c.style], book.date1904).lowercaseAscii().contains(find)
+            )
+                continue
+            if (view == "dependencies" || view == "dependents") {
+                for (ref in xlsxFormulaReads(c.formula, sheet.name)) {
+                    if (view ==
+                        "dependents" &&
+                        (
+                            (ref.sheet != "" && ref.sheet.lowercaseAscii() != target) ||
+                                !box.workbookOverlap(ref.range)
+                        )
+                    )
+                        continue
+                    if (page.take())
+                        page
+                            .put(
+                                jsonObject {
+                                    add("sheet", aiNumber(i + 1L))
+                                    add("cell", aiText(xlsxAddress(c.row, c.column)))
+                                    add("source", aiText(if (ref.sheet == "") "*" else ref.sheet))
+                                    add("range", aiText(ref.range.workbookAddress()))
+                                }
+                            )
+                    if (page.done) return
+                }
+            } else if (page.take()) workbookCellEntry(book, i, c, page)
+        }
+    }
+}
+
+internal fun readPartnerCells(book: XlsxWorkbook, at: OfficePosition, args: JsonValue): JsonValue {
+    args
+        .aiFields(
+            [
+                "sheet",
+                "sheetName",
+                "range",
+                "view",
+                "find",
+                "allSheets",
+                "style",
+                "from",
+                "count",
+                "offset",
+                "drawing",
+                "series",
+                "ref"
+            ]
+        )
+    val index = workbookSheetIndex(book, at, args)
+    val sheet = book.sheets[index]
+    val view = args["view"]?.asString() ?: "cells"
+    val find = args.aiString("find")
+    val all = args.aiBool("allSheets")
+    val isCells = view in ["cells", "links", "formulas", "dependencies", "dependents"]
+    requireWork(!all || isCells, "仅单元格、公式和链接视图支持 allSheets")
+    requireWork(find == "" || isCells || view == "notes", "请在单元格、公式、链接或批注中查找")
+    val cursor = if (at.page == index) at else OfficePosition(index)
+    val box = if (args.containsKey("range"))
+        workbookArea(args.aiString("range"))
+    else if (view == "cells" && find == "" && !all)
+        XlsxMerge(
+            cursor.row, cursor.column, workMin(workbookRows - 1L, cursor.row + 19L),
+            workMin(workbookColumns - 1L, cursor.column + 9L)
+        )
+    else if (view == "dependents")
+        XlsxMerge(cursor.row, cursor.column, cursor.row, cursor.column)
+    else
+        XlsxMerge(0L, 0L, workbookRows - 1L, workbookColumns - 1L)
+    val page = WorkbookReadPage(args)
+    val ids = xlsxSheetIds(book.sheets)
+    if (view == "overview") {
+        for (i in 0L..<book.sheets.size) {
+            if (page.done) break
+            if (page.take()) page.put(workbookSummary(book.sheets[i], i, ids[i]))
+        }
+    } else if (isCells)
+        workbookCellView(book, index, box, view, all, find, page)
+    else
+        workbookMetadata(book, sheet, box, view, args, page)
+    val key = if (view == "overview")
+        "sheets"
+    else if (view == "formulas" || view == "links") "cells" else view
+    return jsonObject {
+        add("sheet", aiNumber(index + 1L))
+        add("sheetName", aiText(sheet.name))
+        add("view", aiText(view))
+        add("active", aiNumber(at.page + 1L))
+        add("activeCell", aiText(xlsxAddress(at.row, at.column)))
+        add("sheetCount", aiNumber(book.sheets.size))
+        add("styleCount", aiNumber(book.styles.size))
+        add("date1904", aiFlag(book.date1904))
+        add("frozenRows", aiNumber(sheet.frozenRows))
+        add("frozenColumns", aiNumber(sheet.frozenColumns))
+        add("autoFilter", aiText(sheet.autoFilter))
+        if (isCells || args.containsKey("range")) add("range", aiText(box.workbookAddress()))
+        if (view != "overview") {
+            add(
+                "sheets",
+                jsonArray {
+                    for (i in 0L..<workMin(20L, book.sheets.size)) {
+                        val tab = book.sheets[i]
+                        add(
+                            jsonObject {
+                                add("sheet", aiNumber(i + 1L))
+                                add("name", aiText(tab.name))
+                                add("cells", aiNumber(tab.cells.size))
+                                add("hidden", aiFlag(tab.hidden))
+                            }
+                        )
+                    }
+                }
+            )
+            if (book.sheets.size > 20L) add("moreSheets", aiText("view=overview, from=21"))
+        }
+        add(
+            key,
+            jsonArray {
+                for (item in page.items)
+                    add(item)
+            }
+        )
+        if (page.next > 0L) add("next", aiNumber(page.next))
+        if (page.nextOffset > 0L) add("next_offset", aiNumber(page.nextOffset))
+    }
+}

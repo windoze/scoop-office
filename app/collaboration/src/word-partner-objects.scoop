@@ -1,0 +1,370 @@
+package scoop.office.app
+
+import scoop.collections.*
+import scoop.document.editor.*
+import scoop.json.*
+import scoop.io.encoding.Base64
+import scoop.office.docx.*
+import scoop.text.*
+import scoop.text.layout.*
+
+internal fun wordFormula(e: Editor, engine: LayoutEngine?, span: ByteRange, text: String) {
+    requireWork(text.trim() != "" && text.byteLength <= 4096L, "请提供简短的公式源码")
+    val _ = FormulaPad(e.doc.input, span, text).commit(e, engine)
+}
+
+internal fun wordLink(text: String) {
+    val value = text.lowercaseAscii()
+    requireWork(
+        text.charLength <=
+            2048L &&
+            !text.contains('\n') &&
+            !text.contains('\r') &&
+            (
+                (value.startsWith("https://") && value.charLength > 8L) ||
+                    (value.startsWith("http://") && value.charLength > 7L) ||
+                    (value.startsWith("mailto:") && value.charLength > 7L) ||
+                    (value.startsWith("#") && value.charLength > 1L)
+            ),
+        "请填写网页、邮件或文内书签链接"
+    )
+}
+
+internal fun wordEditNote(e: Editor, index: Long, action: String, text: String) {
+    val doc = e.doc
+    val note = doc.notes[index]
+    if (action != "delete" && action != "update")
+        requireWork(note.kind == NoteKind.Comment, "只有批注支持回复或解决")
+    if (action == "update" || action == "reply")
+        requireWork(text.trim() != "", "请提供非空 text")
+    else
+        requireWork(text == "", "此操作无需 text")
+    val updated = when (action) {
+        case "update" -> {
+            if (note.kind == NoteKind.Link) wordLink(text)
+            note.{text: text}
+        }
+
+        case "reply" -> {
+            val old = docxReplies(note.replies, note.author, note.replyDetails)
+            val replies = Array<DocxReply>(old.size + 1L) { j ->
+                if (j < old.size) old[j] else DocxReply(text, e.review.author)
+            }
+            note.{
+                resolved: false,
+                replies: if (note.replies == "") text else note.replies + "\n" + text,
+                replyDetails: replies
+            }
+        }
+
+        case "resolve" -> note.{resolved: true}
+        case "reopen" -> note.{resolved: false}
+        case "delete" -> note
+        else -> throw IllegalArgumentException(Some("不支持此注释操作"))
+    }
+    val notes = ArrayList<Note>()
+    for (i in 0L..<doc.notes.size) {
+        if (i != index) notes.add(doc.notes[i]) else if (action != "delete") notes.add(updated)
+    }
+    // The editor exposes whole-snapshot revisions for metadata-only changes.
+    // No text splice is emitted and the local editor's selection stays intact.
+    e.useRevision(doc.{notes: notes.toArray()})
+    if (action ==
+        "delete" &&
+        note.reference !=
+        "" &&
+        note.range.start <
+        note.range.end &&
+        doc.input.index.slice(note.range) ==
+        note.reference
+    ) {
+        e.select(note.range)
+        e.type("")
+    }
+}
+
+private fun wordBoxPage(op: JsonValue, fallback: Long, doc: Story, engine: LayoutEngine?): Long {
+    if (!op.containsKey("page")) return fallback
+    val page = op.wordIndex("page", 1L, 1L, 10000L)
+    if (page > 1L) {
+        val host = engine ?: throw IllegalArgumentException(Some("当前无法核对页号，请使用段落锚点"))
+        requireWork(page <= WordLayout(host).layout(doc).count, "页号超出文档，请用 doc_layout 核对")
+    }
+    return page - 1L
+}
+
+private fun wordCropInput(op: JsonValue, current: DocxCrop): DocxCrop {
+    val raw = op["crop"] ?: return current
+    requireWork(raw.kind == JsonValueKind.Array && raw.size == 4L, "crop 应为左、上、右、下四个裁剪百分比")
+    val values = Array<Long>(4L) { i ->
+        val n = raw[i].asDouble()
+        requireWork(n >= 0.0 && n < 100.0, "裁剪值应大于等于 0、小于 100")
+        (n * 1000.0 + 0.5).toLong()
+    }
+    val crop = DocxCrop(values[0L], values[1L], values[2L], values[3L])
+    requireWork(crop.valid, "请保留部分图片")
+    return crop
+}
+
+private fun wordObjectBounds(op: JsonValue, original: LayoutRect): LayoutRect = LayoutRect(
+    op.wordMeasure("x", original.x, -4096.0, 4096.0), op
+        .wordMeasure("y", original.y, -4096.0, 4096.0),
+    op.wordMeasure("width", original.width, 1.0, 4096.0), op
+        .wordMeasure("height", original.height, 1.0, 4096.0)
+)
+
+private fun wordCheckBox(doc: Story, box: FloatBox) {
+    val b = box.bounds
+    val p = doc.paper
+    if (box.anchor == None) {
+        requireWork(
+            b.x >= 0.0 && b.y >= 0.0 && b.x + b.width <= p.width && b.y + b.height <= p.height,
+            "文本框须在页面内"
+        )
+        return
+    }
+    if (box.wrap == "wrapNone") return
+    var columns = p.columns
+    val row = blockAt(paragraphs(doc.input), box.anchor!!)
+    for (i in 0L..row)
+        columns = doc.formats[i].sectionColumns ?: columns
+    requireWork(b.y >= 0.0 && b.height + b.y <= p.bodyHeight, "锚定对象高度超出版心")
+    if (box.wrap != "") requireWork(b.width <= p.sheet().columnWidth(columns), "对象比锚定栏宽")
+}
+
+private fun wordWrap(op: JsonValue, previous: String = ""): String {
+    val value = op["wrap"]?.asString() ?:
+        return if (previous == "" && op.containsKey("x")) "wrapSquare" else previous
+    requireWork(["wrapNone", "wrapSquare", "wrapTopAndBottom", ""].contains(value), "无效的文字环绕方式")
+    return value
+}
+
+private fun wordAddBox(e: Editor, box: FloatBox) {
+    wordCheckBox(e.doc, box)
+    val p = e.doc.paper
+    val boxes = Array<FloatBox>(p.objects.size + 1L) { i ->
+        if (i == p.objects.size) box else p.objects[i]
+    }
+    e.setPaper(p.{objects: boxes})
+}
+
+internal fun wordAddTextbox(
+    e: Editor,
+    engine: LayoutEngine?,
+    op: JsonValue,
+    text: String,
+    anchored: Boolean
+) {
+    val p = e.doc.paper
+    val page = wordBoxPage(op, 0L, e.doc, engine)
+    val bounds = if (anchored)
+        LayoutRect(0.0, 0.0, 142.0, 64.0)
+    else {
+        requireWork(!op.containsKey("wrap"), "环绕方式仅用于锚定框")
+        val w = op.wordMeasure("width", 160.0, 1.0, p.width)
+        val h = op.wordMeasure("height", 88.0, 1.0, p.height)
+        var y = p.top + 14.0
+        if (!op.containsKey("y"))
+            for (old in p.objects) {
+                if (old.page != page || old.anchor != None) continue
+                if (old.bounds.y + old.bounds.height >= y)
+                    y = old.bounds.y + old.bounds.height + 8.0
+            }
+        val x = if (p.right + w <= p.width) p.width - p.right - w else 0.0
+        LayoutRect(x, y, w, h)
+    }
+    val box = FloatBox(
+        page, wordObjectBounds(op, bounds),
+        if (text != "") text else if (anchored) "随段落移动" else "浮动文本框",
+        if (anchored) Some(e.range.start) else None,
+        wrap = if (anchored) wordWrap(op) else "",
+        foreground = op.aiBool("foreground")
+    )
+    wordAddBox(e, box)
+}
+
+/** Object IDs are scoped to one version. Never treat an image descriptor,
+ * embedded Office package or user text as a path, command or object type. */
+internal fun wordObjectIndex(doc: Story, id: String): Long {
+    requireWork(id.startsWith("i") || id.startsWith("f"), "请从 objects 选择 object 编号")
+    val count = if (id.startsWith("i")) doc.input.objects.size else doc.paper.objects.size
+    val n = id.substring(1L).toLongOrNone() ?: -1L
+    requireWork(n in 1L..count && id.substring(1L) == n.toString(), "对象编号超出范围")
+    return n - 1L
+}
+
+internal fun wordObjectSpan(doc: Story, id: String): ByteRange {
+    val i = wordObjectIndex(doc, id)
+    if (id.startsWith("i")) return doc.input.objects[i].range
+    val at = doc.paper.objects[i].anchor ?: 0L
+    return ByteRange(at, at)
+}
+
+private fun wordChangeInline(e: Editor, op: JsonValue, i: Long, text: String) {
+    val doc = e.doc
+    val input = doc.input
+    val item = input.objects[i]
+    val entry = doc.embedded(item.key)
+    val kind = wordInlineKind(entry)
+    requireWork(kind == "image" || kind == "component", "被动嵌入对象仅支持复制或删除")
+    requireWork(!op.wordHas(["page", "x", "y", "foreground", "anchored"]), "内嵌对象随文字排版")
+    requireWork(!op.containsKey("crop") || kind == "image", "仅图片可裁剪")
+    val width = op.wordMeasure("width", item.size.inline, 1.0, 4096.0)
+    val height = op.wordMeasure("height", item.size.block, 1.0, 4096.0)
+    val label = if (op.containsKey("text")) text else item.alternateText
+    val objects = Array<InlineItem>(input.objects.size) { j ->
+        if (i != j)
+            input.objects[j]
+        else
+            item.{
+                size: LogicalSize(width, height),
+                alternateText: label,
+                alignment: if (kind == "image") ObjectAlignment.Baseline(height) else item.alignment
+            }
+    }
+    val embeds = Array<Embed>(doc.embeds.size) { j ->
+        val old = doc.embeds[j]
+        if (old.key != item.key || kind != "image")
+            old
+        else {
+            val crop = wordCropInput(op, wordInlineCrop(old))
+            when (old.picture) {
+                case Some(val source) ->
+                    old.{
+                        picture: Some(
+                            source.{
+                                description: label,
+                                width: width * 0.75,
+                                height: height * 0.75,
+                                crop: crop
+                            }
+                        )
+                    }
+
+                case None -> {
+                    val payload = old.kind.split(':')[3L]
+                    val prefix = "image:" +
+                        width.toString() +
+                        ":" +
+                        height.toString() +
+                        ":" +
+                        payload
+                    val suffix = if (crop == DocxCrop())
+                        ""
+                    else
+                        f":${crop.left}:${crop.top}:${crop.right}:${crop.bottom}"
+                    old.{kind: prefix + suffix}
+                }
+            }
+        }
+    }
+    val next = resolvedParagraph(
+        input.stamp,
+        input.text,
+        input.base,
+        input.runs,
+        objects,
+        input.style,
+        input.ruby,
+        input.combined,
+        Some(input.index)
+    )
+    e.useRevision(doc.{input: next, embeds: embeds})
+}
+
+internal fun wordEditObject(e: Editor, op: JsonValue, text: String, engine: LayoutEngine?) {
+    val doc = e.doc
+    val id = op.aiString("object")
+    val i = wordObjectIndex(doc, id)
+    val action = op.aiString("action")
+    requireWork(
+        action == "copy" || action == "delete" || action == "update",
+        "对象操作可用 copy、delete、update"
+    )
+    if (id.startsWith("i")) {
+        val source = doc.input.objects[i]
+        if (action == "copy") {
+            val pos = e.range.end
+            e.select(source.range)
+            val clip = e.copy()
+            e.select(ByteRange(pos, pos))
+            e.paste(clip.{notes: [], paper: clip.paper.{objects: []}})
+        } else if (action == "delete") {
+            e.select(source.range)
+            e.type("")
+        } else if (wordInlineKind(doc.embedded(source.key)) == "formula") {
+            op.aiFields(["op", "action", "object", "text"])
+            wordFormula(e, engine, source.range, text)
+        } else
+            wordChangeInline(e, op, i, text)
+        return
+    }
+    val box = doc.paper.objects[i]
+    requireWork(box.hasPicture || !op.containsKey("crop"), "仅图片可裁剪")
+    val anchored = op["anchored"]?.asBoolean() ?:
+        (box.anchor != None || op.containsKey("paragraph"))
+    requireWork(anchored || !box.hasPicture, "浮动图片需要段落锚点")
+    val anchor = if (!anchored)
+        None
+    else if (op.containsKey("paragraph")) Some(e.range.start) else box.anchor
+    requireWork(!anchored || anchor != None, "请提供锚定段 paragraph")
+    val next = box.{
+        bounds: wordObjectBounds(op, box.bounds),
+        caption: if (op.containsKey("text")) text else box.caption,
+        anchor: anchor,
+        wrap: if (anchored) wordWrap(op, box.wrap) else "",
+        page: wordBoxPage(op, box.page, doc, engine),
+        crop: wordCropInput(op, box.crop),
+        foreground: op["foreground"]?.asBoolean() ?: box.foreground
+    }
+    if (action == "copy") {
+        wordAddBox(e, next)
+        return
+    }
+    if (action == "update" && op.wordHas(wordBoxFields)) wordCheckBox(doc, next)
+    val boxes = ArrayList<FloatBox>()
+    for (j in 0L..<doc.paper.objects.size) {
+        if (j != i) boxes.add(doc.paper.objects[j]) else if (action != "delete") boxes.add(next)
+    }
+    e.setPaper(doc.paper.{objects: boxes.toArray()})
+}
+
+// Decode only validated in-memory raster data. Appending an anchored image
+// never replaces another image attached to the same paragraph.
+internal fun wordAddPicture(e: Editor, op: JsonValue, text: String) {
+    val(bytes, _, pixelWidth, pixelHeight) = partnerRasterImage(op.aiString("image"))
+    val ratio = pixelWidth.toDouble() / pixelHeight.toDouble()
+    val defaultWidth = if (ratio * 124.0 < 172.0) ratio * 124.0 else 172.0
+    val width = op
+        .wordMeasure(
+            "width",
+            if (op.containsKey("height")) op["height"]!!.asDouble() * ratio else defaultWidth,
+            1.0,
+            4096.0
+        )
+    val height = op.wordMeasure("height", width / ratio, 1.0, 4096.0)
+    requireWork(width >= 1.0 && width <= 4096.0 && height >= 1.0 && height <= 4096.0, "图片尺寸超出允许范围")
+    val data = Base64.Default.encode(bytes)
+    val label = if (text == "") "图片" else text
+    if (op.aiBool("anchored")) {
+        val bounds = wordObjectBounds(op, LayoutRect(0.0, 0.0, width, height))
+        wordAddBox(
+            e,
+            FloatBox(
+                0L,
+                bounds,
+                label,
+                Some(e.range.start),
+                data,
+                wrap = wordWrap(op),
+                foreground = op.aiBool("foreground")
+            )
+        )
+    } else {
+        requireWork(!op.wordHas(["x", "y", "foreground", "wrap"]), "内嵌图片随文字排版，定位请用 anchored=true")
+        val at = e.range.end
+        e.select(ByteRange(at, at))
+        val kind = "image:" + width.toString() + ":" + height.toString() + ":" + data
+        e.insertObject(kind, label, width, height, height)
+    }
+}

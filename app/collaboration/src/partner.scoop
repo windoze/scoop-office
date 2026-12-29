@@ -48,7 +48,8 @@ internal class WritingPartner {
                             log.line.revision,
                             args,
                             log.line.head,
-                            Some(log.activity(editor.range, startedAt))
+                            Some(log.activity(editor.range, startedAt)),
+                            editor.tracking
                         )
                         val items = reading["paragraphs"]
                         val owner = log.byline("assistant-author")
@@ -87,7 +88,7 @@ internal class WritingPartner {
         time: String,
         engine: LayoutEngine?
     ): JsonValue {
-        args.aiFields(["version", "operations", "summary", "reference", "preview"])
+        args.aiFields(["version", "operations", "summary", "reference", "preview", "tracking"])
         val log = editor.contributions
         requireWork(
             args.aiLong("version") == log.line.revision,
@@ -95,20 +96,28 @@ internal class WritingPartner {
         )
         val operations = args["operations"] ?:
             throw IllegalArgumentException(Some("请提供 operations 数组"))
-        requireWork(operations.size > 0L && operations.size <= 64L, "每批支持 1 至 64 步编辑")
+        requireWork(
+            operations.kind ==
+                JsonValueKind.Array &&
+                operations.size >
+                0L &&
+                operations.size <=
+                64L,
+            "每批支持 1 至 64 步编辑"
+        )
         val note = args.aiString("summary").trim()
         requireWork(note != "" && note.charLength <= 500L, "请写一句简短的提交说明 summary")
         val cue = args.aiString("reference").trim()
         requireWork(cue == "" || log.line.preview(cue) != None, "引用无效，请先用 doc_history 预览")
         val scratch = Editor(editor.doc)
         scratch.review.author = "AI 助手"
-        scratch.review.tracking = editor.tracking
+        scratch.review.tracking = editor.tracking || args.aiBool("tracking")
         val batch = PartnerBatch(scratch, engine)
         var i = 0L
         for (op in operations.elements()) {
             i += 1L
             try {
-                batch.apply(op, log)
+                batch.apply(op, log, args.aiBool("preview"))
             } catch (ex: Exception) {
                 throw IllegalArgumentException(
                     Some("第" + i.toString() + "步未执行，整批保留原稿。" + (ex.message ?: "请核对操作"))
@@ -120,13 +129,7 @@ internal class WritingPartner {
             "内容没有变化，无需重复编辑"
         )
         if (args.aiBool("preview")) {
-            val view = partnerRead(
-                scratch.doc,
-                scratch.range,
-                log.line.revision,
-                jsonObject { add("view", aiText("paragraphs")) },
-                log.line.head
-            )
+            val view = batch.preview(log.line.revision, log.line.head)
             return jsonObject {
                 add("preview", view);
                 add("applied", aiFlag(false))

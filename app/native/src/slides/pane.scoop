@@ -41,17 +41,18 @@ internal class SlidesPane(val bridge: OfficeBridge, initial: PptxPresentation) :
                 bridge
                     .recordRevision(
                         actor, summary, OfficeFile.Presentation(revision.deck), OfficePosition(
-                            revision.page
+                            revision.page, 0L, revision.shape + 1L
                         )
                     )
             }
         )
         bridge.acceptingEdits = { !bridge.reading && doc.editable && !editing() }
         bridge.activePosition = { OfficePosition(doc.page, 0L, doc.selected + 1L) }
+        bridge.activeSelection = { WorkspaceSelection(shapeIds = doc.selectedIds()) }
         bridge.publishEdit = { edit, label ->
             val ok = when (edit.model) {
                 case Presentation(val deck) ->
-                    bridge.acceptingEdits() && doc.publishEdit(deck, label)
+                    bridge.acceptingEdits() && doc.publishEdit(deck, label, edit.position)
                 else -> false
             }
             if (ok) {

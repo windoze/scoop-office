@@ -1,0 +1,342 @@
+package scoop.office.app
+
+import scoop.collections.*
+import scoop.json.*
+import scoop.office.editing.*
+import scoop.office.xlsx.*
+import scoop.text.*
+
+internal fun JsonValue.workbookColor(key: String, fallback: String): String {
+    if (!containsKey(key)) return fallback
+    val raw = aiString(key).uppercaseAscii()
+    if (raw == "") return ""
+    val color = if (raw.startsWith('#')) raw.substring(1L) else raw
+    requireWork(color.charLength == 6L, "请输入六位 RGB 颜色")
+    for (c in color.toMutableCharArray())
+        requireWork("0123456789ABCDEF".contains(c), "无效的 RGB 颜色")
+    return color
+}
+
+private fun workbookStyle(s: XlsxStyle, op: JsonValue): XlsxStyle {
+    fun edge(key: String, fallback: String): String {
+        if (!op.containsKey(key)) return fallback
+        val kind = op.aiString(key)
+        requireWork(
+            kind in
+                [
+                    "",
+                    "thin",
+                    "medium",
+                    "thick",
+                    "double",
+                    "dashed",
+                    "dotted",
+                    "hair",
+                    "mediumDashed",
+                    "dashDot",
+                    "mediumDashDot",
+                    "dashDotDot",
+                    "mediumDashDotDot",
+                    "slantDashDot"
+                ],
+            "边框样式无效"
+        )
+        return kind
+    }
+    val next = s.{
+        font: op["font"]?.asString() ?: s.font,
+        color: op.workbookColor("color", s.color),
+        background: op.workbookColor("background", s.background),
+        alignment: op["align"]?.asString() ?: s.alignment,
+        vertical: op["vertical"]?.asString() ?: s.vertical,
+        numberFormat: op["format"]?.asString() ?: s.numberFormat,
+        left: edge("left", s.left),
+        right: edge("right", s.right),
+        top: edge("top", s.top),
+        bottom: edge("bottom", s.bottom),
+        leftColor: op.workbookColor("leftColor", s.leftColor),
+        rightColor: op.workbookColor("rightColor", s.rightColor),
+        topColor: op.workbookColor("topColor", s.topColor),
+        bottomColor: op.workbookColor("bottomColor", s.bottomColor),
+        bold: op["bold"]?.asBoolean() ?: s.bold,
+        italic: op["italic"]?.asBoolean() ?: s.italic,
+        underline: op["underline"]?.asBoolean() ?: s.underline,
+        strike: op["strike"]?.asBoolean() ?: s.strike,
+        wrap: op["wrap"]?.asBoolean() ?: (s.wrap && !op.aiBool("shrink")),
+        shrink: op["shrink"]?.asBoolean() ?: (s.shrink && !op.aiBool("wrap")),
+        rotation: op["rotation"]?.asLong() ?: s.rotation,
+        indent: op["indent"]?.asLong() ?: s.indent,
+        size: op["size"]?.asDouble() ?: s.size
+    }
+    requireWork(
+        next.size.isFinite() &&
+            next.size >=
+            1.0 &&
+            next.size <=
+            400.0 &&
+            next.font.trim() !=
+            "" &&
+            next.font.charLength <=
+            255L,
+        "请核对字体或字号"
+    )
+    requireWork(next.numberFormat != "" && next.numberFormat.charLength <= 255L, "数字格式应为 1 至 255 字")
+    requireWork(
+        next.alignment in
+            [
+                "",
+                "general",
+                "left",
+                "center",
+                "right",
+                "fill",
+                "justify",
+                "centerContinuous",
+                "distributed"
+            ] &&
+            next.vertical in
+            ["", "top", "center", "bottom", "justify", "distributed"],
+        "对齐方式无效"
+    )
+    requireWork(
+        next.indent >=
+            0L &&
+            next.indent <=
+            250L &&
+            ((next.rotation >= 0L && next.rotation <= 180L) || next.rotation == 255L) &&
+            !(next.shrink && next.wrap),
+        "请核对缩进、旋转及换行设置"
+    )
+    return next
+}
+
+private fun workbookFormat(
+    book: XlsxWorkbook,
+    page: Long,
+    op: JsonValue,
+    map: HashMap<Long, XlsxCell>
+): XlsxWorkbook {
+    op
+        .workbookFields(
+            [
+                "style",
+                "range",
+                "font",
+                "color",
+                "background",
+                "align",
+                "vertical",
+                "format",
+                "left",
+                "right",
+                "top",
+                "bottom",
+                "leftColor",
+                "rightColor",
+                "topColor",
+                "bottomColor",
+                "bold",
+                "italic",
+                "underline",
+                "strike",
+                "wrap",
+                "shrink",
+                "rotation",
+                "indent",
+                "size"
+            ]
+        )
+    val creating = op.aiString("op") == "create_style"
+    requireWork(!creating || !op.containsKey("range"), "create_style 不接受范围，请使用 format")
+    val base = op.aiLong("style")
+    if (op.containsKey("style")) requireWork(base >= 0L && base < book.styles.size, "样式编号不存在")
+    val styles = ArrayList<XlsxStyle>()
+    for (style in book.styles)
+        styles.add(style)
+    val remap = HashMap<Long, Long>()
+    fun formatId(id: Long): Long {
+        val from = if (base >= 0L) base else id
+        val mapped = remap[from]
+        if (mapped != None) return mapped!!
+        val next = workbookStyle(book.styles[from], op)
+        var i = if (creating) styles.size else 0L
+        while (i < styles.size && styles[i] != next)
+            i += 1L
+        if (i == styles.size) {
+            requireWork(i < 65536L, "单元格格式数量过多")
+            styles.add(next)
+        }
+        remap[from] = i
+        return i
+    }
+    if (creating) {
+        val _ = formatId(0L)
+        return book.{styles: styles.toArray()}
+    }
+    val area = workbookArea(op.aiString("range"))
+    area.checkWorkbookBlock()
+    for (r in area.row..area.lastRow)
+        for (c in area.column..area.lastColumn) {
+            val key = r * workbookColumns + c
+            val old = map[key] ?: XlsxCell(r, c, kind = "blank")
+            val style = formatId(old.style)
+            if (old.style != style) map[key] = old.{style: style}
+        }
+    return workbookWithCells(book.{styles: styles.toArray()}, page, map)
+}
+
+private fun workbookWithCells(
+    book: XlsxWorkbook,
+    page: Long,
+    data: HashMap<Long, XlsxCell>
+): XlsxWorkbook {
+    val list = ArrayList<XlsxCell>()
+    for (key in data.keys)
+        list.add(data[key]!!)
+    val sheet = book.sheets[page].{cells: list.toArray()}
+    return book.withPartnerSheet(page, sheet.{cells: xlsxCells(sheet)})
+}
+
+private fun workbookPaste(
+    book: XlsxWorkbook,
+    page: Long,
+    op: JsonValue,
+    cells: WorkbookCells,
+    millis: Long
+): XlsxWorkbook {
+    op.workbookFields(["cell", "value"])
+    val a = partnerAddress(op.aiString("cell"))
+    val text = op.workbookValue().replace("\r\n", "\n").replace("\r", "\n")
+    val lines = text.split('\n')
+    val rows = if (text.endsWith('\n')) lines.size - 1L else lines.size
+    val batch = ArrayList<WorkbookInput>()
+    for (r in 0L..<rows) {
+        var column = a.column
+        for (field in lines[r].split('\t')) {
+            requireWork(
+                a.row +
+                    r <
+                    workbookRows &&
+                    column <
+                    workbookColumns &&
+                    batch.size <
+                    workbookBlockLimit,
+                "粘贴区域越界或超过 50,000 格"
+            )
+            batch.add(WorkbookInput(a.row + r, column, field))
+            column += 1L
+        }
+    }
+    val parsed = cells.input(batch.toArray())
+    if (parsed.changes.size == 0L) return book
+    val writes = Array<WorkbookWrite>(parsed.changes.size) { i ->
+        val item = parsed.changes[i]
+        val c = item.next ?:
+            XlsxCell(item.key / workbookColumns, item.key % workbookColumns, kind = "blank")
+        val formula = c.formula != ""
+        WorkbookWrite(
+            book.sheets[page].id, c.row, c.column, if (formula) "formula" else c.kind,
+            if (formula) c.formula else c.value, c.style
+        )
+    }
+    val frame = WorkbookFrame(book.{styles: parsed.styles})
+    val patch = WorkbookPatch(frame, writes, localMillis = Some(millis))
+    return applyWorkbookPatch(frame, patch)?.book ?:
+        throw IllegalArgumentException(Some("批量写入中有无效的公式、数值或验证条件"))
+}
+
+private fun workbookLink(
+    sheet: XlsxSheet,
+    op: JsonValue,
+    map: HashMap<Long, XlsxCell>
+) {
+    op.workbookFields(["cell", "value"])
+    val a = partnerAddress(op.aiString("cell"))
+    val target = op.workbookValue().trim()
+    val lower = target.lowercaseAscii()
+    requireWork(
+        lower ==
+            "" ||
+            lower.startsWith("https://") ||
+            lower.startsWith("http://") ||
+            lower.startsWith("mailto:") ||
+            lower.startsWith('#'),
+        "仅支持内部位置或 HTTP、HTTPS、邮件地址"
+    )
+    requireWork(
+        target.charLength <= 8192L && !target.contains('\n') && !target.contains('\r'),
+        "超链接无效"
+    )
+    for (m in sheet.merges)
+        requireWork(
+            !m.workbookContains(a.row, a.column) || (a.row == m.row && a.column == m.column),
+            "请编辑合并区域的左上角"
+        )
+    val key = a.row * workbookColumns + a.column
+    val cell = map[key] ?: XlsxCell(a.row, a.column, kind = "blank")
+    requireWork(cell.spill == "", "请编辑动态数组的左上角")
+    if (cell.hyperlink == target) return
+    map[key] = if (cell.kind == "blank" && target != "")
+        cell.{kind: "text", value: target, hyperlink: target}
+    else
+        cell.{hyperlink: target}
+}
+
+internal fun workbookGridEdit(
+    book: XlsxWorkbook,
+    page: Long,
+    op: JsonValue,
+    millis: Long
+): XlsxWorkbook {
+    val sheet = book.sheets[page]
+    val data = HashMap<Long, XlsxCell>()
+    for (cell in sheet.cells)
+        data[cell.row * workbookColumns + cell.column] = cell
+    val cells = WorkbookCells(
+        { r, c -> data[r * workbookColumns + c] },
+        book.styles, book.date1904, sheet.merges
+    )
+    val name = op.aiString("op")
+    if (name == "write_range") return workbookPaste(book, page, op, cells, millis)
+    if (name == "format" || name == "create_style") return workbookFormat(book, page, op, data)
+    if (name == "link") {
+        workbookLink(sheet, op, data)
+        if (sheet.validations.size != 0L) {
+            val a = partnerAddress(op.aiString("cell"))
+            val validator = XlsxValidator(sheet.validations, book.date1904) { r, c ->
+                data[r * workbookColumns + c]
+            }
+            val violation = validator.violation(a.row, a.column)
+            if (violation != None) throw IllegalArgumentException(violation)
+        }
+        return workbookWithCells(book, page, data)
+    }
+    if (name == "sort")
+        op.workbookFields(["range", "header", "descending"])
+    else
+        op.workbookFields(["range"])
+    val range = workbookArea(op.aiString("range"))
+    range.checkWorkbookBlock()
+    val batch = when (name) {
+        case "clear" -> cells.clear(range)
+
+        case "sort" -> {
+            val area = if (op.aiBool("header")) range.{row: range.row + 1L} else range
+            cells.sort(area, op.aiBool("descending"))
+        }
+
+        else -> cells.fill(range, name == "fill_down")
+    }
+    validateWorkbookBatch(batch, book.{active: page}, Some(millis))
+    for (patch in batch.changes) {
+        when (patch.next) {
+            case Some(val cell) -> data[patch.key] = cell
+
+            case None -> {
+                val _ = data.remove(patch.key)
+            }
+        }
+    }
+    val result = workbookWithCells(book, page, data)
+    return calculateXlsx(result, Some(millis))
+}

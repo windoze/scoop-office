@@ -155,8 +155,21 @@ internal class DeckSession(initial: PptxPresentation, private val changed: () ->
     }
     // The author owns the change. Accept on the viewing port so the viewer can
     // reverse this batch with the same history controls as a local command.
-    fun publishEdit(saved: PptxPresentation, label: String): Boolean {
+    fun publishEdit(
+        saved: PptxPresentation,
+        label: String,
+        position: OfficePosition? = None
+    ): Boolean {
         if (!editable) return false
+        if (position !=
+            None &&
+            (
+                position!!.page <
+                    0L ||
+                    (position!!.page >= saved.slides.size && position!!.page != 0L)
+            )
+        )
+            return false
         val source = edits
             .connect(
                 EditSource("ai", "assistant", ActorKind.Agent, "desktop"),
@@ -171,7 +184,24 @@ internal class DeckSession(initial: PptxPresentation, private val changed: () ->
             receipt = Some(accepted)
             if (!accepted.applied || accepted.replayed) return false
             identifiers.reserve(edits.current)
-            commitLocal(accepted, reposition(state), label)
+            val next = when (position) {
+                case Some(val at) -> {
+                    val shape = if (at.page <
+                        edits.current.slides.size &&
+                        at.column >
+                        0L &&
+                        at.column <=
+                        edits.current.slides[at.page].shapes.size
+                    )
+                        at.column - 1L
+                    else
+                        -1L
+                    DeckRevision(edits.current, at.page, shape)
+                }
+
+                case None -> reposition(state)
+            }
+            commitLocal(accepted, next, label)
             return true
         } finally {
             source.close()

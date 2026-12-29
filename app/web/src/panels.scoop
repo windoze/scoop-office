@@ -146,6 +146,7 @@ internal class Panels {
     fun history(action: String, source: String): String {
         val args = Json.parse(source)
         val format = args.string("format")
+        requireWork(format == workbookSuffix || format == presentationSuffix, "未知的工作稿格式")
         if (action == "init") {
             val _ = start(args, format)
             return "{}"
@@ -154,16 +155,26 @@ internal class Panels {
         if (action.startsWith("writer_")) {
             val partner = if (format == workbookSuffix) bookPartner!! else deckPartner!!
             val at = viewPosition(args.list("position"))
+            val focus = args["selection"] ?: jsonObject {}
+            val ids = focus.list("shapeIds")
+            val selection = WorkspaceSelection(
+                focus.string("range"), focus.number("drawing"), Array<Long>(ids.size) { i ->
+                    ids[i].asLong()
+                }
+            )
             val before = log.version
             val reply = partner
-                .request(action.substring(7L), args, at, args.aiString("time")) { change, note ->
-                    log.record("ai", note, change.model, at)
+                .request(action.substring(7L), args, at, args.aiString("time"), selection) {
+                    change,
+                    note
+                    ->
+                    log.record("ai", note, change.model, change.position ?: at)
                     true
                 }
             if (log.version == before) return Json.stringify(reply)
             val next = log.archive.line.current.open(format)
             if (format == workbookSuffix) recordedSheet = None
-            val view = panelData(next, Some(at))
+            val view = panelData(next, Some(log.archive.line.current.position))
             return Json
                 .stringify(
                     jsonObject {

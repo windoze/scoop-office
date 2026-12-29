@@ -1,0 +1,292 @@
+package scoop.office.app
+
+import scoop.collections.*
+import scoop.document.editor.*
+import scoop.json.*
+import scoop.text.*
+import scoop.text.layout.*
+
+internal fun JsonValue.wordMeasure(
+    key: String,
+    default: Double,
+    low: Double,
+    high: Double
+): Double {
+    val value = this[key]?.asDouble() ?: return default
+    requireWork(value.isFinite() && value >= low && value <= high, "请核对 " + key + " 的数值范围")
+    return value
+}
+
+private fun JsonValue.wordPoints(key: String, default: Double, min: Double = 0.0): Double =
+    if (containsKey(key)) wordMeasure(key, 0.0, min, 2000.0) * 4.0 / 3.0 else default
+
+private fun wordDecorate(flags: Long, bit: Long, value: Boolean?): Long = if (value ==
+    None ||
+    ((flags and bit) != 0L) ==
+    value!!
+)
+    flags
+else
+    flags xor bit
+
+internal val wordFaceFields = [
+    "font",
+    "size",
+    "bold",
+    "italic",
+    "underline",
+    "strike",
+    "highlight",
+    "color",
+    "tracking"
+]
+
+internal val wordParagraphFields = [
+    "heading",
+    "before",
+    "after",
+    "indent",
+    "right_indent",
+    "first_line",
+    "line",
+    "line_rule",
+    "keep_next",
+    "keep_lines",
+    "break",
+    "widows"
+]
+
+internal fun JsonValue.wordHas(keys: Array<String>): Boolean {
+    for (k in keys)
+        if (containsKey(k)) return true
+    return false
+}
+
+private fun wordStyleRun(op: JsonValue, s: RunStyle): RunStyle {
+    val family = op.aiString("font").trim()
+    val bold = op["bold"]?.asBoolean()
+    val italic = op["italic"]?.asBoolean()
+    var flags = wordDecorate(s.paintId, 8L, op["underline"]?.asBoolean())
+    flags = wordDecorate(flags, 16L, op["strike"]?.asBoolean())
+    flags = wordDecorate(flags, 32L, op["highlight"]?.asBoolean())
+    val font = s.font
+    return s.{
+        font: font.{
+            families: if (family == "") font.families else [family, "sans-serif"],
+            weight: if (bold == None) font.weight else if (bold!!) 700 else 400,
+            slant: if (italic == None) font.slant else if (italic!!) Slant.Italic else Slant.Upright
+        },
+        tracking: op.wordPoints("tracking", s.tracking, -100.0),
+        paintId: flags
+    }
+}
+
+private fun wordParagraphRule(op: JsonValue, f: Format): Format {
+    val p = f.paragraph
+    val rule = op.aiString("line_rule")
+    val line = if (!op.containsKey("line") && !op.containsKey("line_rule"))
+        p.lineHeight
+    else if (rule == "natural") {
+        requireWork(!op.containsKey("line"), "自然行距请省略 line")
+        LineHeight.Natural
+    } else {
+        requireWork(op.containsKey("line"), "请指定 line 行距")
+        if (rule == "" || rule == "multiple")
+            LineHeight.Multiple(op.wordMeasure("line", 1.0, 0.1, 20.0))
+        else if (rule == "exact")
+            LineHeight.Exact(op.wordPoints("line", 0.0, 0.1))
+        else if (rule == "atLeast")
+            LineHeight.AtLeast(op.wordPoints("line", 0.0, 0.1))
+        else
+            throw IllegalArgumentException(Some("未知行距类型"))
+    }
+    val start = when (op.aiString("break")) {
+        case "" -> f.start
+        case "page" -> Start.Page
+        case "column" -> Start.Column
+        case "flow" -> Start.Flow
+        else -> throw IllegalArgumentException(Some("未知分隔类型"))
+    }
+    return f.{
+        paragraph: p.{
+            startIndent: op.wordPoints("indent", p.startIndent),
+            endIndent: op.wordPoints("right_indent", p.endIndent),
+            firstLineDelta: op.wordPoints("first_line", p.firstLineDelta, -2000.0),
+            lineHeight: line
+        },
+        heading: op.wordIndex("heading", f.heading, 0L, 9L),
+        before: op.wordPoints("before", f.before),
+        after: op.wordPoints("after", f.after),
+        keepNext: op["keep_next"]?.asBoolean() ?: f.keepNext,
+        keepTogether: op["keep_lines"]?.asBoolean() ?: f.keepTogether,
+        start: start,
+        widows: op.wordIndex("widows", f.widows, 1L, 64L)
+    }
+}
+
+internal fun wordSetFormat(e: Editor, op: JsonValue) {
+    if (op.containsKey("style")) e.applyNamedStyle(op.aiString("style"))
+    if (op.wordHas(wordFaceFields)) {
+        requireWork(e.range.start < e.range.end, "设置字符格式需要非空范围")
+        if (op.containsKey("font")) {
+            val family = op.aiString("font").trim()
+            requireWork(
+                family != "" && family.charLength <= 128L && !family.contains('\n'),
+                "请使用有效字体名"
+            )
+        }
+        if (op.containsKey("size")) applyWordSize(e, op.wordMeasure("size", 12.0, 1.0, 400.0))
+        if (op.containsKey("color")) {
+            val color = op.aiString("color")
+            applyWordColor(e, if (color.startsWith("#")) color.substring(1L) else color)
+        }
+        if (op.wordHas(["font", "bold", "italic", "underline", "strike", "highlight", "tracking"])
+        ) {
+            val _ = op.wordMeasure("tracking", 0.0, -100.0, 100.0)
+            e.format { s -> wordStyleRun(op, s) }
+        }
+    }
+    if (op.wordHas(wordParagraphFields)) {
+        val doc = e.doc
+        e
+            .formatParagraph { f ->
+                val next = wordParagraphRule(op, f)
+                val p = next.paragraph
+                requireWork(
+                    p.startIndent +
+                        p.endIndent +
+                        p.firstLineDelta <
+                        doc.paper.bodyWidth &&
+                        p.startIndent +
+                        p.endIndent <
+                        doc.paper.bodyWidth,
+                    "缩进超出版心"
+                )
+                next
+            }
+    }
+}
+
+internal val wordSettingKeys = [
+    "name",
+    "parent",
+    "next",
+    "family",
+    "eastAsia",
+    "size",
+    "color",
+    "bold",
+    "italic",
+    "underline",
+    "strike",
+    "tracking",
+    "heading",
+    "align",
+    "before",
+    "after",
+    "left",
+    "right",
+    "first",
+    "lineRule",
+    "line",
+    "keepNext",
+    "keepLines",
+    "page",
+    "pattern",
+    "format",
+    "start",
+    "restart",
+    "hanging",
+    "alignment",
+    "suffix",
+    "legal",
+    "style",
+    "linked"
+]
+
+// Use the same defaults and validation as the native and web style dialogs.
+// A partial update inherits every form value the caller did not supply.
+internal fun wordApplyForm(e: Editor, op: JsonValue) {
+    val style = op.aiString("op") == "style"
+    val title = if (style) "管理样式" else "编号模板"
+    val id = if (style)
+        op.aiString("style")
+    else
+        (op.wordIndex("level", 1L, 1L, 9L) - 1L).toString()
+    val action = if (style) op.aiString("action") else "save"
+    val form = wordForm(e, title, id)
+    requireWork(id != "" && id == form.selected, "样式 ID 或编号级别不存在")
+    if (action == "apply" || action == "delete") {
+        requireWork(
+            !op.containsKey("settings") && (action != "delete" || form.removable),
+            "无法删除内置样式，或存在多余设置"
+        )
+        applyWordForm(e, title, id, action, jsonObject {})
+        return
+    }
+    requireWork(action == "save" || action == "both", "样式操作可用 apply、save、both、delete")
+    val settings = op["settings"] ?: throw IllegalArgumentException(Some("请填写 settings"))
+    settings.aiFields(wordSettingKeys)
+    requireWork(settings.size > 0L, "请填写需要更改的设置")
+    for (k in settings.keys()) {
+        var found = false
+        for (field in form.fields) {
+            if (field.key != k) continue
+            val value = settings.aiString(k)
+            requireWork(value.charLength <= 256L && !value.contains('\n'), "设置过长或含换行")
+            found = field.choices.size == 0L
+            for (choice in field.choices)
+                if (value == choice.id) found = true
+        }
+        requireWork(found, "该样式或编号不支持此字段或选项 " + k)
+    }
+    val merged = jsonObject {
+        for (field in form.fields) {
+            val fallback = if (!style && field.key == "linked") "0" else field.value
+            add(field.key, settings[field.key] ?: aiText(fallback))
+        }
+    }
+    applyWordForm(e, title, id, action, merged)
+}
+
+internal fun wordSetPaper(e: Editor, op: JsonValue, actions: Actions) {
+    val p = e.doc.paper
+    val next = p.{
+        width: op.wordMeasure("width", p.width, 240.0, 4096.0),
+        height: op.wordMeasure("height", p.height, 240.0, 4096.0),
+        margin: op.wordMeasure("left", p.margin, 0.0, 5000.0),
+        marginRight: if (op.containsKey("right") || op.containsKey("left"))
+            Some(op.wordMeasure("right", p.right, 0.0, 5000.0))
+        else
+            p.marginRight,
+        marginTop: if (op.containsKey("top") || op.containsKey("left"))
+            Some(op.wordMeasure("top", p.top, 0.0, 5000.0))
+        else
+            p.marginTop,
+        marginBottom: if (op.containsKey("bottom") || op.containsKey("left"))
+            Some(op.wordMeasure("bottom", p.bottom, 0.0, 5000.0))
+        else
+            p.marginBottom,
+        columns: op.wordIndex("columns", p.columns, 1L, 128L),
+        gap: op.wordMeasure("gap", p.gap, 0.0, 1000.0),
+        contents: op["contents"]?.asBoolean() ?: p.contents
+    }
+    val _ = next.sheet().columnWidth(next.columns)
+    for (f in e.doc.formats)
+        if (f.sectionColumns != None) {
+            val _ = next.sheet().columnWidth(f.sectionColumns!!)
+        }
+    e.setPaper(next)
+    for (key in ["header", "footer"])
+        if (op.containsKey(key)) {
+            val value = op.aiString(key)
+            requireWork(
+                value.byteLength <=
+                    32768L &&
+                    !value.contains('\u{fffc}') &&
+                    !value.contains('\u{0}'),
+                "页眉页脚内容无效"
+            )
+            actions.run(if (key == "header") "页眉" else "页脚", 0L, value)
+        }
+}

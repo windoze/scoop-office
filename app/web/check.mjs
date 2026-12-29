@@ -10,6 +10,7 @@ import { checkFormats } from "./tests/formats.mjs";
 import { checkInk } from "./tests/ink.mjs";
 import { checkText } from "./tests/text.mjs";
 import { checkCollaboration } from "./tests/collaboration.mjs";
+import { checkPartnerHistory } from "./tests/partner-history.mjs";
 import { checkCalculate } from "./tests/calculate.mjs";
 
 const root = pathToFileURL(resolve(process.argv[2], "index.html"));
@@ -114,6 +115,7 @@ try {
   await checkRevisionMedia(run,base);
   await checkText(run,base);
   await checkCollaboration(run,base);
+  await checkPartnerHistory(run,base);
   if (process.argv.includes("--all-pages")) await checkPageBodies(run);
 } finally {
   engine.close();

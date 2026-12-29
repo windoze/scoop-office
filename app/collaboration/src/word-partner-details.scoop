@@ -1,0 +1,584 @@
+package scoop.office.app
+
+import scoop.collections.*
+import scoop.document.editor.*
+import scoop.document.editing.Inspection
+import scoop.json.*
+import scoop.office.docx.*
+import scoop.text.*
+import scoop.text.layout.*
+
+internal val wordViews = [
+    "overview",
+    "selection",
+    "paragraphs",
+    "outline",
+    "search",
+    "format",
+    "runs",
+    "tables",
+    "objects",
+    "notes",
+    "replies",
+    "changes",
+    "styles",
+    "sections",
+    "paper",
+    "bands",
+    "proof",
+    "statistics"
+]
+
+private fun realWord(value: Double): JsonValue = JsonValue.fromDouble(value)
+
+internal fun wordAlignment(value: Alignment): String = when (value) {
+    case Center -> "居中"
+    case End -> "居右"
+    case Justify -> "两端"
+    case Distribute -> "分散"
+    case Start -> "居左"
+}
+
+internal fun wordBounds(box: LayoutRect): JsonValue = jsonArray {
+    for (v in [box.x, box.y, box.width, box.height])
+        add(realWord(v))
+}
+
+internal fun wordPaper(paper: Paper): JsonValue = jsonObject {
+    add("width", realWord(paper.width))
+    add("height", realWord(paper.height))
+    add("left", realWord(paper.margin))
+    add("top", realWord(paper.top))
+    add("right", realWord(paper.right))
+    add("bottom", realWord(paper.bottom))
+    add("columns", aiNumber(paper.columns))
+    add("gap", realWord(paper.gap))
+    add("contents", aiFlag(paper.contents))
+}
+
+internal fun wordSection(doc: Story, i: Long): JsonValue {
+    val f = doc.formats[i]
+    val d = if (f.section?.title != None) f.section else doc.paper.decor
+    val paper = doc.paper
+    val page = d?.page ?: None
+    val effective = if (page != None)
+        paper.{
+            width: page!!.width,
+            height: page!!.height,
+            margin: page!!.margin,
+            marginRight: page!!.marginRight,
+            marginTop: page!!.marginTop,
+            marginBottom: page!!.marginBottom,
+            gap: page!!.gap,
+            columns: page!!.columns
+        }
+    else
+        paper
+    return jsonObject {
+        add("paper", wordPaper(effective.{columns: f.sectionColumns ?: effective.columns}))
+        if (d?.title != None) {
+            add("first_page_different", aiFlag(d!!.title))
+            add("even_odd", aiFlag(d!!.evenOdd))
+            add("header_distance", realWord(d!!.above))
+            add("footer_distance", realWord(d!!.below))
+            add("continuous", aiFlag(d!!.continuous))
+            if (d!!.firstNumber != None) add("first_number", aiNumber(d!!.firstNumber!!))
+        }
+    }
+}
+
+internal fun wordFace(s: RunStyle): JsonValue = jsonObject {
+    add(
+        "families",
+        jsonArray {
+            for (font in s.font.families)
+                add(aiText(font))
+        }
+    )
+    add("size", realWord(wordPointSize(s)))
+    add("weight", aiNumber(s.font.weight.toLong()))
+    add("bold", aiFlag(s.font.weight >= 600))
+    add("italic", aiFlag(s.font.slant != Slant.Upright))
+    add("underline", aiFlag((s.paintId and 8L) != 0L))
+    add("strike", aiFlag((s.paintId and 16L) != 0L))
+    add("highlight", aiFlag((s.paintId and 32L) != 0L))
+    val color = if ((s.paintId and 1073741824L) != 0L)
+        ((s.paintId / 64L) and 0xffffffL).toString(16).padStart(6L, '0').uppercaseAscii()
+    else
+        when (s.paintId and 7L) {
+            case 1L -> "00665C"
+            case 2L -> "1B293D"
+            case 3L -> "5E6E82"
+            case 4L -> "194DAB"
+            case 5L -> "C82B2B"
+            else -> ""
+        }
+    add("color", aiText(color))
+    if (s.language != "und") add("language", aiText(s.language))
+    if (wordScript(s) != "") add("script", aiText(wordScript(s)))
+    if (s.tracking != 0.0) add("tracking", realWord(s.tracking * 0.75))
+    if (s.baselineShift != 0.0) add("shift", realWord(s.baselineShift * 0.75))
+    if (s.wordSpacing != 0.0) add("word_spacing", realWord(s.wordSpacing * 0.75))
+}
+
+internal fun wordRule(f: Format): JsonValue = jsonObject {
+    val p = f.paragraph
+    add("style", aiText(f.styleName))
+    add("style_id", aiText(f.sourceStyle))
+    add("heading", aiNumber(f.heading))
+    add("align", aiText(wordAlignment(p.alignment)))
+    add(
+        "writing_mode",
+        aiText(
+            when (p.writingMode) {
+                case HorizontalTb -> "横排"
+                case VerticalRl -> "竖排"
+                case VerticalLr -> "竖排从左"
+            }
+        )
+    )
+    add("before", realWord(f.before * 0.75))
+    add("after", realWord(f.after * 0.75))
+    add("indent", realWord(p.startIndent * 0.75))
+    add("right_indent", realWord(p.endIndent * 0.75))
+    add("first_line", realWord(p.firstLineDelta * 0.75))
+    when (p.lineHeight) {
+        case Natural -> add("line_rule", aiText("natural"))
+
+        case Multiple(val n) -> {
+            add("line_rule", aiText("multiple"));
+            add("line", realWord(n))
+        }
+
+        case AtLeast(val n) -> {
+            add("line_rule", aiText("atLeast"));
+            add("line", realWord(n * 0.75))
+        }
+
+        case Exact(val n) -> {
+            add("line_rule", aiText("exact"));
+            add("line", realWord(n * 0.75))
+        }
+    }
+    add("keep_next", aiFlag(f.keepNext))
+    add("keep_lines", aiFlag(f.keepTogether))
+    add("widows", aiNumber(f.widows))
+    add(
+        "break",
+        aiText(
+            when (f.start) {
+                case Page -> "page"
+                case Column -> "column"
+                case Flow -> "flow"
+            }
+        )
+    )
+    if (f.list != ListKind.None || f.number?.id != None) {
+        add(
+            "list",
+            aiText(
+                when (f.list) {
+                    case Decimal -> "编号"
+                    case Check -> "复选框"
+                    else -> "项目符号"
+                }
+            )
+        )
+        add("level", aiNumber(f.listLevel + 1L))
+        add("restart", aiFlag(f.listRestart))
+        add("continue", aiFlag(f.listContinue))
+        val number = f.number
+        if (number?.id != None) {
+            add("number_id", aiText(number!!.id))
+            add(
+                "levels",
+                jsonArray {
+                    for (level in number!!.levels)
+                        add(
+                            jsonObject {
+                                add("pattern", aiText(level.pattern))
+                                add("format", aiText(level.format))
+                                add("start", aiNumber(level.start))
+                                add("restart", aiNumber(level.restart))
+                                add("suffix", aiText(level.suffix))
+                                add("style", aiText(level.styleId))
+                            }
+                        )
+                }
+            )
+        } else
+            add("pattern", aiText(f.listPattern))
+    }
+    if (f.table) {
+        add("table", aiFlag(true));
+        add("shaded", aiFlag(f.shaded))
+    }
+    if (f.sectionColumns != None) add("columns", aiNumber(f.sectionColumns!!))
+}
+
+// StyleRun ranges can omit text that inherits the base face. Intersect them
+// with named character styles so every scalar is covered exactly once.
+private fun wordRuns(doc: Story, rows: Array<ByteRange>, page: WordReadPage) {
+    val input = doc.input
+    var run = 0L
+    var name = 0L
+    for (i in page.first - 1L..<rows.size) {
+        val row = rows[i]
+        var at = row.start
+        while (at < row.end || row.start == row.end) {
+            while (run < input.runs.size && input.runs[run].range.end <= at)
+                run += 1L
+            while (name < doc.characters.size && doc.characters[name].range.end <= at)
+                name += 1L
+            var end = row.end
+            if (run < input.runs.size) {
+                val r = input.runs[run].range
+                end = minSize(end, if (r.start > at) r.start else r.end)
+            }
+            var id = ""
+            if (name < doc.characters.size) {
+                val c = doc.characters[name]
+                if (c.range.start <= at) id = c.id
+                end = minSize(end, if (c.range.start > at) c.range.start else c.range.end)
+            }
+            val span = ByteRange(at, end)
+            val base = input.index.scalarAt(at) - input.index.scalarAt(row.start)
+            val style = id
+            if (page.start(i + 1L) <
+                input.index.scalarAt(end) -
+                input.index.scalarAt(row.start) ||
+                row.start ==
+                row.end
+            ) {
+                val fields = jsonObject {
+                    for ((k, v) in wordRange(doc, rows, span).members())
+                        add(k, v)
+                    if (style != "") add("style_id", aiText(style))
+                    add("face", wordFace(typingAt(doc, span.start)))
+                }
+                if (!page.add(i + 1L, input.index.slice(span), fields, base)) return
+            }
+            if (end == row.end) break
+            at = end
+        }
+    }
+}
+
+private fun wordCells(doc: Story, rows: Array<ByteRange>, page: WordReadPage) {
+    for (i in page.first - 1L..<rows.size) {
+        val f = doc.formats[i]
+        if (!f.table) continue
+        val row = rows[i]
+        val cells = doc.cellsIn(row)
+        val meta = f.row
+        for (j in 0L..<cells.size) {
+            val r = cells[j]
+            val base = doc.input.index.scalarAt(r.start) - doc.input.index.scalarAt(row.start)
+            val fields = jsonObject {
+                for ((k, v) in wordRange(doc, rows, r).members())
+                    add(k, v)
+                add("column", aiNumber(j + 1L))
+                add("columns", aiNumber(cells.size))
+                add("shaded", aiFlag(f.shaded))
+                if (meta?.first != None && j < meta!!.cells.size) {
+                    val c = meta!!.cells[j]
+                    add("grid_column", aiNumber(c.column + 1L))
+                    add("span", aiNumber(c.span))
+                    add("merge", aiText(c.merge))
+                    add("vertical", aiText(c.vertical))
+                    add("fill", aiText(c.fill))
+                    add("first_row", aiFlag(meta!!.first))
+                    if (c.column >= 0L && c.column < meta!!.grid.size)
+                        add("width", realWord(meta!!.grid[c.column]))
+                }
+            }
+            if (!page.add(i + 1L, doc.input.index.slice(r), fields, base)) return
+        }
+    }
+}
+
+internal fun wordInlineKind(entry: Embed): String = if (entry.kind == "math")
+    "formula"
+else if (entry.kind.startsWith("image:") || entry.picture?.width != None)
+    "image"
+else if (entry.kind.startsWith("office:")) "office" else "component"
+
+private fun wordCrop(crop: DocxCrop): JsonValue = jsonArray {
+    for (value in [crop.left, crop.top, crop.right, crop.bottom])
+        add(realWord(value.toDouble() / 1000.0))
+}
+
+internal fun wordInlineCrop(entry: Embed): DocxCrop {
+    if (entry.picture?.width != None) return entry.picture!!.crop
+    if (!entry.kind.startsWith("image:")) return DocxCrop()
+    val parts = entry.kind.split(':')
+    return if (parts.size == 8L)
+        DocxCrop(parts[4L].toLong(), parts[5L].toLong(), parts[6L].toLong(), parts[7L].toLong())
+    else
+        DocxCrop()
+}
+
+private fun wordObjects(doc: Story, rows: Array<ByteRange>, page: WordReadPage) {
+    val inline = doc.input.objects
+    for (i in page.first - 1L..<(inline.size + doc.paper.objects.size)) {
+        if (i < inline.size) {
+            val obj = inline[i]
+            val entry = doc.embedded(obj.key)
+            val kind = wordInlineKind(entry)
+            val fields = jsonObject {
+                add("object", aiText("i" + (i + 1L).toString()))
+                add("kind", aiText(kind))
+                add("inline", aiFlag(true))
+                add("range", wordRange(doc, rows, obj.range))
+                add("width", realWord(obj.size.inline))
+                add("height", realWord(obj.size.block))
+                if (kind == "image") add("crop", wordCrop(wordInlineCrop(entry)))
+            }
+            if (!page.add(i + 1L, obj.alternateText, fields)) break
+        } else {
+            val j = i - inline.size
+            val box = doc.paper.objects[j]
+            val fields = jsonObject {
+                add("object", aiText("f" + (j + 1L).toString()))
+                add("kind", aiText(if (box.hasPicture) "image" else "textbox"))
+                add("inline", aiFlag(false))
+                add("page", aiNumber(box.page + 1L))
+                add("xywh", wordBounds(box.bounds))
+                add("wrap", aiText(box.wrap))
+                add("foreground", aiFlag(box.foreground))
+                add("relative_x", aiText(box.relativeX))
+                add("relative_y", aiText(box.relativeY))
+                if (box.hasPicture) add("crop", wordCrop(box.crop))
+                if (box.anchor != None)
+                    add("range", wordRange(doc, rows, ByteRange(box.anchor!!, box.anchor!!)))
+            }
+            if (!page.add(i + 1L, box.caption, fields)) break
+        }
+    }
+}
+
+private fun wordNotes(doc: Story, rows: Array<ByteRange>, page: WordReadPage, replies: Boolean) {
+    var reply = 0L
+    for (i in 0L..<doc.notes.size) {
+        val note = doc.notes[i]
+        if (replies) {
+            for (entry in docxReplies(note.replies, note.author, note.replyDetails)) {
+                reply += 1L
+                if (reply < page.first) continue
+                val data = jsonObject {
+                    add("note", aiNumber(i + 1L))
+                    add("author", aiText(entry.author))
+                    add("date", aiText(entry.date))
+                }
+                if (!page.add(reply, entry.text, data)) return
+            }
+            continue
+        }
+        if (i + 1L < page.first) continue
+        val fields = jsonObject {
+            add("note", aiNumber(i + 1L))
+            add("paragraph", aiNumber(blockAt(rows, note.range.start) + 1L))
+            add("range", wordRange(doc, rows, note.range))
+            add(
+                "kind",
+                aiText(
+                    when (note.kind) {
+                        case Comment -> "批注"
+                        case Bookmark -> "书签"
+                        case Link -> "链接"
+                        case Footnote -> "脚注"
+                        case Endnote -> "尾注"
+                    }
+                )
+            )
+            add("author", aiText(note.author))
+            add("date", aiText(note.date))
+            if (note.kind == NoteKind.Comment) {
+                add("resolved", aiFlag(note.resolved))
+                add(
+                    "reply_count",
+                    aiNumber(docxReplies(note.replies, note.author, note.replyDetails).size)
+                )
+                add("summary", aiText(shortPart(noteSummary(note), 0L, 180L)))
+            }
+            if (note.reference != "") add("reference", aiText(note.reference))
+            if (note.face?.paintId != None) add("face", wordFace(note.face!!))
+        }
+        if (!page.add(i + 1L, note.text, fields)) return
+    }
+}
+
+private fun wordBands(doc: Story, page: WordReadPage) {
+    val lineNumber = MutableArray<Long>(1L) { _ -> 0L }
+    fun lines(part: String, variant: String, paragraph: Long, data: Array<BandLine>): Boolean {
+        for (i in 0L..<data.size) {
+            val id = lineNumber[0L] + 1L
+            lineNumber[0L] = id
+            if (id < page.first) continue
+            val line = data[i]
+            val fields = jsonObject {
+                add("band", aiText(part))
+                add("variant", aiText(variant))
+                add("section_from", aiNumber(paragraph))
+                add("line", aiNumber(i + 1L))
+                add("align", aiText(line.align))
+                add("face", wordFace(line.style))
+                if (line.picture?.width != None)
+                    add("image", aiText(shortPart(line.picture!!.description, 0L, 128L)))
+            }
+            if (!page.add(id, line.text, fields)) return false
+        }
+        return true
+    }
+    for (n in 0L..doc.formats.size) {
+        val d = if (n == 0L) doc.paper.decor else doc.formats[n - 1L].section
+        if (d?.title == None) {
+            if (n == 0L) {
+                if (!lines("header", "normal", n, [BandLine(doc.paper.header, body, "left")]))
+                    return
+                if (!lines("footer", "normal", n, [BandLine(doc.paper.footer, body, "left")]))
+                    return
+            }
+            continue
+        }
+        for (part in ["header", "footer"]) {
+            val band = if (part == "header") d!!.header else d!!.footer
+            if (!lines(part, "normal", n, band.normal)) return
+            if (!lines(part, "first", n, band.first)) return
+            if (!lines(part, "even", n, band.even)) return
+        }
+    }
+}
+
+internal fun wordDetails(
+    doc: Story,
+    rows: Array<ByteRange>,
+    view: String,
+    page: WordReadPage
+): JsonValue {
+    when (view) {
+        case "proof" -> {
+            // In-memory rules only. The host's optional dictionary loader is never called.
+            val findings = Inspection(doc.input.index, [Spelling(Vocabulary()), Grammar()]).findings
+            for (i in page.first - 1L..<findings.size) {
+                val issue = findings[i]
+                val fields = jsonObject {
+                    add("range", wordRange(doc, rows, issue.range))
+                    add("category", aiText(issue.category))
+                    add("message", aiText(issue.message))
+                    add(
+                        "suggestions",
+                        jsonArray {
+                            for (value in issue.replacements)
+                                add(aiText(value))
+                        }
+                    )
+                }
+                if (!page.add(i + 1L, doc.input.index.slice(issue.range), fields)) break
+            }
+        }
+
+        case "statistics" -> {
+            val actions = Actions(Editor(doc))
+            actions.run("字数统计", 0L)
+            return jsonObject {
+                add("statistics", aiText(actions.message))
+                add("characters", aiNumber(doc.input.index.scalarCount))
+                add("object_count", aiNumber(doc.input.objects.size + doc.paper.objects.size))
+            }
+        }
+
+        case "format" -> {
+            val markers = listMarkers(doc)
+            for (i in page.first - 1L..<rows.size) {
+                val fields = jsonObject {
+                    add("paragraph", aiNumber(i + 1L))
+                    add("format", wordRule(doc.formats[i]))
+                    if (markers[i] != "") add("marker", aiText(markers[i]))
+                }
+                if (!page.add(i + 1L, doc.input.index.slice(rows[i]), fields)) break
+            }
+        }
+
+        case "runs" -> wordRuns(doc, rows, page)
+        case "tables" -> wordCells(doc, rows, page)
+        case "objects" -> wordObjects(doc, rows, page)
+
+        case "notes" -> {
+            wordNotes(doc, rows, page, false)
+            return jsonObject {
+                add("tracking_changes", aiNumber(doc.changes.size))
+                if (doc.paper.header != "")
+                    add("header", aiText(shortPart(doc.paper.header, 0L, 500L)))
+                if (doc.paper.footer != "")
+                    add("footer", aiText(shortPart(doc.paper.footer, 0L, 500L)))
+                for ((k, v) in page.result(view).members())
+                    add(k, v)
+            }
+        }
+
+        case "replies" -> wordNotes(doc, rows, page, true)
+
+        case "changes" -> {
+            for (i in page.first - 1L..<doc.changes.size) {
+                val c = doc.changes[i]
+                val fields = jsonObject {
+                    add("change", aiNumber(i + 1L))
+                    add("kind", aiText(c.title))
+                    add("author", aiText(c.author))
+                    add("date", aiText(c.date))
+                    add("range", wordRange(doc, rows, c.range))
+                    if (c.formatting) {
+                        add("before_face", wordFace(typingAt(c.before, 0L)))
+                        add("after_face", wordFace(typingAt(doc, c.range.start)))
+                        add("before_format", wordRule(c.before.formats[0L]))
+                        add("after_format", wordRule(doc.formats[blockAt(rows, c.range.start)]))
+                    }
+                }
+                if (!page.add(i + 1L, doc.text(c.range), fields, prior = Some(c.before.text())))
+                    break
+            }
+        }
+
+        case "styles" -> {
+            val e = Editor(doc)
+            val defs = doc.styles().definitions
+            for (i in page.first - 1L..<defs.size) {
+                val d = defs[i]
+                if (page.find != "" && !d.name.contains(page.find)) continue
+                val form = wordForm(e, "管理样式", d.id)
+                val fields = jsonObject {
+                    add("style", aiText(d.id))
+                    add("kind", aiText(d.kind))
+                    add("removable", aiFlag(form.removable))
+                    add(
+                        "settings",
+                        jsonObject {
+                            for (f in form.fields)
+                                if (f.value != "") add(f.key, aiText(f.value))
+                        }
+                    )
+                }
+                if (!page.add(i + 1L, d.name, fields)) break
+            }
+        }
+
+        case "paper" -> {
+            val n = page.offset
+            val paper = doc.paper
+            val length = maxSize(paper.header.charLength, paper.footer.charLength)
+            requireWork(n <= length, "offset 超出页眉页脚")
+            return jsonObject {
+                for ((k, v) in wordPaper(paper).members())
+                    add(k, v)
+                add("header", aiText(shortPart(paper.header, n, 3000L)))
+                add("footer", aiText(shortPart(paper.footer, n, 3000L)))
+                if (n + 3000L < length) add("next_offset", aiNumber(n + 3000L))
+            }
+        }
+
+        case "bands" -> wordBands(doc, page)
+        else -> throw IllegalArgumentException(Some("未知视图"))
+    }
+    return page.result(view)
+}

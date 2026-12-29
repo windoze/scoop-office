@@ -1808,11 +1808,13 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     canDropAt: (x, y) => !!dropPoint(x, y),
     position: () => index,
     shapeNumber: () => selected ? slide().shapes.indexOf(selected)+1 : 0,
+    assistantSelection: () => ({ shapeIds: (slide()?.shapes ?? []).filter(s => multiple.has(s)).map(s => s.uid) }),
     get drafting() { return !!editing || !!gesture; },
-    goTo(page) {
+    goTo(page, shapeNumber = 0) {
       if (!Number.isInteger(page) || !slides[page] || signal.aborted) return;
       if (collapsed.delete(slides[page].section)) railKey = undefined;
       go(page);
+      if (slides[page].shapes[shapeNumber - 1]) mark(slides[page].shapes[shapeNumber - 1], true);
     },
     get playing(){ return playing; },
     followSelection(){

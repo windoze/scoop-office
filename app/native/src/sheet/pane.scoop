@@ -124,9 +124,11 @@ internal class SheetPane(val bridge: OfficeBridge, initial: XlsxWorkbook) : Offi
         )
         bridge.acceptingEdits = { draft?.range == None && !bridge.reading }
         bridge.activePosition = { position }
+        bridge.activeSelection = { WorkspaceSelection(p.selection.address(), p.chartIndex + 1L) }
         bridge.publishEdit = { edit, label ->
-            val ok = bridge.acceptingEdits() && book.publishEdit(edit.cells, label, edit.time)
+            val ok = bridge.acceptingEdits() && book.publishEdit(edit, label)
             if (ok) {
+                if (edit.whole) firstTab = book.active
                 revision += 1L
                 redraw()
                 bridge.changed()

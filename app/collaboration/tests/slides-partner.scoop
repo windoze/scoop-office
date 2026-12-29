@@ -1,0 +1,301 @@
+package scoop.office.app
+
+import scoop.json.*
+import scoop.office.*
+import scoop.office.pptx.*
+import scoop.test.*
+import scoop.text.*
+
+private fun slideArgs(body: String): JsonValue = Json.parse(body.replace("'", "\""))
+
+private fun slideRun(deck: PptxPresentation, body: String): PptxPresentation = editPartnerSlides(
+    deck,
+    slideArgs("[" + body + "]")
+)
+
+private fun slideRead(deck: PptxPresentation, query: String): JsonValue = readPartnerSlides(
+    deck,
+    OfficePosition(),
+    slideArgs(query)
+)
+
+@Test
+private class SlidePartnerTests {
+    @Test fun directoriesSelectionsAndUnicodeCanBePaged() {
+        val paragraph = "海".repeat(6000L) + "🚢第二段"
+        val deck = PptxPresentation(
+            [
+                PptxSlide([PptxShape(paragraph, id = 7L)], notes = paragraph, id = 301L),
+                PptxSlide([PptxShape("结论", id = 7L)], name = "附录", hidden = true, id = 305L)
+            ]
+        )
+        val outline = slideRead(deck, "{'view':'outline','count':1}")
+        assertEquals(2L, outline.aiLong("next_from"))
+        assertEquals(
+            305L,
+            slideRead(deck, "{'view':'outline','from':2}")["outline"]!![0L].aiLong("slideId")
+        )
+        val first = slideRead(deck, "{'shapeId':7}")["object"]!!
+        assertEquals(6000L, first.aiLong("next_offset"))
+        assertEquals(
+            "🚢第二段",
+            slideRead(deck, "{'slideId':301,'shapeId':7,'offset':6000}")["object"]!!
+                .aiString("text")
+        )
+        assertEquals("🚢第二段", slideRead(deck, "{'view':'notes','offset':6000}").aiString("notes"))
+        val hits = slideRead(deck, "{'find':'第二段','count':1}")
+        assertEquals(2L, hits.aiLong("recordCount"))
+        assertEquals(2L, hits.aiLong("next_from"))
+        val match = slideRead(deck, "{'find':'第二段','from':2}")["matches"]!![0L]
+        assertEquals(7L, match.aiLong("shapeId"))
+        assertEquals(6001L, match.aiLong("offset"))
+        val selected = readPartnerSlides(
+            deck,
+            OfficePosition(1L, 0L, 1L),
+            slideArgs("{'view':'selection'}")
+        )
+        assertEquals("结论", selected["object"]!!.aiString("text"))
+    }
+
+    @Test fun groupEditingKeepsLocalGeometryRunsAndAnimationTargets() {
+        val run = PptxRun("保留", PptxFont(24.0, bold = true), hyperlink = "https://example.org/")
+        val text = PptxShape("保留旧字", id = 4L, paragraphs = [PptxParagraph([run, PptxRun("旧字")])])
+        val deck = PptxPresentation(
+            [PptxSlide([text, PptxShape("右", x = 320.0, id = 6L)], id = 301L)]
+        )
+        val next = slideRun(
+            deck,
+            "{'op':'group','slideId':301,'shapeIds':[4,6],'name':'重点'}," +
+                "{'op':'paragraph','slide':1,'shapeId':4,'paragraph':1,'run':2,'text':'新字','underline':true,'bullet':'•'}," +
+                "{'op':'edit','slide':1,'shapeId':6,'x':325,'color':'#aabbcc'}," +
+                "{'op':'animation','slide':1,'shapeId':6,'effect':'fly','duration':230,'trigger':'with'}," +
+                "{'op':'animation','slide':1,'shapeId':4,'effect':'fade'}," +
+                "{'op':'animation','slide':1,'action':'move','animation':2,'to':1}"
+        )
+        val group = next.slides[0L].shapes[0L]
+        assertEquals("group", group.kind)
+        assertEquals(325.0, group.children[1L].x)
+        assertEquals("AABBCC", group.children[1L].font.color)
+        assertEquals(run, group.children[0L].paragraphs[0L].runs[0L])
+        assertEquals("保留新字", group.children[0L].text)
+        val child = slideRead(next, "{'view':'children','shape':1,'from':2}")["objects"]!![0L]
+        assertEquals(6L, child.aiLong("shapeId"))
+        val runs = slideRead(next, "{'view':'paragraphs','shapeId':4,'paragraph':1}")
+        assertTrue(runs["runs"]!![1L].aiBool("underline"))
+        assertEquals("•", runs.aiString("bullet"))
+        assertEquals(
+            4L,
+            slideRead(next, "{'view':'timeline'}")["animations"]!![0L].aiLong("shapeId")
+        )
+        val deleted = slideRun(
+            next,
+            "{'op':'delete','slide':1,'shapeId':6},{'op':'ungroup','slide':1,'shape':1}"
+        )
+        assertEquals(1L, deleted.slides[0L].animations.size)
+        assertEquals(4L, deleted.slides[0L].shapes[0L].id)
+    }
+
+    @Test fun gridsChartsAndRichCellStylesArePreserved() {
+        val deck = PptxPresentation([PptxSlide([])])
+        val next = slideRun(
+            deck,
+            "{'op':'add','slide':1,'kind':'table','text':'项目\\t成绩\\n甲\\t80'}," +
+                "{'op':'table','slide':1,'shape':1,'row':2,'column':2,'text':'88','fill':'FAFAFA','bold':true,'width':100}," +
+                "{'op':'table','slide':1,'shape':1,'action':'style','firstRow':true}," +
+                "{'op':'table','slide':1,'shape':1,'action':'merge','row':1,'column':1,'columns':2}," +
+                "{'op':'add','slide':1,'kind':'chart','title':'统计','chartKind':'line','text':'类别\\t成绩\\n甲\\t88\\n乙\\t92'}," +
+                "{'op':'chart','slide':1,'shape':2,'series':1,'color':'ABCDEF','dataLabels':true,'legend':false}"
+        )
+        val cells = slideRead(next, "{'view':'table','shape':1}")
+        assertEquals("88", cells["cells"]!![3L].aiString("text"))
+        assertTrue(cells["cells"]!![3L].aiBool("bold"))
+        assertTrue(cells["cells"]!![1L].aiBool("covered"))
+        assertTrue(cells.aiBool("firstRow"))
+        val chart = slideRead(next, "{'view':'chart','shape':2}")
+        assertTrue(chart.aiBool("dataLabels"))
+        assertFalse(chart.aiBool("legend"))
+        assertEquals("ABCDEF", chart["series"]!![0L].aiString("color"))
+        assertEquals(
+            "92",
+            slideRead(next, "{'view':'chart','shape':2,'series':1,'from':2}")["points"]!![0L]
+                .aiString("value")
+        )
+        val split = slideRun(
+            next,
+            "{'op':'table','slide':1,'shape':1,'action':'split','row':1,'column':2}"
+        )
+        val saved = readPptx(writePptx(split))
+        assertEquals("项目\t成绩\n甲\t88", saved.slides[0L].shapes[0L].text)
+        assertEquals("统计", saved.slides[0L].shapes[1L].chart!!.title)
+    }
+
+    @Test fun stableIdsPreserveTheUsersSelectionWhenSlidesAndLayersMove() {
+        val page = PptxSlide([PptxShape("甲", id = 3L), PptxShape("乙", id = 5L)], id = 310L)
+        val deck = PptxPresentation([page])
+        val ops = slideArgs(
+            "[" +
+                "{'op':'add_slide','slide':1,'layout':'twoObj','text':'前言'}," +
+                "{'op':'layer','slideId':310,'shapeId':5,'to':1}," +
+                "{'op':'edit','slideId':310,'shapeId':3,'text':'甲一'}," +
+                "{'op':'section','slideId':310,'action':'new','name':'第二部分'}," +
+                "{'op':'copy_slide','slide':2}," +
+                "{'op':'transition','all':true,'effect':'push','direction':'r','duration':700}," +
+                "{'op':'notes','slide':1,'text':'介绍'}]"
+        )
+        val change = editPartnerDeck(deck, OfficePosition(0L, 0L, 2L), ops)
+        assertEquals(OfficePosition(1L, 0L, 1L), change.position!!)
+        assertTrue(change.whole)
+        assertEquals(3L, change.details!!.aiLong("total"))
+        assertTrue(change.details!!["targets"]!!.size > 0L)
+        val result = when (change.model) {
+            case Presentation(val next) -> next
+            else -> throw IllegalArgumentException(Some("文稿类型异常"))
+        }
+        assertEquals("甲一", result.slides[2L].shapes[1L].text)
+        assertEquals("第二部分", result.slides[2L].section.name)
+        assertEquals("push", result.slides[1L].transition.effect)
+        assertEquals(3L, result.slides[0L].shapes.size)
+        assertEquals("介绍", result.slides[0L].notes)
+    }
+
+    @Test fun layoutsMastersAndNotesShareTheEditorModel() {
+        val deck = slideRun(
+            PptxPresentation([]),
+            "{'op':'size','width':720,'height':540,'firstNumber':5}," +
+                "{'op':'theme','name':'海岸'}," +
+                "{'op':'add_slide','slide':1,'layout':'title','text':'开场'}," +
+                "{'op':'template','slide':1,'action':'master','name':'演示母版'}"
+        )
+        val templates = slideRead(deck, "{'view':'templates'}")["templates"]!!
+        val id = templates[1L].aiLong("templateId").toString()
+        val next = slideRun(
+            deck,
+            "{'op':'template','slide':1,'action':'apply','templateId':" +
+                id +
+                "}," +
+                "{'op':'edit','templateId':" +
+                id +
+                ",'shape':1,'x':77}," +
+                "{'op':'template','templateId':" +
+                id +
+                ",'action':'edit','fill':'FFCCAA'}," +
+                "{'op':'page','slide':1,'inheritBackground':true}," +
+                "{'op':'notes_number','slide':1,'showNumber':true,'fontSize':16}," +
+                "{'op':'edit','slide':1,'scope':'notesPage','shape':2,'text':'讲稿'}"
+        )
+        assertEquals("海岸", next.theme.name)
+        assertEquals("FFCCAA", next.slides[0L].background)
+        assertEquals("开场", next.slides[0L].shapes[0L].text)
+        assertEquals(77.0, next.slides[0L].shapes[0L].x)
+        assertEquals("讲稿", next.slides[0L].notes)
+        val notes = slideRead(next, "{'scope':'notesPage','shape':3}")["object"]!!
+        assertEquals("5", notes.aiString("text"))
+        assertEquals(16.0, notes["fontSize"]!!.asDouble())
+    }
+
+    @Test fun passivePicturesAndBrokenBatches() {
+        val picture = PptxShape(
+            kind = "picture",
+            image = "image".toByteArray(),
+            mime = "image/png",
+            id = 3L
+        )
+        val deck = PptxPresentation([PptxSlide([picture], id = 307L)])
+        val target = slideRun(
+            deck,
+            "{'op':'add_slide','slide':2,'layout':'picTx'}," +
+                "{'op':'edit','slide':2,'shape':3,'sourceSlide':1,'sourceShapeId':3}," +
+                "{'op':'page','slide':2,'sourceSlide':1,'sourceShapeId':3}"
+        )
+        assertTrue(target.slides[1L].picture.bytes === picture.image)
+        assertTrue(target.slides[1L].shapes[2L].image === picture.image)
+        assertFalse(Json.stringify(slideRead(target, "{'slide':2}")).contains("base64"))
+        for (
+            bad in [
+                "{'op':'edit','slide':1,'shape':1,'width':-3}",
+                "{'op':'edit','slide':1,'shapeId':999,'x':2}",
+                "{'op':'add','slide':1,'kind':'picture','url':'https://example.org/'}",
+                "{'op':'add','slide':1,'kind':'picture','image':'file:///tmp/test.png'}",
+                "{'op':'add','slide':1,'kind':'picture','image':'data:image/png;base64,AAAA'}",
+                "{'op':'add','slide':1,'kind':'chart','text':'类别\\t成绩\\n甲\\t非法'}",
+                "{'op':'notes','slide':1}",
+                "{'op':'animation','slide':1,'shape':1,'effect':'unsupported'}",
+                "{'op':'page','slide':1,'slideId':309,'hidden':true}",
+                "{'op':'save','slide':1}"
+            ]
+        ) {
+            assertFailsWith<IllegalArgumentException> {
+                val _ = slideRun(deck, "{'op':'notes','slide':1,'text':'不应写入'}," + bad)
+            }
+            assertEquals("", deck.slides[0L].notes)
+        }
+    }
+
+    @Test fun phrasesKeepAdjacentStylesAndCanCreateANewRun() {
+        val deck = PptxPresentation([PptxSlide([PptxShape("前🚢后")])])
+        val changed = slideRun(
+            deck,
+            "{'op':'paragraph','slide':1,'shape':1,'paragraph':1,'quote':'🚢','text':'远航','bold':true}"
+        )
+        val item = changed.slides[0L].shapes[0L]
+        assertEquals("前远航后", item.text)
+        val runs = item.paragraphs[0L].runs
+        assertEquals(3L, runs.size)
+        assertFalse(runs[0L].font.bold)
+        assertTrue(runs[1L].font.bold)
+        assertFalse(runs[2L].font.bold)
+        assertFailsWith<IllegalArgumentException> {
+            val _ = slideRun(
+                changed,
+                "{'op':'paragraph','slide':1,'shape':1,'paragraph':1,'quote':'🚢','text':'重复'}"
+            )
+        }
+    }
+
+    @Test fun ungroupProjectsTransformsAndTheReceiptIdentifiesRemovals() {
+        val group = PptxShape(
+            kind = "group", id = 6L, width = 100.0, height = 100.0, flipX = true, rotation = 90.0,
+            viewport = PptxViewport(0.0, 0.0, 100.0, 100.0),
+            children = [
+                PptxShape("甲", width = 20.0, height = 20.0, id = 4L),
+                PptxShape("乙", x = 60.0, id = 5L)
+            ]
+        )
+        val deck = PptxPresentation([PptxSlide([group], id = 301L), PptxSlide([], id = 305L)])
+        val projected = slideRun(deck, "{'op':'ungroup','slide':1,'shape':1}")
+        val item = projected.slides[0L].shapes[0L]
+        assertTrue(item.x > 79.999 && item.x < 80.001)
+        assertTrue(item.y > 79.999 && item.y < 80.001)
+        assertTrue(item.flipX)
+        assertEquals(90.0, item.rotation)
+        val change = editPartnerDeck(
+            projected, OfficePosition(1L),
+            slideArgs("[{'op':'delete','slide':1,'shapeId':4},{'op':'delete_slide','slide':2}]")
+        )
+        assertEquals(OfficePosition(), change.position!!)
+        assertEquals(305L, change.details!!["removedSlides"]!![0L].aiLong("slideId"))
+        assertEquals(4L, change.details!!["objects"]!![0L].aiLong("shapeId"))
+    }
+
+    @Test fun imagePlacementAndArrangementAreExplicit() {
+        val data =
+            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        val deck = slideRun(
+            PptxPresentation([PptxSlide([])]),
+            "{'op':'add','slide':1,'kind':'picture','image':'" +
+                data +
+                "','x':50,'width':20,'height':20}," +
+                "{'op':'add','slide':1,'kind':'rect','x':120,'width':30}," +
+                "{'op':'arrange','slide':1,'shapes':[1,2],'action':'left'}," +
+                "{'op':'copy','slide':1,'shape':2,'x':300}," +
+                "{'op':'arrange','slide':1,'shapes':[1,2,3],'action':'distributeX'}"
+        )
+        val shapes = deck.slides[0L].shapes
+        assertEquals(3L, shapes.size)
+        assertEquals("image/png", shapes[0L].mime)
+        assertEquals(50.0, shapes[0L].x)
+        assertEquals(170.0, shapes[1L].x)
+        assertEquals(300.0, shapes[2L].x)
+        assertTrue(shapes[1L].id != shapes[2L].id)
+    }
+}

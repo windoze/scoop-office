@@ -1,0 +1,254 @@
+package scoop.office.app
+
+import scoop.json.*
+import scoop.collections.*
+import scoop.text.*
+
+internal fun slidesReadHelp(): String =
+    "读取当前演示稿。默认返回页目录前段和当前页对象、备注、背景及切换。view=outline 分页查目录、分节，find 或 view=search 跨页检索文字、表格、图表、名称、说明及备注。" +
+        "用 slide 或 slideId 定位页，shape（顶层序号）或 shapeId（页内稳定 ID，含组合成员）定位对象。view=selection 查选中项，objects 查对象，children 查组合成员，paragraphs 查逐段逐文字片段的样式与链接，table 查表格单元格，chart 查系列及数据，timeline 查动画，notes 查备注，templates 查母版版式，theme 查主题。指定 templateId 或 scope=notesPage/notesMaster 可查该范围对象。" +
+        "from 和 count 按记录分页（均从1开始，count 最多50），next 或 next_from 续填 from。长文字 next_offset 续填 offset（从0开始），可指定 shapeId 或 paragraph、run、row、column、series 缩小范围。"
+
+internal fun slidesEditHelp(): String =
+    "页用 slide/slideId，对象用 shape/shapeId，序号从1开始。按顺序执行，坐标尺寸用磅，颜色六位 RGB。" +
+        "add_slide 在 slide 插入（可带 text、name、layout），copy_slide、move_slide 到 to，delete_slide 删除，page 改 name、hidden、fill、showMaster、inheritBackground 或 layout，notes 写 text。size 管页面和备注尺寸、firstNumber。theme 用 name 选预设，或传 heading、body、colors（12色）。section 管分节，template 管母版版式，操作见 action。指定 templateId 或 scope=notesPage/notesMaster 可编辑对应对象。notes_number 用 showNumber。" +
+        "add 按 kind 添加，edit 改文字、几何、字体、填充、描边、说明、隐藏或翻转。图片及背景用 sourceSlide、sourceShapeId 复用文稿图片，或 image 提供内嵌 PNG/JPEG 数据 URL。paragraph 用 paragraph 和可选 run 或唯一 quote 局部改 text、字体、align、level、bullet、hyperlink。table 用 row、column 定位，rows、columns 指定范围。chart 用 title、chartKind、text（同表格，制表符分列，换行分行，首行系列名首列类别）或 series 加系列样式。" +
+        "delete 删除，copy 可到 toSlide，layer 的 to 指图层序号。arrange、group 用 shapeIds 或 shapes，relativeToSlide 按整页排列。ungroup 解组，groupId 指定组内操作。transition 设置切换，all 为全稿，advance=-1 关闭自动换页。animation 管动画，animation 参数为序号，trigger=click/with/after，duration、delay 为毫秒，exit 控制退出。"
+
+private fun slideParameter(help: String): JsonValue = jsonObject {
+    add("type", aiText("string"))
+    add("description", aiText(help))
+}
+
+internal fun slidesReadProperties(): JsonValue = jsonObject {
+    for (key in ["view", "find", "scope"])
+        add(key, kindOfValue("string"))
+    for (
+        key in [
+            "slide",
+            "slideId",
+            "shape",
+            "shapeId",
+            "templateId",
+            "from",
+            "count",
+            "offset",
+            "paragraph",
+            "run",
+            "row",
+            "column",
+            "series"
+        ]
+    )
+        add(key, kindOfValue("integer"))
+}
+
+internal fun slidesOperation(): JsonValue = partnerObject(
+    jsonObject {
+        add(
+            "action",
+            slideParameter(
+                "section 可用 new/rename/remove/up/down。template 可用 master/layout/duplicate/rename/remove/apply/edit，按需传 templateId、name。table 可用 cell（text、样式、行高列宽）、merge/split/resize/style。animation 可用 add/edit/delete/move/clear。arrange 可用 left/right/top/bottom/centerX/centerY/sameWidth/sameHeight/distributeX/distributeY/flipX/flipY/rotateLeft/rotateRight。"
+            )
+        )
+        add("kind", slideParameter("text、rect、roundRect、ellipse、line、picture、table 或 chart"))
+        add("layout", slideParameter("用 doc_read 的 view=theme 获取所有内置版式代号。"))
+        add("chartKind", slideParameter("column、bar、line、area、pie、doughnut、scatter、radar 或 combo"))
+        add(
+            "effect",
+            slideParameter(
+                "transition 用 none/fade/cut/dissolve/cover/pull/push/wipe，方向 l/r/u/d。animation 用 appear/fade/zoom/wipe/fly。"
+            )
+        )
+        for (
+            key in [
+                "op",
+                "scope",
+                "text",
+                "quote",
+                "image",
+                "name",
+                "description",
+                "fill",
+                "stroke",
+                "align",
+                "font",
+                "color",
+                "placeholder",
+                "bullet",
+                "hyperlink",
+                "anchor",
+                "title",
+                "grouping",
+                "legendPosition",
+                "xTitle",
+                "yTitle",
+                "trendline",
+                "heading",
+                "body",
+                "trigger",
+                "direction"
+            ]
+        )
+            add(key, kindOfValue("string"))
+        for (
+            key in [
+                "slide",
+                "slideId",
+                "shape",
+                "shapeId",
+                "groupId",
+                "templateId",
+                "to",
+                "toSlide",
+                "sourceSlide",
+                "sourceShapeId",
+                "placeholderIndex",
+                "paragraph",
+                "run",
+                "level",
+                "row",
+                "column",
+                "rows",
+                "columns",
+                "series",
+                "period",
+                "order",
+                "animation",
+                "duration",
+                "delay",
+                "advance",
+                "firstNumber"
+            ]
+        )
+            add(key, kindOfValue("integer"))
+        for (
+            key in [
+                "x",
+                "y",
+                "width",
+                "height",
+                "rotation",
+                "fontSize",
+                "weight",
+                "notesWidth",
+                "notesHeight"
+            ]
+        )
+            add(key, kindOfValue("number"))
+        for (
+            key in [
+                "hidden",
+                "flipX",
+                "flipY",
+                "bold",
+                "italic",
+                "underline",
+                "firstRow",
+                "lastRow",
+                "firstCol",
+                "lastCol",
+                "bandRow",
+                "bandCol",
+                "legend",
+                "dataLabels",
+                "secondary",
+                "inheritBackground",
+                "showMaster",
+                "showNumber",
+                "relativeToSlide",
+                "exit",
+                "click",
+                "all"
+            ]
+        )
+            add(key, kindOfValue("boolean"))
+        for (key in ["colors", "shapes", "shapeIds"])
+            add(
+                key,
+                jsonObject {
+                    add("type", aiText("array"))
+                    add("items", kindOfValue(if (key == "colors") "string" else "integer"))
+                }
+            )
+    }, ["op"]
+)
+
+// Validate each operation's narrower set as well as the shared tool schema.
+// A typo, an irrelevant selector or a missing payload must not clear existing content.
+internal const val slideStyleKeys = "font fontSize color bold italic underline"
+
+internal const val slideTextKeys =
+    "text align level bullet font fontSize color bold italic underline"
+
+internal const val slidePictureKeys = "sourceSlide sourceShapeId image"
+
+internal const val slideShapeKeys =
+    "name description hidden x y width height rotation flipX flipY fill stroke placeholder placeholderIndex "
+
+internal const val slideChartKeys =
+    "title chartKind grouping legend dataLabels legendPosition xTitle yTitle"
+
+internal const val slideTargetKeys = "slide slideId "
+
+internal const val slideObjectKeys = "scope templateId groupId "
+
+internal const val slideSingleKeys = "shape shapeId "
+
+internal const val slideTableKeys = "firstRow lastRow firstCol lastCol bandRow bandCol"
+
+internal fun JsonValue.slideFields(allowed: String) {
+    val names = allowed.split(' ')
+    for (key in keys())
+        requireWork(key == "op" || (key != "" && names.contains(key)), "该操作不接受参数 " + key)
+}
+
+internal fun JsonValue.slideHas(keys: String): Boolean {
+    for (key in keys.split(' '))
+        if (containsKey(key)) return true
+    return false
+}
+
+internal fun JsonValue.slideText(key: String, fallback: String): String = this[key]?.asString() ?:
+    fallback
+
+internal fun JsonValue.slideFlag(key: String, fallback: Boolean): Boolean = this[key]
+    ?.asBoolean() ?:
+    fallback
+
+internal fun JsonValue.slideLong(key: String, fallback: Long): Long = this[key]?.asLong() ?:
+    fallback
+
+internal fun JsonValue.slideChoice(key: String, fallback: String, values: String): String {
+    if (!containsKey(key)) return fallback
+    val value = aiString(key)
+    requireWork(values.split(' ').contains(value), key + " 可用 " + values)
+    return value
+}
+
+internal fun JsonValue.slideDimension(
+    key: String,
+    fallback: Double,
+    positive: Boolean = true
+): Double {
+    val n = this[key]?.asDouble() ?: return fallback
+    requireWork(
+        n.isFinite() && n >= -1000000.0 && n <= 1000000.0 && (!positive || n > 0.0),
+        "请核对尺寸或位置 " + key
+    )
+    return n
+}
+
+internal fun slideRgb(value: String): String {
+    val hex = value.uppercaseAscii()
+    val rgb = if (hex.startsWith('#')) hex.substring(1L) else hex
+    requireWork(rgb.byteLength == 6L, "请使用六位 RGB 颜色")
+    for (c in rgb.toMutableCharArray())
+        requireWork((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F'), "无效颜色")
+    return rgb
+}
+
+internal fun JsonValue.slideColor(key: String, fallback: String, clear: Boolean = false): String {
+    val value = this[key]?.asString() ?: return fallback
+    return if (clear && value == "") "" else slideRgb(value)
+}

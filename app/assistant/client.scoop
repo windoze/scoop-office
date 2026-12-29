@@ -68,6 +68,13 @@ internal fun assistantTestPassed(reply: LlmResult): Boolean {
     }
 }
 
+// Provider reasoning, calls and their replies must enter and leave the
+// conversation together, including when a model requests several tools at once.
+private class AssistantRound {
+    val items = ArrayList<LlmInputItem>()
+    var bytes = 0L
+}
+
 /** The provider stores only protocol messages. It has no editor or review capability. */
 internal class AssistantChat(
     endpoint: String,
@@ -81,7 +88,8 @@ internal class AssistantChat(
     private val messages = ArrayList<LlmInputItem>()
     private val tools = ArrayList<ToolDefinition>()
     private val system = initial.aiString("system")
-    private val limit = 18L
+    private val limit = 96L
+    private val rounds = ArrayList<AssistantRound>()
     private var step = 0L
     private var calls = 0L
     init {
@@ -115,8 +123,23 @@ internal class AssistantChat(
     fun request(): LlmRequest {
         aiRequire(step < limit, "Limit")
         step += 1L
+        // Keep the user request, recent dialogue and at least the latest batch.
+        // Walking a large document must not resend every previous page forever.
+        var remaining = 196608L
+        for (i in 0L..<rounds.size)
+            remaining -= rounds[i].bytes
+        while (remaining < 0L && rounds.size > 1L) {
+            remaining += rounds[0L].bytes
+            rounds.removeAt(0L)
+        }
+        val input = ArrayList<LlmInputItem>()
+        for (message in messages)
+            input.add(message)
+        for (round in rounds)
+            for (item in round.items)
+                input.add(item)
         return LlmRequest(
-            messages.toArray(),
+            input.toArray(),
             system = [ContentPart.Text(system)],
             tools = tools.toArray()
         )
@@ -132,9 +155,12 @@ internal class AssistantChat(
             aiRequire(result.text != "", "Incomplete")
             return batch
         }
-        aiRequire(calls + batch.size <= 48L && step < limit, "Limit")
+        aiRequire(calls + batch.size <= assistantToolLimit && step < limit, "Limit")
+        val round = AssistantRound()
+        round.bytes = result.text.byteLength
         for (item in result.toInput())
-            messages.add(item)
+            round.items.add(item)
+        rounds.add(round)
         return batch
     }
 
@@ -145,6 +171,7 @@ internal class AssistantChat(
             case JsonArguments(val args) -> args.value
             else -> throw IllegalArgumentException(Some("Incomplete"))
         }
+        rounds[rounds.size - 1L].bytes += Json.stringify(input).byteLength
         return jsonObject {
             add("id", aiText(id))
             add("name", aiText(call.toolKey.value))
@@ -153,10 +180,10 @@ internal class AssistantChat(
     }
 
     fun accept(call: ClientToolCall, output: JsonValue) {
-        messages
-            .add(
-                LlmInputItem.ToolResult(call.reference, [ContentPart.Text(Json.stringify(output))])
-            )
+        val round = rounds[rounds.size - 1L]
+        val body = Json.stringify(output)
+        round.bytes += body.byteLength
+        round.items.add(LlmInputItem.ToolResult(call.reference, [ContentPart.Text(body)]))
     }
 }
 

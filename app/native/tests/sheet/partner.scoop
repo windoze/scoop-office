@@ -1,0 +1,374 @@
+package scoop.office.app
+
+import scoop.document.editing.*
+import scoop.graphics.*
+import scoop.io.encoding.Base64
+import scoop.json.*
+import scoop.office.*
+import scoop.office.editing.*
+import scoop.office.xlsx.*
+import scoop.test.*
+import scoop.text.*
+
+private fun workbookAfter(change: WorkspaceChange): XlsxWorkbook = when (change.model) {
+    case Workbook(val book) -> book
+    else -> throw IllegalArgumentException(Some("工作簿类型错误"))
+}
+
+private fun workbookSource(): XlsxWorkbook = calculateXlsx(
+    XlsxWorkbook(
+        [
+            XlsxSheet(
+                "明细",
+                [
+                    XlsxCell(0L, 0L, "商品"),
+                    XlsxCell(0L, 1L, "数量"),
+                    XlsxCell(1L, 0L, "茶"),
+                    XlsxCell(1L, 1L, "3", "number"),
+                    XlsxCell(2L, 0L, "米"),
+                    XlsxCell(2L, 1L, "7", "number")
+                ]
+            ),
+            XlsxSheet("汇总", [XlsxCell(0L, 0L, formula = "SUM('明细'!B2:B3)")])
+        ]
+    )
+)
+
+@Test
+private class SheetPartnerTests {
+    @Test
+    fun sparseReadsContinueLongValuesAndTraceReferencesAcrossTabs() {
+        val text = StringBuilder()
+        for (_ in 0L..<900L)
+            text.append("文🌱")
+        val long = text.toString()
+        val book = XlsxWorkbook(
+            [
+                XlsxSheet("源", [XlsxCell(1048575L, 16383L, long)]),
+                XlsxSheet("引用", [XlsxCell(1L, 1L, formula = "LEN('源'!XFD1048576)")])
+            ]
+        )
+        fun read(args: JsonValue): JsonValue = readPartnerCells(book, OfficePosition(), args)
+        val overview = read(Json.parse("{\"view\":\"overview\",\"count\":1}"))
+        assertEquals("XFD1048576", overview["sheets"]!![0L].aiString("usedRange"))
+        assertEquals(2L, overview.aiLong("next"))
+        val first = read(Json.parse("{\"range\":\"XFD1048576\"}"))
+        assertEquals(1L, first.aiLong("next"))
+        assertEquals(1600L, first.aiLong("next_offset"))
+        val second = read(Json.parse("{\"range\":\"XFD1048576\",\"offset\":1600,\"from\":1}"))
+        assertEquals(
+            long,
+            first["cells"]!![0L].aiString("value") + second["cells"]!![0L].aiString("value")
+        )
+        assertFalse(second.containsKey("next"))
+        val refs = read(
+            Json.parse("{\"view\":\"dependencies\",\"sheetName\":\"引用\",\"range\":\"B2\"}")
+        )
+        assertEquals("源", refs["dependencies"]!![0L].aiString("source"))
+        val back = read(Json.parse("{\"view\":\"dependents\",\"range\":\"XFD1048576\"}"))
+        assertEquals(2L, back["dependents"]!![0L].aiLong("sheet"))
+        assertEquals("B2", back["dependents"]!![0L].aiString("cell"))
+        val found = read(Json.parse("{\"find\":\"LEN\",\"allSheets\":true}"))
+        assertEquals(2L, found["cells"]!![0L].aiLong("sheet"))
+    }
+
+    @Test
+    fun mixedEditsAreOneAttributedUndoAndKeepTheReadersSheetBoundById() {
+        val ui = SheetBook(workbookSource())
+        ui.active = 1L
+        ui.page.select(4L, 3L)
+        val actors = ArrayList<String>()
+        ui.onRevision = Some({ actor, _, _ -> actors.add(actor) })
+        val port = SheetPort(ui, "peer", EditAccess(write = true), [])
+        val plan = editPartnerCells(
+            ui.snapshot(),
+            OfficePosition(1L, 4L, 3L),
+            Json
+                .parse(
+                    "[" +
+                        "{\"op\":\"rename_sheet\",\"name\":\"商品表\"}," +
+                        "{\"op\":\"insert_rows\",\"range\":\"A2\"}," +
+                        "{\"op\":\"move_sheet\",\"to\":2}," +
+                        "{\"op\":\"number\",\"cell\":\"B3\",\"value\":\"5\"}," +
+                        "{\"op\":\"add_sheet\",\"name\":\"副本\"}," +
+                        "{\"op\":\"text\",\"sheetName\":\"副本\",\"cell\":\"A1\",\"value\":\"备注\"}" +
+                        "]"
+                ),
+            0L
+        )
+        assertTrue(plan.whole)
+        assertEquals(Some(OfficePosition(0L, 4L, 3L)), plan.position)
+        assertEquals(0L, actors.size)
+        assertEquals(2L, ui.pages.size)
+        assertTrue(plan.details!!.aiLong("changedCells") >= 3L)
+        assertTrue(ui.publishEdit(plan, "调整明细"))
+        assertFalse(port.connected)
+        assertEquals(1L, ui.history.undoCount)
+        assertEquals("ai", actors[0L])
+        assertEquals("汇总", ui.page.info.name)
+        assertEquals("12", ui.page.cell(0L, 0L)!!.value)
+        assertEquals("SUM('商品表'!B3:B4)", ui.page.cell(0L, 0L)!!.formula)
+        assertEquals("备注", ui.pages[2L].cell(0L, 0L)!!.value)
+        ui.undo()
+        assertEquals(1L, ui.active)
+        assertEquals("D5", ui.page.selection.address())
+        assertEquals("10", ui.page.cell(0L, 0L)!!.value)
+        assertEquals("明细", ui.pages[0L].info.name)
+        assertEquals(2L, ui.pages.size)
+        ui.redo()
+        assertEquals(0L, ui.active)
+        assertEquals(3L, ui.pages.size)
+        assertEquals("12", ui.page.cell(0L, 0L)!!.value)
+        assertEquals("local", actors[2L])
+        ui.reading = true
+        assertFalse(ui.publishEdit(plan, "只读"))
+    }
+
+    @Test
+    fun bulkInputStyleValidationAndMetadataSurviveUndoAndRedo() {
+        val ui = SheetBook(XlsxWorkbook([XlsxSheet("草稿")]))
+        val plan = editPartnerCells(
+            ui.snapshot(),
+            OfficePosition(),
+            Json
+                .parse(
+                    "[" +
+                        "{\"op\":\"write_range\",\"cell\":\"A1\",\"value\":\"商品\\t数量\\t双倍\\n茶\\t2\\t=B2*2\\n米\\t6\"}," +
+                        "{\"op\":\"fill_down\",\"range\":\"C2:C3\"}," +
+                        "{\"op\":\"validation\",\"range\":\"B2:B3\",\"kind\":\"whole\",\"value\":\"1\",\"second\":\"10\",\"prompt\":\"请输入数量\"}," +
+                        "{\"op\":\"format\",\"range\":\"A1:C1\",\"bold\":true,\"background\":\"88EEDD\",\"bottom\":\"thin\",\"align\":\"center\"}," +
+                        "{\"op\":\"format\",\"range\":\"B2:B3\",\"format\":\"0.00\"}," +
+                        "{\"op\":\"rows\",\"range\":\"A1\",\"height\":24}," +
+                        "{\"op\":\"columns\",\"range\":\"B1:C1\",\"width\":18}," +
+                        "{\"op\":\"columns\",\"range\":\"C1\",\"hidden\":true}," +
+                        "{\"op\":\"merge\",\"range\":\"A5:B5\"}," +
+                        "{\"op\":\"freeze\",\"frozenRows\":1,\"frozenColumns\":2}," +
+                        "{\"op\":\"note\",\"cell\":\"D1\",\"value\":\"已确认\"}," +
+                        "{\"op\":\"link\",\"cell\":\"A2\",\"value\":\"https://example.org/\"}," +
+                        "{\"op\":\"rule\",\"range\":\"B2:B3\",\"kind\":\"greaterThan\",\"value\":\"4\",\"color\":\"FFCC00\"}" +
+                        "]"
+                )
+        )
+        assertTrue(ui.publishEdit(plan, "设置数据和格式"))
+        val sheet = ui.page.info
+        assertEquals("12", ui.page.cell(2L, 2L)!!.value)
+        assertEquals("FFCC00", ui.page.highlight(2L, 1L)!!.background)
+        assertEquals("AI 助手", sheet.notes[0L].author)
+        assertEquals(1L, sheet.merges.size)
+        assertEquals(1L, sheet.frozenRows)
+        assertEquals(2L, sheet.frozenColumns)
+        assertEquals(24.0, sheet.rows[0L].height)
+        assertEquals(18.0, sheet.columns[1L].width)
+        assertTrue(sheet.columns[1L].hidden)
+        val saved = ui.snapshot()
+        fun read(args: JsonValue): JsonValue = readPartnerCells(saved, OfficePosition(), args)
+        val style = read(Json.parse("{\"view\":\"styles\",\"style\":1}"))["styles"]!![0L]
+        assertTrue(style.aiBool("bold"))
+        assertEquals("88EEDD", style.aiString("background"))
+        assertEquals(
+            "2.00",
+            read(Json.parse("{\"range\":\"B2\"}"))["cells"]!![0L].aiString("display")
+        )
+        assertEquals("A2", read(Json.parse("{\"view\":\"links\"}"))["cells"]!![0L].aiString("cell"))
+        assertEquals("D1", read(Json.parse("{\"view\":\"notes\"}"))["notes"]!![0L].aiString("cell"))
+        assertEquals(
+            "whole",
+            read(Json.parse("{\"view\":\"validations\"}"))["validations"]!![0L].aiString("kind")
+        )
+        assertFailsWith<IllegalArgumentException> {
+            val _ = editPartnerCells(
+                saved,
+                OfficePosition(),
+                Json
+                    .parse(
+                        "[" +
+                            "{\"op\":\"unmerge\",\"range\":\"A5:B5\"}," +
+                            "{\"op\":\"write_range\",\"cell\":\"B2\",\"value\":\"5\\n11\"}" +
+                            "]"
+                    )
+            )
+        }
+        assertEquals(1L, ui.page.info.merges.size)
+        assertEquals("2", ui.page.cell(1L, 1L)!!.value)
+        ui.undo()
+        assertEquals(0L, ui.page.count)
+        assertEquals(1L, ui.snapshot().styles.size)
+        ui.redo()
+        assertEquals("12", ui.page.cell(2L, 2L)!!.value)
+    }
+
+    @Test
+    fun drawingSeriesAndPivotResolveTheActualData() {
+        val change = editPartnerCells(
+            workbookSource(),
+            OfficePosition(),
+            Json
+                .parse(
+                    "[" +
+                        "{\"op\":\"chart\",\"range\":\"A1:B3\",\"kind\":\"column\",\"title\":\"数量\",\"cell\":\"F2\"}," +
+                        "{\"op\":\"edit_series\",\"drawing\":1,\"series\":1,\"color\":\"BB2233\",\"trendline\":\"linear\"}," +
+                        "{\"op\":\"edit_drawing\",\"drawing\":1,\"copy\":true,\"kind\":\"line\",\"cell\":\"H5\",\"width\":300}," +
+                        "{\"op\":\"pivot\",\"name\":\"透视\",\"range\":\"A1:B3\",\"rowFields\":[1],\"measures\":[{\"field\":2,\"operation\":\"sum\"}]}," +
+                        "{\"op\":\"number\",\"cell\":\"B2\",\"value\":\"6\"}," +
+                        "{\"op\":\"refresh_pivot\",\"sheetName\":\"透视\",\"pivot\":1}," +
+                        "{\"op\":\"filter\",\"range\":\"A1:B3\",\"column\":2,\"kind\":\"compare\",\"value\":\">6\"}" +
+                        "]"
+                )
+        )
+        val book = workbookAfter(change)
+        fun read(args: JsonValue): JsonValue = readPartnerCells(book, OfficePosition(), args)
+        assertEquals(2L, book.sheets[0L].drawings.size)
+        val objects = read(Json.parse("{\"view\":\"drawings\"}"))["drawings"]!!
+        assertEquals("F2", objects[0L].aiString("cell"))
+        assertEquals("line", objects[1L].aiString("kind"))
+        val series = read(Json.parse("{\"view\":\"series\",\"drawing\":2}"))["series"]!!
+        assertEquals("linear", series[0L].aiString("trendline"))
+        val points = read(Json.parse("{\"view\":\"points\",\"drawing\":1,\"series\":1}"))[
+            "points"
+        ]!!
+        assertEquals("6", points[0L].aiString("value"))
+        val report = read(Json.parse("{\"view\":\"pivots\",\"sheetName\":\"透视\"}"))["pivots"]!![0L]
+        assertEquals("明细", report.aiString("source"))
+        assertEquals(2L, report["measures"]!![0L].aiLong("field"))
+        assertEquals(1L, book.sheets[0L].filters.size)
+        assertTrue(book.sheets[0L].rows[0L].filtered)
+        assertTrue(Json.stringify(read(Json.parse("{\"sheetName\":\"透视\"}"))).contains("\"13\""))
+    }
+
+    @Test
+    fun movingWholeAxesPreservesContentsAndAbsoluteReferences() {
+        val source = XlsxWorkbook(
+            [
+                XlsxSheet(
+                    "表",
+                    [
+                        XlsxCell(1L, 0L, "10", "number"),
+                        XlsxCell(2L, 0L, "20", "number"),
+                        XlsxCell(0L, 1L, formula = "$A$2*3")
+                    ],
+                    rows = [XlsxRow(1L, 22.0)],
+                    notes = [XlsxNote(1L, 0L, "我", "移动")]
+                )
+            ]
+        )
+        val plan = editPartnerCells(
+            source,
+            OfficePosition(0L, 1L, 0L),
+            Json
+                .parse(
+                    "[" +
+                        "{\"op\":\"move_rows\",\"range\":\"A2\",\"to\":3}," +
+                        "{\"op\":\"move_columns\",\"range\":\"A1\",\"to\":2}" +
+                        "]"
+                )
+        )
+        val data = SheetBook(workbookAfter(plan))
+        assertEquals(Some(OfficePosition(0L, 2L, 1L)), plan.position)
+        assertEquals("10", data.page.cell(2L, 1L)!!.value)
+        assertEquals("20", data.page.cell(1L, 1L)!!.value)
+        assertEquals("30", data.page.cell(0L, 0L)!!.value)
+        assertEquals("$B$3*3", data.page.cell(0L, 0L)!!.formula)
+        assertEquals(2L, data.page.info.rows[0L].index)
+        assertEquals(2L, data.page.info.notes[0L].row)
+        assertEquals(1L, data.page.info.notes[0L].column)
+    }
+
+    @Test
+    fun embeddedImagesRequireDecodableRasterBytesAndStayInsideTheWorkbook() {
+        val encoded = RasterSurface(32, 24)
+            .use { surface ->
+                surface.draw { canvas -> canvas.clear(Color.White) }
+                surface.snapshot().use { image -> Base64.Default.encode(image.encodePng()) }
+            }
+        fun insert(source: String): XlsxDrawing {
+            val ops = jsonArray {
+                add(
+                    jsonObject {
+                        add("op", aiText("image"))
+                        add("image", aiText(source))
+                        add("cell", aiText("D4"))
+                    }
+                )
+            }
+            val result = editPartnerCells(workbookSource(), OfficePosition(), ops)
+            return workbookAfter(result).sheets[0L].drawings[0L]
+        }
+        val image = insert("data:image/png;base64," + encoded)
+        assertEquals("image/png", image.item.mime)
+        assertEquals(24.0, image.width)
+        assertEquals(18.0, image.height)
+        assertEquals(encoded, Base64.Default.encode(image.item.data))
+        assertFailsWith<IllegalArgumentException> {
+            val _ = insert("https://example.org/picture.png")
+        }
+        assertFailsWith<IllegalArgumentException> {
+            val _ = insert("data:image/jpeg;base64," + encoded)
+        }
+        assertFailsWith<IllegalArgumentException> {
+            val _ = insert("data:image/png;base64,iVBORw0KGgoAAQ==")
+        }
+    }
+
+    @Test
+    fun transfersAndLinksRespectStopValidation() {
+        val sheet = workbookSource()
+        for (
+            op in [
+                Json.parse("{\"op\":\"copy_range\",\"range\":\"A2\",\"target\":\"D2\"}"),
+                Json.parse("{\"op\":\"move_range\",\"range\":\"A2\",\"target\":\"D2\"}"),
+                Json.parse("{\"op\":\"link\",\"cell\":\"D2\",\"value\":\"https://example.org/\"}")
+            ]
+        ) {
+            assertFailsWith<IllegalArgumentException> {
+                val _ = editPartnerCells(
+                    sheet,
+                    OfficePosition(),
+                    jsonArray {
+                        add(
+                            Json
+                                .parse(
+                                    "{\"op\":\"validation\",\"range\":\"D2\",\"kind\":\"whole\",\"value\":\"1\",\"second\":\"4\"}"
+                                )
+                        )
+                        add(op)
+                    }
+                )
+            }
+        }
+        assertEquals(0L, sheet.sheets[0L].validations.size)
+    }
+
+    @Test
+    fun invalidBoundariesAndUnknownParametersCannotPublishPartialEdits() {
+        val book = workbookSource()
+        for (
+            bad in [
+                Json.parse("{\"op\":\"format\",\"range\":\"A1:XFD1048576\",\"bold\":true}"),
+                Json.parse("{\"op\":\"merge\",\"range\":\"A1:B2\"}"),
+                Json.parse("{\"op\":\"merge\",\"range\":\"B2:A1\"}"),
+                Json.parse("{\"op\":\"write_range\",\"cell\":\"XFD1048576\",\"value\":\"1\\t2\"}"),
+                Json.parse("{\"op\":\"link\",\"cell\":\"A1\",\"value\":\"javascript:alert(1)\"}"),
+                Json.parse("{\"op\":\"rows\",\"range\":\"A0\",\"height\":10}"),
+                Json.parse("{\"op\":\"formula\",\"cell\":\"C2\",\"value\":\"=UNSUPPORTED(A2)\"}"),
+                Json
+                    .parse(
+                        "{\"op\":\"text\",\"cell\":\"A1\",\"sheetName\":\"明细\",\"sheet\":2,\"value\":\"错位\"}"
+                    ),
+                Json.parse("{\"op\":\"move_sheet\",\"to\":0}"),
+                Json.parse("{\"op\":\"note\",\"cell\":\"A1\",\"value\":\"内容\",\"unsafe\":true}")
+            ]
+        ) {
+            assertFailsWith<IllegalArgumentException> {
+                val _ = editPartnerCells(
+                    book,
+                    OfficePosition(),
+                    jsonArray {
+                        add(Json.parse("{\"op\":\"freeze\",\"frozenRows\":1}"))
+                        add(bad)
+                    }
+                )
+            }
+        }
+        assertEquals(0L, book.sheets[0L].frozenRows)
+    }
+}

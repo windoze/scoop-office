@@ -1,0 +1,494 @@
+package scoop.office.app
+
+import scoop.json.*
+import scoop.office.editing.*
+import scoop.office.pptx.*
+import scoop.office.xlsx.*
+import scoop.text.*
+
+private fun JsonValue.changedFont(f: PptxFont): PptxFont {
+    val size = slideDimension("fontSize", f.size)
+    val name = slideText("font", f.family)
+    requireWork(!containsKey("fontSize") || size <= 400.0, "字号应为正数且不超过400磅")
+    requireWork(!containsKey("font") || name.trim() != "", "请输入字体名称")
+    return f.{
+        family: name,
+        size: size,
+        color: slideColor("color", f.color),
+        bold: slideFlag("bold", f.bold),
+        italic: slideFlag("italic", f.italic),
+        underline: slideFlag("underline", f.underline)
+    }
+}
+
+private fun JsonValue.alignment(current: String): String = slideChoice(
+    "align",
+    current,
+    "left center right justify"
+)
+
+private fun JsonValue.paragraphStyle(p: PptxParagraph): PptxParagraph {
+    val bullet = slideText("bullet", p.bullet)
+    val level = slideLong("level", p.level)
+    requireWork(!containsKey("level") || (level >= 0L && level <= 8L), "列表层级为0到8")
+    requireWork(!containsKey("bullet") || bullet.charLength <= 1L, "请用单个项目符号，空串可清除")
+    return p.{align: alignment(p.align), bullet: bullet, level: level}
+}
+
+// Split only the boundary runs when a phrase spans multiple styles. The
+// original link and field metadata survive on every untouched run.
+private fun phraseRuns(p: PptxParagraph, op: JsonValue, fallback: PptxFont): Array<PptxRun> {
+    val quote = op.aiString("quote")
+    val full = pptxText([p])
+    val start = full.indexOf(quote)
+    requireWork(
+        quote != "" && start >= 0L && full.indexOf(quote, start + 1L) < 0L,
+        "quote 必须在指定段落中精确且唯一"
+    )
+    val end = start + quote.charLength
+    val index = TextIndex(full)
+    requireWork(
+        index.isGrapheme(full.substring(0L, start).byteLength) &&
+            index.isGrapheme(full.substring(0L, end).byteLength),
+        "请选取完整字符"
+    )
+    val before = ArrayList<PptxRun>()
+    val selected = ArrayList<PptxRun>()
+    val after = ArrayList<PptxRun>()
+    var cursor = 0L
+    for (r in p.runs) {
+        val limit = cursor + r.text.charLength
+        if (limit <= start)
+            before.add(r)
+        else if (cursor >= end)
+            after.add(r)
+        else {
+            requireWork(r.field == "" || (start <= cursor && end >= limit), "请选取完整字段")
+            val a = workMax(0L, start - cursor)
+            val b = workMin(r.text.charLength, end - cursor)
+            if (a > 0L) before.add(r.{text: r.text.substring(0L, a)})
+            selected.add(r.{text: r.text.substring(a, b)})
+            if (b < r.text.charLength) after.add(r.{text: r.text.substring(b)})
+        }
+        cursor = limit
+    }
+    val value = op.slideText("text", quote)
+    if (value != "") {
+        val range = PptxParagraph(selected.toArray())
+        val spans = pptxRewriteRuns([range], value, fallback)[0L].runs
+        for (r in spans)
+            before
+                .add(
+                    r.{
+                        font: op.changedFont(r.font),
+                        hyperlink: op.slideText("hyperlink", r.hyperlink)
+                    }
+                )
+    }
+    for (r in after)
+        before.add(r)
+    if (before.size == 0L) before.add(PptxRun("", fallback))
+    return before.toArray()
+}
+
+private fun paragraphEdit(item: PptxShape, op: JsonValue): PptxShape {
+    val paragraphs = pptxParagraphs(item)
+    val index = slideIndex(op.aiLong("paragraph"), paragraphs.size)
+    val p = paragraphs[index]
+    val changeRun = op.containsKey("run")
+    val run = if (changeRun) slideIndex(op.aiLong("run"), p.runs.size) else -1L
+    val text = op.aiString("text")
+    requireWork(!text.contains('\n') && !text.contains('\r'), "多段文字请用 edit")
+    val phrase = op.containsKey("quote")
+    requireWork(!changeRun || !phrase, "run 与 quote 请任选一种")
+    val prior = if (op.containsKey("text") && !changeRun && !phrase)
+        pptxRewriteRuns([p], text, item.font)[0L].runs
+    else if (p.runs.size == 0L) [PptxRun("", item.font)] else p.runs
+    val link = op.aiString("hyperlink")
+    requireWork(
+        link == "" || link.startsWith("https://") || link.startsWith("http://"),
+        "仅可记录 http(s) 链接或用空串清除"
+    )
+    val runs = if (phrase)
+        phraseRuns(p, op, item.font)
+    else
+        Array<PptxRun>(prior.size) { i ->
+            val old = prior[i]
+            if (changeRun && i != run)
+                old
+            else {
+                val replace = changeRun && op.containsKey("text") && text != old.text
+                old.{
+                    text: if (replace) text else old.text,
+                    field: if (replace) "" else old.field,
+                    fieldId: if (replace) "" else old.fieldId,
+                    hyperlink: op.slideText("hyperlink", old.hyperlink),
+                    font: op.changedFont(old.font)
+                }
+            }
+        }
+    val updated = op.paragraphStyle(p).{runs: runs}
+    val next = Array<PptxParagraph>(paragraphs.size) { i ->
+        if (index == i) updated else paragraphs[i]
+    }
+    return item.{text: pptxText(next), paragraphs: next}
+}
+
+private fun shapeLabel(item: PptxShape, op: JsonValue): PptxShape {
+    val text = op.slideText("text", item.text)
+    val changed = if (item.kind == "table" && text != item.text) {
+        // Reject sparse, very wide TSV input before it expands to a dense grid.
+        val lines = text.split('\n')
+        for (line in lines)
+            requireWork(line.split('\t').size <= 10000L / lines.size, "单次写入表格最多一万个格")
+        pptxEditTableText(item, text)
+    } else
+        pptxEditLabel(item, text)
+    val styled = if (op.slideHas(slideStyleKeys))
+        pptxRestyleLabel(changed) { font -> op.changedFont(font) }
+    else
+        changed
+    if (!op.slideHas("align bullet level")) return styled
+    val ps = if (item.kind == "table") styled.paragraphs else pptxParagraphs(styled)
+    return styled.{
+        align: op.alignment(item.align),
+        paragraphs: Array<PptxParagraph>(ps.size) { i -> op.paragraphStyle(ps[i]) }
+    }
+}
+
+private fun tableContent(
+    item: PptxShape,
+    op: JsonValue,
+    row: Long,
+    column: Long,
+    paragraph: Boolean
+): PptxShape {
+    val original = slideCellLabel(item, row, column)
+    val next = if (paragraph) paragraphEdit(original, op) else shapeLabel(original, op)
+    val changed = if (original.text == next.text)
+        item
+    else
+        pptxTableCommand(item, row, column, "text", next.text)
+    val styled = if (next.paragraphs.size >
+        0L ||
+        op.slideHas(slideStyleKeys) ||
+        next.text.contains('\n')
+    )
+        pptxParagraphs(next)
+    else
+        next.paragraphs
+    return pptxStyleCell(changed, row, column) { c ->
+        c.{
+            paragraphs: styled,
+            align: if (op.containsKey("align") && !paragraph) next.align else c.align
+        }
+    }
+}
+
+private fun cellColor(op: JsonValue, key: String, old: String): String = if (op.aiString(key) ==
+    "auto"
+)
+    "auto"
+else
+    op.slideColor(key, old, true)
+
+private fun tableEdit(item: PptxShape, op: JsonValue, prefix: String): PptxShape {
+    requireWork(item.kind == "table", "请指定表格")
+    val action = op.slideText("action", "cell")
+    val keys = prefix + "action "
+    val grid = pptxTable(item)
+    if (action == "resize") {
+        op.slideFields(keys + "rows columns")
+        return pptxResizeTable(
+            item,
+            op.slideLong("rows", grid.heights.size),
+            op.slideLong("columns", grid.widths.size)
+        )
+    }
+    if (action == "style") {
+        op.slideFields(keys + slideTableKeys)
+        return item.{
+            table: Some(
+                grid.{
+                    firstRow: op.slideFlag("firstRow", grid.firstRow),
+                    lastRow: op.slideFlag("lastRow", grid.lastRow),
+                    firstCol: op.slideFlag("firstCol", grid.firstCol),
+                    lastCol: op.slideFlag("lastCol", grid.lastCol),
+                    bandRow: op.slideFlag("bandRow", grid.bandRow),
+                    bandCol: op.slideFlag("bandCol", grid.bandCol)
+                }
+            )
+        }
+    }
+    val r = slideIndex(op.aiLong("row"), grid.heights.size)
+    val c = slideIndex(op.aiLong("column"), grid.widths.size)
+    if (action == "merge" || action == "split") {
+        op.slideFields(keys + "row column " + (if (action == "merge") "rows columns" else ""))
+        val rows = op.slideLong("rows", 1L)
+        val cols = op.slideLong("columns", 1L)
+        requireWork(action == "split" || rows > 1L || cols > 1L, "请指定合并区域的行列数")
+        return pptxMergeCells(item, r, c, rows, cols)
+    }
+    requireWork(action == "cell", "表格可用 cell、merge、split、resize、style")
+    op.slideFields(keys + "row column fill stroke weight anchor width height " + slideTextKeys)
+    val cell = grid.cells[r * grid.widths.size + c]
+    requireWork(!cell.horizontal && !cell.vertical, "请指定合并区域的左上角")
+    var next = if (op.slideHas(slideTextKeys)) tableContent(item, op, r, c, false) else item
+    for (key in ["width", "height"])
+        if (op.containsKey(key))
+            next = pptxTableCommand(next, r, c, key, op.slideDimension(key, 0.0).toString())
+    return pptxStyleCell(next, r, c) { old ->
+        old.{
+            fill: cellColor(op, "fill", old.fill),
+            stroke: cellColor(op, "stroke", old.stroke),
+            weight: op.slideDimension("weight", old.weight),
+            weights: if (op.containsKey("weight")) [] else old.weights,
+            borders: if (op.containsKey("stroke")) [] else old.borders,
+            anchor: op.slideChoice("anchor", old.anchor, "t ctr b")
+        }
+    }
+}
+
+private fun chartEdit(item: PptxShape, op: JsonValue): PptxShape {
+    val old = item.chart ?: throw IllegalArgumentException(Some("请指定图表"))
+    val title = op.slideText("title", old.title)
+    val kind = op
+        .slideChoice("chartKind", old.kind, "column bar line area pie doughnut scatter radar combo")
+    val data = op.slideText("text", pptxChartData(item))
+    if (op.containsKey("text")) {
+        val lines = data.trimEnd { c -> c == '\n' }.split('\n')
+        val width = lines[0L].split('\t').size
+        for (line in lines)
+            requireWork(line.split('\t').size <= width, "图表数据多于表头列数")
+    }
+    val chart = pptxEditChart(item, title, data, kind).chart!!
+    requireWork(kind != "combo" || chart.series.size > 1L, "组合图需要两个以上系列")
+    if (kind == "scatter" && (op.containsKey("chartKind") || op.containsKey("text"))) {
+        for (series in chart.series)
+            for (label in series.labels)
+                requireWork(label.toDoubleOrNone()?.isFinite() == Some(true), "散点图横轴请输入数字")
+    }
+    val index = if (op.containsKey("series"))
+        slideIndex(op.aiLong("series"), chart.series.size)
+    else
+        -1L
+    val series = Array<XlsxSeries>(chart.series.size) { i ->
+        val s = chart.series[i]
+        if (i != index)
+            s
+        else {
+            val trend = op.slideText("trendline", s.trendline)
+            val period = op.slideLong("period", s.period)
+            val order = op.slideLong("order", s.order)
+            requireWork(
+                trend == "" || xlsxTrendKind(trend),
+                "趋势线可用 linear、exp、log、power、movingAvg、poly 或空串"
+            )
+            requireWork(order >= 2L && order <= 6L && period >= 2L && period <= 255L, "请核对趋势线阶数和周期")
+            s.{
+                color: op.slideColor("color", s.color, true),
+                secondary: op.slideFlag("secondary", s.secondary),
+                trendline: trend,
+                period: period,
+                order: order
+            }
+        }
+    }
+    return item.{
+        text: if (op.containsKey("title")) title else item.text,
+        chart: Some(
+            chart.{
+                legend: op.slideFlag("legend", chart.legend),
+                dataLabels: op.slideFlag("dataLabels", chart.dataLabels),
+                grouping: op
+                    .slideChoice(
+                        "grouping",
+                        chart.grouping,
+                        "standard clustered stacked percentStacked"
+                    ),
+                legendPosition: op
+                    .slideChoice("legendPosition", chart.legendPosition, "l r t b tr"),
+                xTitle: op.slideText("xTitle", chart.xTitle),
+                yTitle: op.slideText("yTitle", chart.yTitle),
+                series: series
+            }
+        )
+    }
+}
+
+// Never resolve URIs or activate objects. The same raster decoder validates
+// supplied PNG/JPEG media for sheets and slides before the draft can change.
+internal fun partnerSlidePicture(deck: PptxPresentation, op: JsonValue, index: Long): PptxShape {
+    if (op.containsKey("image")) {
+        requireWork(!op.slideHas("sourceSlide sourceShapeId"), "请在已有图片与内嵌图片中选择一种")
+        val(bytes, mime, width, height) = partnerRasterImage(op.aiString("image"))
+        val w = width.toDouble()
+        val h = height.toDouble()
+        val scale = if (w > deck.width * 0.7 || h > deck.height * 0.7) {
+            val x = deck.width * 0.7 / w
+            val y = deck.height * 0.7 / h
+            if (x < y) x else y
+        } else
+            1.0
+        return PptxShape(
+            kind = "picture",
+            image = bytes,
+            mime = mime,
+            width = w * scale,
+            height = h * scale
+        )
+    }
+    val page = if (op.containsKey("sourceSlide"))
+        slideIndex(op.aiLong("sourceSlide"), deck.slides.size)
+    else
+        index
+    val item = slideObjectById(deck.slides[page].shapes, op.aiLong("sourceShapeId")).item
+    requireWork(item.kind == "picture" && item.image.size > 0L, "请指定本演示稿中已有的内嵌图片 sourceShapeId")
+    return item
+}
+
+private fun slideGeometry(item: PptxShape, op: JsonValue): PptxShape {
+    val role = op
+        .slideChoice(
+            "placeholder",
+            item.placeholder,
+            " title ctrTitle subTitle body obj pic dt sldNum ftr hdr sldImg chart tbl"
+        )
+    val slot = op
+        .slideLong(
+            "placeholderIndex",
+            if (op.containsKey("placeholder") && role == "") 0L else item.placeholderIndex
+        )
+    requireWork(
+        !op.containsKey("placeholderIndex") || (role != "" && slot >= 0L && slot <= 4294967295L),
+        "请核对占位符类型及序号"
+    )
+    val direct = op.slideHas("x y width height rotation flipX flipY placeholder placeholderIndex")
+    val width = op.slideDimension("width", item.width, item.kind != "line")
+    val height = op.slideDimension("height", item.height, item.kind != "line")
+    requireWork(width >= 0.0 && height >= 0.0, "宽高不能为负")
+    return item.{
+        name: op.slideText("name", item.name),
+        description: op.slideText("description", item.description),
+        hidden: op.slideFlag("hidden", item.hidden),
+        x: op.slideDimension("x", item.x, false),
+        y: op.slideDimension("y", item.y, false),
+        width: width,
+        height: height,
+        rotation: op.slideDimension("rotation", item.rotation, false),
+        flipX: op.slideFlag("flipX", item.flipX),
+        flipY: op.slideFlag("flipY", item.flipY),
+        fill: op.slideColor("fill", item.fill, true),
+        stroke: op.slideColor("stroke", item.stroke, true),
+        inherited: if (direct) false else item.inherited,
+        placeholder: role,
+        placeholderIndex: slot
+    }
+}
+
+internal fun slideEditedObject(
+    deck: PptxPresentation,
+    index: Long,
+    item: PptxShape,
+    op: JsonValue,
+    prefix: String
+): PptxShape {
+    val key = op.aiString("op")
+    if (key == "table") return tableEdit(item, op, prefix)
+    if (key == "chart") {
+        op
+            .slideFields(
+                prefix +
+                    slideChartKeys +
+                    " text series " +
+                    (if (op.containsKey("series")) "color secondary trendline period order" else "")
+            )
+        return chartEdit(item, op)
+    }
+    if (key == "paragraph") {
+        op
+            .slideFields(
+                prefix +
+                    "paragraph run quote hyperlink " +
+                    slideTextKeys +
+                    (if (item.kind == "table") " row column" else "")
+            )
+        requireWork(pptxCanEditLabel(item), "请选择含文字的对象")
+        if (item.kind == "table") {
+            val grid = pptxTable(item)
+            return tableContent(
+                item,
+                op,
+                slideIndex(op.aiLong("row"), grid.heights.size),
+                slideIndex(op.aiLong("column"), grid.widths.size),
+                true
+            )
+        }
+        return paragraphEdit(item, op)
+    }
+    val picture = op.slideHas(slidePictureKeys)
+    val fit = emptySlideSlot(item) && item.placeholder == "pic" && picture
+    val keys = prefix + slideShapeKeys
+    if (item.kind == "picture" || fit) {
+        op.slideFields(keys + slidePictureKeys)
+        requireWork(key != "add" || picture, "请提供图片 image 或 sourceShapeId")
+        if (!picture) return slideGeometry(item, op)
+        val source = partnerSlidePicture(deck, op, index)
+        val adding = key == "add"
+        val media = item.{
+            kind: "picture",
+            image: source.image,
+            mime: source.mime,
+            width: if (adding) source.width else item.width,
+            height: if (adding) source.height else item.height,
+            x: if (adding) (deck.width - source.width) * 0.5 else item.x,
+            y: if (adding) (deck.height - source.height) * 0.5 else item.y,
+            description: if (adding || fit) source.description else item.description
+        }
+        return slideGeometry(
+            if (fit)
+                fitSlidePicture(item, media.{width: source.width, height: source.height})
+            else
+                media,
+            op
+        )
+    }
+    if (item.kind == "chart") {
+        op.slideFields(keys + "text " + slideChartKeys)
+        return slideGeometry(
+            if (op.slideHas("text " + slideChartKeys)) chartEdit(item, op) else item,
+            op
+        )
+    }
+    if (item.kind == "table") {
+        op.slideFields(keys + "text align " + slideStyleKeys)
+    } else
+        op.slideFields(keys + (if (pptxCanEditLabel(item)) slideTextKeys else ""))
+    val next = if (op.slideHas(slideTextKeys)) shapeLabel(item, op) else item
+    return slideGeometry(next, op)
+}
+
+internal fun slideNewObject(
+    deck: PptxPresentation,
+    index: Long,
+    op: JsonValue,
+    id: Long,
+    prefix: String
+): PptxShape {
+    val kind = op
+        .slideChoice("kind", "text", "text rect roundRect ellipse line table chart picture")
+    val shape = when (kind) {
+        case "chart" -> {
+            requireWork(op.containsKey("text"), "请给出含表头和类别列的制表符图表数据")
+            pptxNewChart(op.slideText("title", "图表"))
+        }
+
+        case "picture" -> PptxShape(kind = "picture")
+
+        case "table" -> PptxShape(kind = kind, width = 420.0, height = 180.0)
+        case "line" -> PptxShape(kind = kind, stroke = "203444", height = 0.0)
+        case "text" -> PptxShape()
+        else -> PptxShape(kind = kind, fill = deck.theme.colors[4L])
+    }
+    return slideEditedObject(deck, index, shape.{id: id, x: 40.0, y: 110.0}, op, prefix + "kind ")
+}

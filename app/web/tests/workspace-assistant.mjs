@@ -6,6 +6,7 @@ import { createServer } from "node:http";
 // authorship, history and undo run through the shipped browser modules.
 export async function workspaceAssistant(page, url) {
   const requests = [], receipts = [], reads = [];
+  let planned;
   const service = createServer(async (req,res) => {
     res.setHeader("Access-Control-Allow-Origin", new URL(url).origin);
     res.setHeader("Access-Control-Allow-Methods","POST, OPTIONS");
@@ -20,21 +21,36 @@ export async function workspaceAssistant(page, url) {
     const send = (delta,finish_reason) => res.write("data: "+JSON.stringify({
       choices:[{index:0,delta,finish_reason}]
     })+"\n\n");
-    function tool(name,args) {
-      send({tool_calls:[{index:0,id:name,type:"function",function:{name,arguments:JSON.stringify(args)}}]},"tool_calls");
+    function tool(name,args,id = name) {
+      send({tool_calls:[{index:0,id,type:"function",function:{name,arguments:JSON.stringify(args)}}]},"tool_calls");
     }
-    if (last.role === "user") tool("doc_read",{});
+    if (body.model === "history-test") {
+      if (last.role === "user") tool("doc_read",{},"first");
+      else if (last.tool_call_id === "first") {
+        send({tool_calls:["page","activity"].map((id,index) => ({
+          index, id, type:"function", function:{ name:"doc_read",arguments:"{}" },
+        }))},"tool_calls");
+      } else send({content:"查阅完毕"},"stop");
+    } else if (last.role === "user") tool("doc_read",{});
     else if (last.tool_call_id === "doc_read") {
       const doc = JSON.parse(last.content);
       reads.push(doc);
       const operations = doc.workbook ? [
         {op:"number",cell:"A1",value:"21"},
-        {op:"formula",cell:"B1",value:"=A1*2"}
+        {op:"formula",cell:"B1",value:"=A1*2"},
+        {op:"freeze",frozenRows:1}
       ] : [
         {op:"add",slide:1,text:"协作演示稿",x:30,y:60},
-        {op:"notes",slide:1,text:"先介绍目标。"}
+        {op:"notes",slide:1,text:"先介绍目标。"},
+        {op:"add_slide",slide:2,layout:"twoObj"}
       ];
-      tool("doc_edit",{version:doc.version,summary:"写入本次修改",operations});
+      planned = {version:doc.version,summary:"写入本次修改",operations,
+        inspect:doc.workbook ? {range:"B1"} : {view:"objects",slide:2}};
+      tool("doc_edit",{...planned,preview:true},"preview");
+    } else if (last.tool_call_id === "preview") {
+      const reply = JSON.parse(last.content);
+      receipts.push(reply);
+      tool("doc_edit",planned);
     } else {
       receipts.push(JSON.parse(last.content));
       send({content:"处理完毕"},"stop");
@@ -64,6 +80,13 @@ export async function workspaceAssistant(page, url) {
       await page.waitForFunction(() => !document.querySelector("#ai-send").hidden);
       const answer = await page.textContent("#ai-history");
       assert(receipts.at(-1)?.applied && receipts.at(-1)?.committed, JSON.stringify({answer,reads,receipts}));
+      const preview = receipts.at(-2);
+      assert(preview.ok && !preview.applied && preview.details, JSON.stringify(preview));
+      assert.deepEqual(preview.inspect, receipts.at(-1).inspect);
+      if (family === "sheet") {
+        assert.equal(preview.inspect.cells[0].value,"42");
+        assert.equal(preview.inspect.frozenRows,1);
+      } else assert.equal(preview.inspect.objects.length,3);
       assert(answer.includes("写入本次修改"),answer);
       assert.equal(await page.locator(".ai-receipt").count(),1);
       const saved = await page.locator(".ai-receipt button").innerText();
@@ -93,10 +116,29 @@ export async function workspaceAssistant(page, url) {
     }
     assert.equal(reads.length,2);
     assert(reads[0].workbook && reads[1].presentation);
-    assert.equal(requests.length,6);
-    assert(!JSON.stringify(requests[3]).includes("表格任务"));
+    assert.equal(requests.length,8);
+    assert(!JSON.stringify(requests[4]).includes("表格任务"));
     assert(!JSON.stringify(requests[0]).includes("河岸街区"));
-    assert(receipts.every(x=>x.applied && x.committed));
+    assert.equal(receipts.length,4);
+    // A long continuation may drop an old result only together with its call.
+    // Keep the original request and both calls in the latest parallel batch.
+    const answer = await page.evaluate(async port => {
+      const entry = document.querySelector('script[src$="/editor.mjs"]').src;
+      const { connection, converse } = await import(new URL("assistant-chat.mjs", entry));
+      const config = connection("http://127.0.0.1:"+port+"/v1","history-test","local-replay");
+      return converse(config, {
+        system:"核对文稿", messages:[{role:"user",content:"请继续阅读"}],
+        tools:[{name:"doc_read",description:"查看",parameters:{type:"object",properties:{}}}],
+      }, {
+        signal:AbortSignal.timeout(30000), beforeStep(){}, append(){},
+        invoke:() => ({text:"段".repeat(24000)}),
+      });
+    },service.address().port);
+    assert.equal(answer,"查阅完毕");
+    const messages = requests.at(-1).messages;
+    assert(messages.some(m => m.role === "user" && m.content === "请继续阅读"));
+    assert.deepEqual(messages.flatMap(m => m.tool_calls?.map(t => t.id) ?? []),["page","activity"]);
+    assert.deepEqual(messages.filter(m => m.role === "tool").map(m => m.tool_call_id),["page","activity"]);
     console.log("Verified AI cell, formula, text box, notes, revision, undo/redo and isolated conversations");
   } finally { service.closeAllConnections(); service.close(); }
 }

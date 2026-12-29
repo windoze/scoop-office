@@ -15,17 +15,6 @@ private fun setRule(e: Editor, index: Long, rule: Format) {
     e.formatParagraph { _ -> rule }
 }
 
-private fun selectedWords(e: Editor, span: ByteRange, quote: String): ByteRange {
-    if (quote == "") return span
-    var found: ByteRange? = None
-    for (r in e.matches(quote)) {
-        if (r.start < span.start || r.end > span.end) continue
-        requireWork(found == None, "该段多处出现相同文字，请扩大 quote 的上下文")
-        found = Some(r)
-    }
-    return found ?: throw IllegalArgumentException(Some("没有找到 quote，请重读该段并原样引用"))
-}
-
 private fun removeParagraphs(e: Editor, range: ByteRange) {
     val old = e.doc
     val cut = if (range.end < old.length)
@@ -101,60 +90,123 @@ internal class PartnerBatch(
         draft.observer = Some(changes)
     }
 
-    fun apply(op: JsonValue, log: WordLog) {
-        op
-            .aiFields(
-                [
-                    "op",
-                    "paragraph",
-                    "through",
-                    "quote",
-                    "text",
-                    "destination",
-                    "command",
-                    "page",
-                    "size",
-                    "font"
-                ]
+    private val previews = ArrayList<JsonValue>()
+
+    fun preview(version: Long, head: Long): JsonValue {
+        val doc = draft.doc
+        val rows = paragraphs(doc.input)
+        val index = doc.input.index
+        val focus = position
+        val row = blockAt(rows, focus)
+        val offset = maxSize(0L, index.scalarAt(focus) - index.scalarAt(rows[row].start) - 500L)
+        val args = jsonObject {
+            add("view", aiText("paragraphs"))
+            add("from", aiNumber(row + 1L))
+            add("offset", aiNumber(offset))
+        }
+        val view = partnerRead(doc, draft.range, version, args, head, tracking = draft.tracking)
+        val result = previews
+        return jsonObject {
+            for ((key, value) in view.members())
+                add(key, value)
+            add(
+                "changes",
+                jsonArray {
+                    for (v in result)
+                        add(v)
+                }
             )
+        }
+    }
+
+    private fun command(op: JsonValue, text: String, target: WordTarget) {
+        val e = draft
+        val cmd = op.aiString("command")
+        val doc = e.doc
+        val previous = e.documentVersion
+        if (cmd == "文本框" || cmd == "锚定框") {
+            wordAddTextbox(e, engine, op, text, cmd == "锚定框")
+            return
+        }
+        if (cmd == "链接") wordLink(text)
+        if (cmd == "书签" && op.containsKey("text")) {
+            requireWork(
+                text.trim() != "" && text.charLength <= 256L && !text.contains('\n'),
+                "请提供有效书签名"
+            )
+            e.annotate(NoteKind.Bookmark, text)
+            return
+        }
+        if (cmd == "页眉" || cmd == "页脚") requireWork(op.containsKey("text"), "请提供 text，清除时传空字符串")
+        if (wordTableCommands.contains(cmd)) {
+            requireWork(target.from == target.end, "一次表格操作只能指定一行")
+            if (cmd.endsWith("列"))
+                requireWork(
+                    op.containsKey("column") || op.containsKey("start") || op.containsKey("quote"),
+                    "请指定列号 column"
+                )
+            val message = e.editTable(cmd, text)
+            requireWork(message == "", message)
+            return
+        }
+        if (cmd == "接受" || cmd == "拒绝") {
+            var hit: ByteRange? = None
+            for (change in doc.changes) {
+                val r = change.range
+                if (r == target.span) {
+                    hit = Some(r);
+                    break
+                }
+                if (r.start < target.span.start || r.end > target.span.end) continue
+                requireWork(hit == None, "范围有多个修订，请使用 change 编号")
+                hit = Some(r)
+            }
+            e.select(hit ?: throw IllegalArgumentException(Some("该范围没有修订")))
+        }
+        if (cmd == "移除图片") {
+            var count = 0L
+            for (box in doc.paper.objects)
+                if (box.hasPicture &&
+                    box.anchor !=
+                    None &&
+                    box.anchor!! in
+                    target.block.start..target.block.end
+                )
+                    count += 1L
+            requireWork(count == 1L && target.from == target.end, "请用 object 编号指定一张图片")
+        }
+        if (["组件", "分页符", "分栏符", "制表符", "软回车", "特殊符号"].contains(cmd))
+            e.select(ByteRange(target.span.end, target.span.end))
+        actions.run(cmd, op.wordIndex("page", 1L, 1L, 10000L) - 1L, text)
+        requireWork(e.documentVersion > previous || actions.message == "", actions.message)
+    }
+
+    fun apply(op: JsonValue, log: WordLog, preview: Boolean = false) {
+        wordValidateOperation(op)
         val e = draft
         val doc = e.doc
         val rows = paragraphs(doc.input)
         val name = op.aiString("op")
-        val isEnd = name == "append" || (name == "table" && !op.containsKey("paragraph"))
-        val isRestore = name == "restore"
-        val from = if (isEnd) rows.size else if (isRestore) 1L else op.aiLong("paragraph")
-        val end = if (isRestore)
-            rows.size
-        else if (op.containsKey("through")) op.aiLong("through") else from
-        requireWork(
-            from >= 1L && end >= from && end <= rows.size,
-            "段号超出范围，请用 doc_read 核对 paragraph 和 through，首段是 1"
-        )
-        val block = ByteRange(rows[from - 1L].start, rows[end - 1L].end)
-        val quote = op.aiString("quote")
-        if (op.containsKey("quote"))
-            requireWork(op["quote"]?.asString() != None, "quote 须为原文字符串，改整段时请省略")
-        if (op.containsKey("text")) requireWork(op["text"]?.asString() != None, "text 须为字符串")
+        val selection = wordTarget(e, rows, op)
+        val from = selection.from
+        val end = selection.end
+        val block = selection.block
+        val target = selection.span
         val text = op.aiString("text").replace("\r\n", "\n").replace("\r", "\n")
         requireWork(
             text.byteLength <= 131072L && !text.contains('\u{fffc}') && !text.contains('\u{0}'),
             "文字过长或含无效对象，请分批写入"
         )
-        requireWork(
-            name != "replace" || quote == "",
-            "replace 会替换指定的整段，改整段请去掉 quote；如仅替换原句请改用 replace_text 并提供 quote"
-        )
-        requireWork(name != "replace_text" || quote != "", "仅改原句请提供 quote，改整段用 replace")
-        val target = selectedWords(e, block, quote)
         val previous = e.documentVersion
         val oldCount = changes.splices.size
         changes.position = target.end
         e.select(target)
+        requireWork(e.range == target, "目标位置会拆开组合字符")
         val action = when (name) {
             case "copy" -> "move"
             case "command" -> "format"
             case "replace_text" -> "replace"
+            case "cell" -> "replace"
             else -> name
         }
         when (action) {
@@ -164,24 +216,53 @@ internal class PartnerBatch(
 
             case "insert" -> {
                 requireWork(text != "", "请填写要插入的 text")
+                if (doc.formats[end - 1L].table) requireWork(!text.contains('\n'), "请用插行命令新增表格行")
                 e.select(ByteRange(target.end, target.end))
                 e.type(text)
             }
 
             case "replace" -> {
                 requireWork(op.containsKey("text"), "请提供替换文字 text")
-                if (target.start == 0L && target.end == 0L)
-                    e.paste(story(plainParagraph(doc.input.stamp, text, body)))
-                else
-                    e.type(text)
+                wordGuardGrid(doc, selection, text)
+                wordReplace(e, target, text)
             }
 
-            case "delete" -> if (quote == "") removeParagraphs(e, block) else e.finishCut()
+            case "replace_all" -> {
+                val quote = op.aiString("quote")
+                requireWork(
+                    quote !=
+                        "" &&
+                        !quote.contains('\u{fffc}') &&
+                        !quote.contains('\t') &&
+                        !quote.contains('\n') &&
+                        op.containsKey("text") &&
+                        !text.contains('\n') &&
+                        !text.contains('\t'),
+                    "全局替换需要单行 quote 和 text，不能跨对象或单元格"
+                )
+                val exact = op["exact_case"]?.asBoolean() ?: true
+                val whole = op.aiBool("whole")
+                val hits = e.matches(quote, exact, whole)
+                requireWork(
+                    hits.size in 1L..512L && text.byteLength * hits.size <= 131072L,
+                    "未找到匹配或命中过多，请缩小范围"
+                )
+                val _ = e.replaceAll(quote, text, exact, whole)
+            }
+
+            case "delete" -> {
+                if (!op.wordHas(["quote", "start", "column"]))
+                    removeParagraphs(e, block)
+                else {
+                    wordGuardGrid(doc, selection, "");
+                    e.finishCut()
+                }
+            }
 
             case "move" -> {
                 val dest = op.aiLong("destination")
                 requireWork(
-                    quote == "" && dest >= 0L && dest <= rows.size && (dest < from || dest > end),
+                    dest >= 0L && dest <= rows.size && (dest < from || dest > end),
                     "destination 应在源段之外，0 表示文首"
                 )
                 val clip = e.copy()
@@ -206,10 +287,28 @@ internal class PartnerBatch(
             }
 
             case "table" -> {
+                val lines = text.trim { ch -> ch == '\n' }.split('\n')
+                requireWork(lines.size <= 10000L, "表格最多一万行")
+                for (line in lines)
+                    requireWork(line.split('\t').size <= 63L, "表格最多 63 列")
                 addParagraphs(e, block.end, false, text)
                 val base = if (doc.length == 0L) 0L else block.end + 1L
                 e.select(ByteRange(base, base + text.trim { ch -> ch == '\n' }.byteLength))
                 e.formatParagraph { f -> f.withList(ListKind.None).{table: true, after: 0.0} }
+            }
+
+            case "chapter" -> {
+                val dest = op.wordIndex("destination", 0L, 1L, rows.size)
+                val place = when (op.aiString("action")) {
+                    case "before" -> ChapterPosition.Before
+                    case "after" -> ChapterPosition.After
+                    case "inside" -> ChapterPosition.Inside
+                    else -> throw IllegalArgumentException(Some("请选择章节位置 before、after 或 inside"))
+                }
+                requireWork(
+                    e.moveChapter(block.start, rows[dest - 1L].start, place),
+                    "请检查源和目标标题、层级及章节内的修订"
+                )
             }
 
             case "comment" -> {
@@ -217,47 +316,150 @@ internal class PartnerBatch(
                 e.annotate(NoteKind.Comment, text)
             }
 
-            case "formula" -> {
-                requireWork(text != "" && text.byteLength <= 4096L, "请提供简短的公式源码")
-                val _ = FormulaPad(doc.input, ByteRange(target.end, target.end), text)
-                    .commit(e, engine)
+            case "formula" -> wordFormula(e, engine, ByteRange(target.end, target.end), text)
+            case "textbox" -> wordAddTextbox(e, engine, op, text, op.aiBool("anchored"))
+            case "picture" -> wordAddPicture(e, op, text)
+            case "object" -> wordEditObject(e, op, text, engine)
+            case "paper" -> wordSetPaper(e, op, actions)
+            case "note" -> wordEditNote(e, op.aiLong("note") - 1L, op.aiString("action"), text)
+
+            case "change" -> {
+                val decision = op.aiString("action")
+                requireWork(
+                    decision == "accept" || decision == "reject",
+                    "请用 accept 或 reject 处理指定修订"
+                )
+                val _ = e.resolveReview(decision == "accept")
             }
+
+            case "style" -> wordApplyForm(e, op)
+            case "numbering" -> wordApplyForm(e, op)
 
             case "format" -> {
-                val cmd = op.aiString("command")
-                val page = if (op.containsKey("page")) op.aiLong("page") else 1L
-                requireWork(page >= 1L && page <= 10000L, "请先用 doc_layout 查看页面")
                 requireWork(
-                    cmd != "" || op.containsKey("size") || op.containsKey("font"),
-                    "请提供 command、font 或 size"
+                    op.containsKey("command") ||
+                        op.containsKey("style") ||
+                        op.wordHas(wordFaceFields) ||
+                        op.wordHas(wordParagraphFields),
+                    "请指定样式、命令或格式"
                 )
-                if (cmd != "") {
-                    requireWork(partnerCommands.contains(cmd), "找不到此文档命令，请从列表选择准确名称")
-                    actions.run(cmd, page - 1L, text)
-                    requireWork(
-                        e.documentVersion > previous || actions.message == "",
-                        actions.message
-                    )
-                }
-                if (op.containsKey("size")) {
-                    val size = op.aiLong("size")
-                    requireWork(size >= 5L && size <= 144L, "字号应在 5 至 144 磅之间")
-                    e.format { s -> s.{font: s.font.{size: size.toDouble() * 4.0 / 3.0}} }
-                }
-                if (op.containsKey("font")) {
-                    val font = op.aiString("font").trim()
-                    requireWork(font != "" && font.charLength <= 128L, "请使用有效字体名")
-                    e.format { s -> s.{font: s.font.{families: [font, "sans-serif"]}} }
-                }
+                if (op.containsKey("command")) command(op, text, selection)
+                wordSetFormat(e, op)
             }
 
-            case "restore" -> e.useRevision(log.versionStory(text))
-            else -> throw IllegalArgumentException(Some("找不到编辑动作，请按 doc_edit 的 op 枚举重试"))
+            case "restore" -> {
+                requireWork(text.startsWith("C"), "请指定当前文档的提交号，例如 C1")
+                e.useRevision(log.versionStory(text))
+            }
+
+            else -> throw IllegalArgumentException(Some("未知编辑操作"))
         }
-        val cursor = Position(minSize(changes.position, e.doc.length))
-        changes.position = e.doc.input.index.snap(cursor).offset
+        val after = e.doc
+        if (action !=
+            "object" &&
+            action !=
+            "restore" &&
+            action !=
+            "change" &&
+            !["移除图片", "接受", "拒绝", "全部接受", "全部拒绝"].contains(op.aiString("command"))
+        ) {
+            requireWork(
+                after.input.objects.size >=
+                    doc.input.objects.size &&
+                    after.paper.objects.size >=
+                    doc.paper.objects.size,
+                "该操作会同时删除内嵌或浮动对象，请先按 object 编号单独处理"
+            )
+        }
+        val cursor = Position(minSize(changes.position, after.length))
+        changes.position = after.input.index.snap(cursor).offset
         if (changes.splices.size == oldCount && e.documentVersion != previous) formats.add(target)
         if (name != "replace" && name != "replace_text" && name != "insert" && name != "delete")
             changes.rich = true
+        if (preview) {
+            val splice = if (changes.splices.size > oldCount)
+                Some(changes.splices[changes.splices.size - 1L])
+            else
+                None
+            previews
+                .add(
+                    wordPreviewStep(
+                        op,
+                        doc,
+                        after,
+                        selection,
+                        splice,
+                        changes.splices.size - oldCount
+                    )
+                )
+        }
+    }
+}
+
+// Preview the materialized result of each operation, not the submitted text.
+// Multi-splice edits show their count and final location in the new story.
+private fun wordPreviewStep(
+    op: JsonValue,
+    before: Story,
+    after: Story,
+    selection: WordTarget,
+    splice: TextSplice?,
+    count: Long
+): JsonValue {
+    val old = if (count == 1L) splice!!.removed else selection.span
+    val span = splice?.result ?: selection.span
+    val rows = paragraphs(after.input)
+    val name = op.aiString("op")
+    val cmd = op.aiString("command")
+    return jsonObject {
+        add("op", aiText(name))
+        if (cmd != "") add("command", aiText(cmd))
+        add("target", wordRange(before, paragraphs(before.input), old))
+        add("result", wordRange(after, rows, span))
+        if (count > 1L) add("splices", aiNumber(count))
+        if (count > 0L) {
+            add("before", aiText(shortPart(before.text(old), 0L, 150L)))
+            add("after", aiText(shortPart(after.text(span), 0L, 150L)))
+        } else if (name == "paper" || cmd == "页眉" || cmd == "页脚") {
+            add("paper", wordPaper(after.paper))
+            add("header", aiText(shortPart(after.paper.header, 0L, 150L)))
+            add("footer", aiText(shortPart(after.paper.footer, 0L, 150L)))
+        } else if (name ==
+            "object" ||
+            name ==
+            "textbox" ||
+            name ==
+            "picture" ||
+            cmd ==
+            "文本框" ||
+            cmd ==
+            "锚定框"
+        ) {
+            val id = op.aiString("object")
+            if (id != "") add("object", aiText(id))
+            add("floating_objects", aiNumber(after.paper.objects.size))
+            if (op.aiString("action") != "delete" && id.startsWith("i")) {
+                val item = after.input.objects[wordObjectIndex(after, id)]
+                add("caption", aiText(shortPart(item.alternateText, 0L, 150L)))
+                add("width", JsonValue.fromDouble(item.size.inline))
+                add("height", JsonValue.fromDouble(item.size.block))
+            } else if (op.aiString("action") != "delete") {
+                val i = if (op.aiString("action") == "update")
+                    wordObjectIndex(after, id)
+                else
+                    after.paper.objects.size - 1L
+                val box = after.paper.objects[i]
+                add("caption", aiText(shortPart(box.caption, 0L, 150L)))
+                add("xywh", wordBounds(box.bounds))
+            }
+        } else if (name == "note" || before.notes.size != after.notes.size) {
+            add("notes", aiNumber(after.notes.size))
+            val i = if (name == "note") op.aiLong("note") - 1L else after.notes.size - 1L
+            if (after.notes.size >= before.notes.size && i >= 0L && i < after.notes.size)
+                add("summary", aiText(shortPart(noteSummary(after.notes[i]), 0L, 150L)))
+        } else {
+            add("format", wordRule(after.formats[blockAt(rows, span.start)]))
+            add("face", wordFace(typingAt(after, span.start)))
+        }
     }
 }

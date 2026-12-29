@@ -1,0 +1,101 @@
+package scoop.office.app
+
+import scoop.json.*
+import scoop.office.pptx.*
+
+internal fun slidePageIndex(deck: PptxPresentation, args: JsonValue, fallback: Long = -1L): Long {
+    if (args.containsKey("slideId")) {
+        val id = args.aiLong("slideId")
+        for (i in 0L..<deck.slides.size) {
+            if (deck.slides[i].id != id) continue
+            requireWork(
+                !args.containsKey("slide") || args.aiLong("slide") == i + 1L,
+                "页号与 slideId 不匹配"
+            )
+            return i
+        }
+        throw IllegalArgumentException(Some("找不到 slideId，请重新读取目录"))
+    }
+    if (!args.containsKey("slide") && fallback >= 0L) return fallback
+    return slideIndex(args.aiLong("slide"), deck.slides.size)
+}
+
+internal struct SlideObjectRef(val item: PptxShape, val index: Long, val parent: Long = 0L)
+
+private fun findSlideObject(items: Array<PptxShape>, id: Long, parent: Long): SlideObjectRef? {
+    for (i in 0L..<items.size) {
+        val item = items[i]
+        if (item.id == id) return Some(SlideObjectRef(item, i, parent))
+        if (item.children.size > 0L) {
+            val child = findSlideObject(item.children, id, item.id)
+            if (child?.index != None) return child
+        }
+    }
+    return None
+}
+
+internal fun slideObjectById(items: Array<PptxShape>, id: Long): SlideObjectRef = findSlideObject(
+    items,
+    id,
+    0L
+) ?:
+    throw IllegalArgumentException(Some("找不到 shapeId，请核对页号和对象 ID"))
+
+internal fun slideObject(items: Array<PptxShape>, args: JsonValue): SlideObjectRef {
+    if (args.containsKey("shapeId")) {
+        val target = slideObjectById(items, args.aiLong("shapeId"))
+        requireWork(
+            !args.containsKey("shape") ||
+                (target.parent == 0L && target.index + 1L == args.aiLong("shape")),
+            "对象序号与 shapeId 不匹配"
+        )
+        return target
+    }
+    val index = slideIndex(args.aiLong("shape"), items.size)
+    return SlideObjectRef(items[index], index)
+}
+
+internal fun slideScope(deck: PptxPresentation, page: Long, args: JsonValue): PptxTemplate? {
+    val scope = args.slideText("scope", if (args.containsKey("templateId")) "template" else "slide")
+    requireWork(scope == "template" || !args.containsKey("templateId"), "请单独指定 templateId")
+    return when (scope) {
+        case "slide" -> None
+        case "notesPage" -> Some(pptxNotesPage(deck, page))
+        case "notesMaster" -> Some(pptxNotesMaster(deck))
+
+        case "template" -> {
+            val template = pptxTemplate(deck, args.aiLong("templateId")) ?:
+                throw IllegalArgumentException(Some("请用 view=templates 核对 templateId"))
+            Some(template)
+        }
+
+        else ->
+            throw IllegalArgumentException(Some("scope 可用 slide、template、notesPage 或 notesMaster"))
+    }
+}
+
+internal fun slideObjectText(item: PptxShape): String = if (item.chart?.kind != None)
+    pptxChartData(item)
+else
+    item.text
+
+internal fun <T> slideInsert(items: Array<T>, index: Long, item: T): Array<T> = Array<T>(
+    items.size + 1L
+) { i -> if (i == index) item else items[if (i < index) i else i - 1L] }
+
+internal fun <T> slideRemove(items: Array<T>, index: Long): Array<T> = Array<T>(items.size - 1L) {
+    i
+    ->
+    items[if (i < index) i else i + 1L]
+}
+
+internal fun <T> slideReorder(items: Array<T>, from: Long, to: Long): Array<T> = slideInsert(
+    slideRemove(items, from),
+    to,
+    items[from]
+)
+
+internal fun slideReplace(deck: PptxPresentation, index: Long, page: PptxSlide): PptxPresentation =
+    deck.{
+        slides: Array<PptxSlide>(deck.slides.size) { i -> if (i == index) page else deck.slides[i] }
+    }

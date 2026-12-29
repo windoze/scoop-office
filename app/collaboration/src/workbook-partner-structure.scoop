@@ -1,0 +1,208 @@
+package scoop.office.app
+
+import scoop.collections.*
+import scoop.json.*
+import scoop.office.xlsx.*
+import scoop.text.*
+
+internal fun workbookAppend(book: XlsxWorkbook, page: XlsxSheet): XlsxWorkbook {
+    requireWork(book.sheets.size < 1024L, "工作表数量已达上限")
+    // Delegate naming restrictions to the same implementation as rename.
+    val name = editXlsxSheet(
+        XlsxWorkbook([XlsxSheet("_")]), "rename",
+        title = page.name
+    )
+        .sheets[0L]
+        .name
+    for (other in book.sheets)
+        requireWork(other.name.lowercaseAscii() != name.lowercaseAscii(), "已有同名工作表")
+    val pages = Array<XlsxSheet>(book.sheets.size + 1L) { i ->
+        if (i == book.sheets.size) page.{name: name} else book.sheets[i]
+    }
+    return book.{sheets: pages}.withPartnerIds()
+}
+
+private fun reorderedIndex(index: Long, start: Long, count: Long, to: Long): Long {
+    if (index >= start && index < start + count) return to + index - start
+    if (to < start && index >= to && index < start) return index + count
+    if (to > start && index >= start + count && index < to + count) return index - count
+    return index
+}
+
+private fun workbookReorder(book: XlsxWorkbook, page: Long, to: Long): XlsxWorkbook {
+    val pages = Array<XlsxSheet>(book.sheets.size) { i ->
+        book.sheets[reorderedIndex(i, to, 1L, page)]
+    }
+    return book.{sheets: pages}
+}
+
+private fun workbookAxis(rows: Boolean, first: Long, count: Long): XlsxMerge = if (rows)
+    XlsxMerge(first, 0L, first + count - 1L, workbookColumns - 1L)
+else
+    XlsxMerge(0L, first, workbookRows - 1L, first + count - 1L)
+
+// Insert empty axes at the destination, cut the entire strip, then remove the
+// vacated axes. The editor rewrites references, including absolute references
+// on other sheets, and rejects collisions with spill arrays and merged cells.
+private fun workbookMoveAxis(
+    book: XlsxWorkbook,
+    rows: Boolean,
+    start: Long,
+    count: Long,
+    to: Long
+): XlsxWorkbook {
+    if (to == start) return book
+    val limit = if (rows) workbookRows else workbookColumns
+    val insert = if (to < start) to else to + count
+    val cut = if (to < start) start + count else start
+    requireWork(insert <= limit - count && cut <= limit - count, "工作表边界没有足够的空行或空列")
+    val old = book.sheets[book.active]
+    val span = workbookAxis(rows, start, count)
+    // The workbook cut API transfers cells and notes only. Reject structured
+    // ranges whose metadata would otherwise be silently removed on deletion.
+    for (v in old.validations)
+        for (r in v.ranges)
+            requireWork(!r.workbookOverlap(span), "请先移开行列内的数据验证")
+    for (r in old.rules)
+        requireWork(!r.range.workbookOverlap(span), "请先移开行列内的条件格式")
+    if (old.autoFilter != "")
+        requireWork(!workbookArea(old.autoFilter).workbookOverlap(span), "请先清除重叠的筛选")
+    for (s in book.sheets)
+        for (p in s.pivots)
+            requireWork(
+                p.source.lowercaseAscii() !=
+                    old.name.lowercaseAscii() ||
+                    !p.range.workbookOverlap(span),
+                "无法移动透视表源区域的一部分"
+            )
+    val axis = if (rows) "Rows" else "Columns"
+    val expanded = editXlsxSheet(book, "insert" + axis, workbookAxis(rows, insert, count))
+    val source = workbookAxis(rows, cut, count)
+    val moved = transferXlsxRange(
+        expanded, source,
+        if (rows) XlsxAddress(insert, 0L) else XlsxAddress(0L, insert)
+    )
+    val next = editXlsxSheet(moved, "delete" + axis, source)
+    val current = next.sheets[book.active]
+    fun shift(n: Long): Long = reorderedIndex(n, start, count, to)
+    val drawings = Array<XlsxDrawing>(current.drawings.size) { i ->
+        val d = old.drawings[i]
+        if (rows)
+            current.drawings[i].{row: shift(d.row)}
+        else
+            current.drawings[i].{column: shift(d.column)}
+    }
+    val result = if (rows) {
+        val list = Array<XlsxRow>(old.rows.size) { i ->
+            old.rows[i].{index: shift(old.rows[i].index)}
+        }
+        current.{rows: list.sortedBy { r -> r.index }.toArray()}
+    } else {
+        val columns = ArrayList<XlsxColumn>()
+        for (c in old.columns) {
+            var first = c.first
+            for (j in (c.first + 1L)..c.last)
+                if (shift(j) != shift(j - 1L) + 1L) {
+                    columns.add(c.{first: shift(first), last: shift(j - 1L)})
+                    first = j
+                }
+            columns.add(c.{first: shift(first), last: shift(c.last)})
+        }
+        current.{columns: columns.toArray()}
+    }
+    return next.withPartnerSheet(book.active, result.{drawings: drawings})
+}
+
+private fun workbookAxisEdit(
+    state: WorkbookPartnerState,
+    page: Long,
+    op: JsonValue
+): WorkbookPartnerState {
+    val name = op.aiString("op")
+    val rows = name.endsWith("_rows")
+    val moving = name.startsWith("move_")
+    val inserting = name.startsWith("insert_")
+    op.workbookFields(if (moving) ["range", "to"] else ["range"])
+    val range = workbookArea(op.aiString("range"))
+    val limit = if (rows) workbookRows else workbookColumns
+    val first = if (rows) range.row else range.column
+    val last = if (rows) range.lastRow else range.lastColumn
+    val count = last - first + 1L
+    val to = if (moving) op.workbookIndex("to", limit - count + 1L) else first
+    val book = state.book.{active: page}
+    val next = if (moving)
+        workbookMoveAxis(book, rows, first, count, to)
+    else
+        editXlsxSheet(
+            book,
+            (if (inserting) "insert" else "delete") + (if (rows) "Rows" else "Columns"),
+            range
+        )
+    val pos = state.position
+    val value = if (rows) pos.row else pos.column
+    val adjusted = if (moving)
+        reorderedIndex(value, first, count, to)
+    else if (value < first)
+        value
+    else if (inserting) workMin(limit - 1L, value + count) else workMax(first, value - count)
+    val position = if (pos.page != page)
+        pos
+    else if (rows) pos.{row: adjusted} else pos.{column: adjusted}
+    return WorkbookPartnerState(next.{active: pos.page}, position)
+}
+
+internal fun workbookStructure(
+    state: WorkbookPartnerState,
+    page: Long,
+    op: JsonValue
+): WorkbookPartnerState {
+    val book = state.book
+    val old = book.sheets[page]
+    val here = state.position
+    val id = book.sheets[here.page].id
+    val command = op.aiString("op")
+    val next = when (command) {
+        case "add_sheet" -> {
+            op.workbookFields(["name"])
+            workbookAppend(book, XlsxSheet(op.aiString("name")))
+        }
+
+        case "move_sheet" -> {
+            op.workbookFields(["to"])
+            workbookReorder(book, page, op.workbookIndex("to", book.sheets.size))
+        }
+
+        case "hide_sheet" -> {
+            op.workbookFields(["hidden"])
+            requireWork(op.containsKey("hidden"), "请指定 hidden")
+            book.withPartnerSheet(page, old.{hidden: op.aiBool("hidden")})
+        }
+
+        case "delete_sheet" -> {
+            op.workbookFields([])
+            editXlsxSheet(book.{active: page}, "remove")
+        }
+
+        case "rename_sheet" -> {
+            op.workbookFields(["name"])
+            editXlsxSheet(book.{active: page}, "rename", title = op.aiString("name"))
+        }
+
+        case "duplicate_sheet" -> {
+            op.workbookFields(["name"])
+            editXlsxSheet(book.{active: page}, "duplicate", title = op.aiString("name"))
+                .withPartnerIds()
+        }
+
+        else -> return workbookAxisEdit(state, page, op)
+    }
+    var fallback = -1L
+    for (i in 0L..<next.sheets.size) {
+        val sheet = next.sheets[i]
+        if (sheet.hidden) continue
+        if (fallback < 0L) fallback = i
+        if (sheet.id == id) return WorkbookPartnerState(next.{active: i}, here.{page: i})
+    }
+    requireWork(fallback >= 0L, "至少保留一张可见工作表")
+    return WorkbookPartnerState(next.{active: fallback}, OfficePosition(fallback))
+}

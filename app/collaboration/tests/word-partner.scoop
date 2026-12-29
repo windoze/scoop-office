@@ -1,0 +1,290 @@
+package scoop.office.app
+
+import scoop.document.editor.*
+import scoop.json.*
+import scoop.test.*
+import scoop.text.*
+import scoop.text.layout.*
+
+private class WordToolTrial(content: String) {
+    val editor = officeEditor(story(plainParagraph(SourceStamp(1L, 1L), content, body)))
+    val start = editor.writing("start", jsonObject { add("input", aiText("编辑本稿")) })
+    private var sequence = 0L
+
+    fun call(name: String, args: JsonValue): JsonValue {
+        sequence += 1L
+        val seq = sequence
+        val turn = start.aiLong("turn")
+        return editor
+            .writing(
+                "call",
+                jsonObject {
+                    add("turn", aiNumber(turn))
+                    add("id", aiText(seq.toString()))
+                    add("name", aiText(name))
+                    add("args", args)
+                }
+            )
+    }
+
+    fun read(query: String): JsonValue = call("doc_read", Json.parse(query))
+
+    fun edit(ops: String, preview: Boolean = false, tracking: Boolean = false): JsonValue {
+        val version = editor.contributions.line.revision
+        return call(
+            "doc_edit",
+            jsonObject {
+                add("version", aiNumber(version))
+                add("summary", aiText("校订"))
+                add("operations", Json.parse(ops))
+                add("preview", aiFlag(preview))
+                add("tracking", aiFlag(tracking))
+            }
+        )
+    }
+}
+
+@Test private class WordPartnerCoverage {
+    @Test fun longParagraphAndPartialStyleRunsHaveResumableUnicodeCoordinates() {
+        val text = StringBuilder()
+        for (_ in 0L..<3005L)
+            text.append("汉😺")
+        val full = text.toString()
+        val t = WordToolTrial(full + "\n结尾")
+        val first = t.read("{\"view\":\"paragraphs\"}")
+        assertEquals(1L, first.aiLong("next_from"))
+        assertEquals(6000L, first.aiLong("next_offset"))
+        val rest = t.read("{\"from\":1,\"offset\":6000}")
+        assertEquals(
+            full,
+            first["paragraphs"]!![0L].aiString("text") + rest["paragraphs"]!![0L].aiString("text")
+        )
+        assertEquals("结尾", rest["paragraphs"]!![1L].aiString("text"))
+        t.editor.select(ByteRange(0L, full.byteLength))
+        val selection = t.read("{\"view\":\"selection\"}")
+        assertEquals(6010L, selection["range"]!!.aiLong("end"))
+        assertEquals(6000L, selection.aiLong("next_offset"))
+        assertTrue(
+            t
+                .edit(
+                    "[{\"op\":\"format\",\"paragraph\":1,\"start\":0,\"end\":2,\"bold\":true,\"size\":13.5,\"color\":\"AABBCC\"}]"
+                )
+                .aiBool("committed")
+        )
+        val runs = t.read("{\"view\":\"runs\",\"count\":1}")
+        assertEquals(1L, runs.aiLong("next_from"))
+        assertEquals(2L, runs.aiLong("next_offset"))
+        assertEquals("汉😺", runs["runs"]!![0L].aiString("text"))
+        assertEquals("AABBCC", runs["runs"]!![0L]["face"]!!.aiString("color"))
+        val next = t.read("{\"view\":\"runs\",\"from\":1,\"offset\":2}")
+        assertEquals(2L, next["runs"]!![0L].aiLong("start"))
+        assertFalse(next["runs"]!![0L]["face"]!!.aiBool("bold"))
+    }
+
+    @Test fun targetedReplacementsKeepUnchangedFormattingAndPreviewTheAffectedParagraph() {
+        val t = WordToolTrial("开头\n重复😺重复\ne\u{301}x")
+        val find = t.read("{\"view\":\"search\",\"find\":\"重复\"}")
+        assertEquals(2L, find.aiLong("match_count"))
+        assertEquals(3L, find["matches"]!![1L].aiLong("start"))
+        assertFalse(
+            t
+                .edit("[{\"op\":\"replace_text\",\"paragraph\":2,\"quote\":\"重复\",\"text\":\"错\"}]")
+                .aiBool("applied")
+        )
+        assertFalse(
+            t.edit("[{\"op\":\"delete\",\"paragraph\":3,\"start\":0,\"end\":1}]").aiBool("applied")
+        )
+        val edits =
+            "[{\"op\":\"format\",\"paragraph\":2,\"start\":0,\"end\":2,\"italic\":true},{\"op\":\"replace_text\",\"paragraph\":2,\"quote\":\"重复\",\"occurrence\":2,\"text\":\"再来\"}]"
+        val preview = t.edit(edits, preview = true)["preview"]!!
+        assertEquals("重复😺再来", preview["paragraphs"]!![0L].aiString("text"))
+        assertEquals("再来", preview["changes"]!![1L].aiString("after"))
+        assertEquals(0L, t.editor.documentVersion)
+        assertTrue(t.edit(edits).aiBool("committed"))
+        assertTrue(
+            t.edit("[{\"op\":\"replace\",\"paragraph\":2,\"text\":\"重复😺再试\"}]").aiBool("committed")
+        )
+        assertTrue(
+            t.read("{\"view\":\"runs\",\"from\":2}")["runs"]!![0L]["face"]!!.aiBool("italic")
+        )
+        t.editor.undo()
+        assertEquals("开头\n重复😺再来\ne\u{301}x", t.editor.doc.text())
+    }
+
+    @Test fun cellTextAndStructuralCommandsStayInTheGrid() {
+        val t = WordToolTrial("题目")
+        assertTrue(
+            t
+                .edit(
+                    "[{\"op\":\"table\",\"text\":\"甲\\t乙\\n丙\\t丁\"},{\"op\":\"command\",\"command\":\"右侧插列\",\"paragraph\":2,\"column\":1},{\"op\":\"cell\",\"paragraph\":3,\"column\":2,\"text\":\"新值\"}]"
+                )
+                .aiBool("committed")
+        )
+        assertEquals("题目\n甲\t\t乙\n丙\t新值\t丁", t.editor.doc.text())
+        val cells = t.read("{\"view\":\"tables\",\"count\":2}")
+        assertEquals(2L, cells.aiLong("next_from"))
+        assertEquals(3L, cells.aiLong("next_offset"))
+        assertEquals("", cells["tables"]!![1L].aiString("text"))
+        val later = t.read("{\"view\":\"tables\",\"from\":2,\"offset\":3}")
+        assertEquals("乙", later["tables"]!![0L].aiString("text"))
+        val doc = t.editor.doc.text()
+        assertFalse(
+            t
+                .edit(
+                    "[{\"op\":\"command\",\"command\":\"下方插行\",\"paragraph\":2},{\"op\":\"cell\",\"paragraph\":3,\"column\":5,\"text\":\"无效\"}]"
+                )
+                .aiBool("applied")
+        )
+        assertEquals(doc, t.editor.doc.text())
+        assertFalse(
+            t.edit("[{\"op\":\"replace\",\"paragraph\":2,\"text\":\"吞掉分隔符\"}]").aiBool("applied")
+        )
+        assertTrue(
+            t
+                .edit("[{\"op\":\"command\",\"command\":\"删除列\",\"paragraph\":3,\"column\":2}]")
+                .aiBool("committed")
+        )
+        assertEquals("题目\n甲\t乙\n丙\t丁", t.editor.doc.text())
+    }
+
+    @Test fun objectsAreAddressedExplicitlyAndNeverLeakTheirPayload() {
+        val t = WordToolTrial("说明")
+        val e = t.editor
+        val png =
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        val added = t
+            .edit(
+                "[{\"op\":\"picture\",\"paragraph\":1,\"image\":\"data:image/png;base64," +
+                    png +
+                    "\",\"anchored\":true,\"text\":\"图\"},{\"op\":\"command\",\"command\":\"文本框\",\"paragraph\":1,\"text\":\"一\"},{\"op\":\"textbox\",\"text\":\"二\"},{\"op\":\"formula\",\"paragraph\":1,\"text\":\"x^2\"}]"
+            )
+        assertTrue(added.aiBool("committed"))
+        val objects = t.read("{\"view\":\"objects\"}")
+        assertFalse(Json.stringify(objects).contains(png))
+        assertEquals(4L, objects["objects"]!!.size)
+        assertEquals("formula", objects["objects"]!![0L].aiString("kind"))
+        assertFalse(
+            t.edit("[{\"op\":\"replace\",\"paragraph\":1,\"text\":\"不能抹掉公式\"}]").aiBool("applied")
+        )
+        assertTrue(
+            t
+                .edit(
+                    "[{\"op\":\"object\",\"object\":\"i1\",\"action\":\"update\",\"text\":\"a+b\"},{\"op\":\"object\",\"object\":\"f1\",\"action\":\"copy\",\"paragraph\":1,\"width\":60,\"crop\":[10,0,0,0]},{\"op\":\"object\",\"object\":\"f2\",\"action\":\"delete\"}]"
+                )
+                .aiBool("committed")
+        )
+        assertEquals("说明a+b", e.doc.text())
+        assertEquals(3L, e.doc.paper.objects.size)
+        assertEquals("二", e.doc.paper.objects[1L].caption)
+        assertEquals(png, e.doc.paper.objects[2L].image)
+        assertEquals(10000L, e.doc.paper.objects[2L].crop.left)
+        assertEquals(0L, e.doc.paper.objects[0L].crop.left)
+        val snapshot = t.call("doc_history", Json.parse("{\"ref\":\"C1\",\"view\":\"objects\"}"))
+        assertEquals("一", snapshot["snapshot"]!!["objects"]!![2L].aiString("text"))
+        assertFalse(
+            t
+                .edit(
+                    "[{\"op\":\"picture\",\"paragraph\":1,\"image\":\"https://example.com/image.png\"}]"
+                )
+                .aiBool("applied")
+        )
+        assertEquals(png, readStory(saveStory(e.doc)).paper.objects[2L].image)
+        assertFalse(
+            t
+                .edit(
+                    "[{\"op\":\"object\",\"object\":\"f1\",\"action\":\"update\",\"path\":\"other\"}]"
+                )
+                .aiBool("applied")
+        )
+    }
+
+    @Test fun notesReviewsAndHistoryStayInsideTheCurrentDraft() {
+        val t = WordToolTrial("甲乙")
+        assertTrue(
+            t
+                .edit(
+                    "[{\"op\":\"comment\",\"paragraph\":1,\"quote\":\"甲\",\"text\":\"提问\"},{\"op\":\"note\",\"note\":1,\"action\":\"reply\",\"text\":\"回复\"},{\"op\":\"note\",\"note\":1,\"action\":\"resolve\"},{\"op\":\"command\",\"paragraph\":1,\"command\":\"脚注\",\"text\":\"出处\"},{\"op\":\"paper\",\"header\":\"章名\",\"footer\":\"{PAGE}\",\"left\":48}]"
+                )
+                .aiBool("committed")
+        )
+        assertTrue(t.read("{\"view\":\"notes\"}")["notes"]!![0L].aiBool("resolved"))
+        assertEquals("回复", t.read("{\"view\":\"replies\"}")["replies"]!![0L].aiString("text"))
+        assertEquals("章名", t.read("{\"view\":\"bands\"}")["bands"]!![0L].aiString("text"))
+        assertTrue(
+            t
+                .edit(
+                    "[{\"op\":\"replace_text\",\"paragraph\":1,\"quote\":\"乙\",\"text\":\"丙\"}]",
+                    tracking = true
+                )
+                .aiBool("committed")
+        )
+        val changes = t.read("{\"view\":\"changes\"}")["changes"]!!
+        assertEquals("乙", changes[0L].aiString("before"))
+        assertEquals("丙", changes[0L].aiString("text"))
+        assertTrue(
+            t.edit("[{\"op\":\"change\",\"change\":1,\"action\":\"reject\"}]").aiBool("committed")
+        )
+        assertEquals("甲乙", t.editor.doc.text())
+        val list = t.call("doc_history", Json.parse("{\"find\":\"丙\"}"))
+        assertEquals(1L, list["versions"]!!.size)
+        assertFalse(
+            t.call("doc_history", Json.parse("{\"ref\":\"word://other/C1\"}")).containsKey("text")
+        )
+        assertFalse(
+            t.edit("[{\"op\":\"command\",\"paragraph\":1,\"command\":\"打开\"}]").aiBool("applied")
+        )
+        assertFalse(
+            t
+                .edit(
+                    "[{\"op\":\"command\",\"paragraph\":1,\"command\":\"链接\",\"text\":\"file:///doc\"}]"
+                )
+                .aiBool("applied")
+        )
+    }
+
+    @Test fun namedStylesChaptersProofingAndNumberingUseTheEditorModel() {
+        val t = WordToolTrial("甲章\nteh 甲\n乙章\n乙")
+        val findings = t.read("{\"view\":\"proof\"}")["proof"]!!
+        assertEquals("teh", findings[0L].aiString("text"))
+        assertTrue(
+            t
+                .edit(
+                    "[{\"op\":\"style\",\"style\":\"+p\",\"action\":\"both\",\"paragraph\":1,\"settings\":{\"name\":\"章首\",\"parent\":\"Heading1\",\"size\":\"18\"}},{\"op\":\"format\",\"paragraph\":3,\"command\":\"标题 1\"},{\"op\":\"replace_all\",\"quote\":\"teh\",\"text\":\"the\"}]"
+                )
+                .aiBool("committed")
+        )
+        val outline = t.read("{\"view\":\"outline\"}")["paragraphs"]!!
+        assertEquals(2L, outline[0L].aiLong("through"))
+        assertEquals(
+            "章首",
+            t.read("{\"view\":\"styles\",\"find\":\"章首\"}")["styles"]!![0L].aiString("text")
+        )
+        assertTrue(
+            t
+                .edit(
+                    "[{\"op\":\"chapter\",\"paragraph\":1,\"action\":\"after\",\"destination\":3},{\"op\":\"numbering\",\"paragraph\":4,\"level\":1,\"settings\":{\"start\":\"3\",\"pattern\":\"%1.\"}}]"
+                )
+                .aiBool("committed")
+        )
+        assertEquals("乙章\n乙\n甲章\nthe 甲", t.editor.doc.text())
+        assertEquals(3L, t.editor.doc.formats[3L].number!!.levels[0L].start)
+        val number = t.read("{\"view\":\"format\",\"from\":4}")["format"]!![0L]
+        assertEquals("3.", number.aiString("marker"))
+        assertFalse(t.edit("[{\"op\":\"paper\",\"width\":200}]").aiBool("applied"))
+    }
+
+    @Test fun equalLengthCorrectionPreservesMixedRunsAcrossByteWidths() {
+        val t = WordToolTrial("甲乙")
+        assertTrue(
+            t
+                .edit(
+                    "[{\"op\":\"format\",\"paragraph\":1,\"quote\":\"甲\",\"bold\":true},{\"op\":\"replace\",\"paragraph\":1,\"text\":\"A😺\"}]"
+                )
+                .aiBool("committed")
+        )
+        val doc = t.editor.doc
+        assertEquals("A😺", doc.text())
+        assertTrue(doc.input.styleAt(0L).font.weight >= 600)
+        assertFalse(doc.input.styleAt(1L).font.weight >= 600)
+    }
+}

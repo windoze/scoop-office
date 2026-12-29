@@ -1,0 +1,288 @@
+package scoop.office.app
+
+import scoop.collections.*
+import scoop.json.*
+import scoop.office.objects.OfficeObject
+import scoop.office.xlsx.*
+import scoop.text.*
+
+private fun workbookChart(sheet: XlsxSheet, op: JsonValue): XlsxDrawing {
+    val box = workbookArea(op.aiString("range"))
+    box.checkWorkbookBlock()
+    val kind = op["kind"]?.asString() ?: "column"
+    val cells = HashMap<Long, XlsxCell>()
+    for (cell in sheet.cells)
+        if (box.workbookContains(cell.row, cell.column))
+            cells[cell.row * workbookColumns + cell.column] = cell
+    fun numeric(row: Long, col: Long): Boolean = cells[row * workbookColumns + col]?.kind ==
+        Some("number")
+    val categories = op["categories"]?.asBoolean() ?:
+        (kind == "scatter" || (box.column < box.lastColumn && !numeric(box.lastRow, box.column)))
+    val col = if (categories) box.column + 1L else box.column
+    val header = op["header"]?.asBoolean() ?: (box.row < box.lastRow && !numeric(box.row, col))
+    val start = if (header) box.row + 1L else box.row
+    requireWork(col <= box.lastColumn && start <= box.lastRow, "请选择含数值的图表区域")
+    requireWork(kind != "scatter" || categories, "散点图需要数值 X 列")
+    var numbers = false
+    for (row in start..box.lastRow) {
+        if (kind == "scatter") requireWork(numeric(row, box.column), "散点图 X 列应为数值")
+        for (column in col..box.lastColumn)
+            if (numeric(row, column)) numbers = true
+    }
+    requireWork(numbers, "图表数据没有数值")
+    return xlsxChartDrawing(
+        sheet.name, box, kind, op["title"]?.asString() ?: "图表标题",
+        header, categories
+    )
+}
+
+private fun workbookImage(op: JsonValue): XlsxDrawing {
+    val anchor = partnerAddress(op.aiString("cell"))
+    val(bytes, mime, width, height) = partnerRasterImage(op.aiString("image"))
+    val w = width.toDouble() * 0.75
+    val h = height.toDouble() * 0.75
+    val factor = if (w <= 360.0 && h <= 240.0)
+        1.0
+    else if (360.0 / w < 240.0 / h) 360.0 / w else 240.0 / h
+    return XlsxDrawing(
+        anchor.row, anchor.column,
+        OfficeObject("image", op["name"]?.asString() ?: "图片", bytes, mime), w * factor, h * factor
+    )
+}
+
+private fun workbookChartEdit(chart: XlsxChart, op: JsonValue): XlsxChart {
+    val kind = op["kind"]?.asString() ?: chart.kind
+    requireWork(chartHasAxes(kind) || kind in ["pie", "doughnut", "radar"], "图表类型无效")
+    requireWork(kind != "combo" || chart.series.size >= 2L, "组合图须有两个以上系列")
+    val grouping = op["grouping"]?.asString() ?: chart.grouping
+    val legend = op["legendPosition"]?.asString() ?: chart.legendPosition
+    requireWork(
+        grouping in
+            ["standard", "stacked", "percentStacked", "clustered"] &&
+            legend in
+            ["b", "l", "r", "t", "tr"],
+        "请核对图表分组和图例位置"
+    )
+    return chart.{
+        kind: kind,
+        title: op["title"]?.asString() ?: chart.title,
+        xTitle: op["xTitle"]?.asString() ?: chart.xTitle,
+        yTitle: op["yTitle"]?.asString() ?: chart.yTitle,
+        legend: op["legend"]?.asBoolean() ?: chart.legend,
+        legendPosition: legend,
+        dataLabels: op["dataLabels"]?.asBoolean() ?: chart.dataLabels,
+        grouping: grouping
+    }
+}
+
+private fun workbookSeriesEdit(d: XlsxDrawing, op: JsonValue): XlsxDrawing {
+    op.workbookFields(["drawing", "series", "color", "secondary", "trendline", "period", "order"])
+    val chart = d.chart ?: throw IllegalArgumentException(Some("请选择图表"))
+    val index = op.workbookIndex("series", chart.series.size)
+    val old = chart.series[index]
+    val trend = op["trendline"]?.asString() ?: old.trendline
+    requireWork(trend == "" || xlsxTrendKind(trend), "趋势线类型无效")
+    val next = old.{
+        color: op.workbookColor("color", old.color),
+        secondary: op["secondary"]?.asBoolean() ?: old.secondary,
+        trendline: trend,
+        order: op["order"]?.asLong() ?: old.order,
+        period: op["period"]?.asLong() ?: old.period
+    }
+    requireWork((!next.secondary && trend == "") || chartHasAxes(chart.kind), "该图表没有坐标轴")
+    requireWork(
+        next.period >= 2L && next.period <= 255L && next.order >= 2L && next.order <= 6L,
+        "趋势线周期或阶数无效"
+    )
+    val series = Array<XlsxSeries>(chart.series.size) { i ->
+        if (i == index) next else chart.series[i]
+    }
+    return d.{chart: Some(chart.{series: series})}
+}
+
+private fun workbookPlaceDrawing(sheet: XlsxSheet, op: JsonValue, index: Long): XlsxDrawing {
+    val name = op.aiString("op")
+    if (name == "edit_series") return workbookSeriesEdit(sheet.drawings[index], op)
+    val drawing = when (name) {
+        case "chart" -> {
+            op
+                .workbookFields(
+                    [
+                        "range",
+                        "header",
+                        "categories",
+                        "cell",
+                        "width",
+                        "height",
+                        "offsetX",
+                        "offsetY",
+                        "title",
+                        "xTitle",
+                        "yTitle",
+                        "kind",
+                        "grouping",
+                        "legend",
+                        "legendPosition",
+                        "dataLabels"
+                    ]
+                )
+            workbookChart(sheet, op)
+        }
+
+        case "image" -> {
+            op.workbookFields(["image", "cell", "name", "width", "height", "offsetX", "offsetY"])
+            workbookImage(op)
+        }
+
+        else -> {
+            val origin = sheet.drawings[index]
+            if (origin.chart?.kind == None)
+                op
+                    .workbookFields(
+                        ["drawing", "copy", "cell", "name", "width", "height", "offsetX", "offsetY"]
+                    )
+            else
+                op
+                    .workbookFields(
+                        [
+                            "drawing",
+                            "copy",
+                            "cell",
+                            "name",
+                            "width",
+                            "height",
+                            "offsetX",
+                            "offsetY",
+                            "title",
+                            "xTitle",
+                            "yTitle",
+                            "kind",
+                            "grouping",
+                            "legend",
+                            "legendPosition",
+                            "dataLabels"
+                        ]
+                    )
+            origin
+        }
+    }
+    val chart = when (drawing.chart) {
+        case Some(val c) -> Some(workbookChartEdit(c, op))
+        case None -> None
+    }
+    val target = if (op.containsKey("cell"))
+        partnerAddress(op.aiString("cell"))
+    else
+        XlsxAddress(drawing.row, drawing.column)
+    return drawing.{
+        chart: chart,
+        item: drawing.item.{name: op["name"]?.asString() ?: drawing.item.name},
+        row: target.row,
+        column: target.column,
+        width: op.workbookSize("width", drawing.width, 0.1, 100000.0),
+        height: op.workbookSize("height", drawing.height, 0.1, 100000.0),
+        offsetX: op.workbookSize("offsetX", drawing.offsetX, 0.0, 100000.0),
+        offsetY: op.workbookSize("offsetY", drawing.offsetY, 0.0, 100000.0)
+    }
+}
+
+internal fun workbookDrawingEdit(sheet: XlsxSheet, op: JsonValue): XlsxSheet {
+    val name = op.aiString("op")
+    val remove = name == "delete_drawing"
+    if (remove) op.workbookFields(["drawing"])
+    val add = name == "chart" || name == "image"
+    val index = if (add) sheet.drawings.size else op.workbookIndex("drawing", sheet.drawings.size)
+    val append = add || op.aiBool("copy")
+    val list = ArrayList<XlsxDrawing>()
+    for (i in 0L..<sheet.drawings.size) {
+        if (i != index || append)
+            list.add(sheet.drawings[i])
+        else if (!remove) list.add(workbookPlaceDrawing(sheet, op, index))
+    }
+    if (append) list.add(workbookPlaceDrawing(sheet, op, index))
+    return sheet.{drawings: list.toArray()}
+}
+
+private fun workbookPivotFields(v: JsonValue?, width: Long, fallback: Array<Long>): Array<Long> {
+    val items = v ?: return fallback
+    requireWork(items.kind == JsonValueKind.Array, "请提供字段编号数组")
+    return Array<Long>(items.size) { i ->
+        val n = items[i].asLong()
+        requireWork(n >= 1L && n <= width, "字段号超出数据区域")
+        n - 1L
+    }
+}
+
+private fun workbookPivotSpec(op: JsonValue, original: XlsxPivot): XlsxPivot {
+    val width = original.range.lastColumn - original.range.column + 1L
+    val rows = workbookPivotFields(op["rowFields"], width, original.rows)
+    val columns = workbookPivotFields(op["columnFields"], width, original.columns)
+    val values = when (op["measures"]) {
+        case Some(val ms) -> {
+            requireWork(ms.kind == JsonValueKind.Array, "请提供汇总字段数组")
+            Array<XlsxMeasure>(ms.size) { i ->
+                val m = ms[i]
+                m.aiFields(["field", "operation", "caption"])
+                XlsxMeasure(
+                    m.workbookIndex("field", width), m["operation"]?.asString() ?: "sum",
+                    m.aiString("caption")
+                )
+            }
+        }
+
+        case None -> original.measures
+    }
+    val slicers = when (op["slicers"]) {
+        case Some(val ss) -> {
+            requireWork(ss.kind == JsonValueKind.Array, "请提供切片器数组")
+            Array<XlsxSlicer>(ss.size) { i ->
+                val s = ss[i]
+                s.aiFields(["field", "selected", "caption"])
+                val selected = s["selected"] ?: throw IllegalArgumentException(Some("请选择切片成员"))
+                requireWork(selected.kind == JsonValueKind.Array, "请提供切片成员数组")
+                XlsxSlicer(
+                    s.workbookIndex("field", width),
+                    Array<String>(selected.size) { j -> selected[j].asString() }, s
+                        .aiString("caption")
+                )
+            }
+        }
+
+        case None -> original.slicers
+    }
+    requireWork(rows.size > 0L && values.size > 0L, "透视表需要行字段和汇总字段")
+    return original.{
+        rowField: rows[0L],
+        columnField: if (columns.size > 0L) columns[0L] else -1L,
+        valueField: values[0L].field,
+        operation: values[0L].operation,
+        rowFields: rows,
+        columnFields: columns,
+        values: values,
+        slicers: slicers
+    }
+}
+
+internal fun workbookPivotEdit(book: XlsxWorkbook, page: Long, op: JsonValue): XlsxWorkbook {
+    val sheet = book.sheets[page]
+    if (op.aiString("op") == "pivot") {
+        op.workbookFields(["name", "range", "rowFields", "columnFields", "measures", "slicers"])
+        val range = workbookArea(op.aiString("range"))
+        val name = op.aiString("name").trim()
+        val spec = workbookPivotSpec(
+            op,
+            XlsxPivot(name, sheet.name, range, 0L, range.lastColumn - range.column)
+        )
+        for (other in book.sheets)
+            for (pivot in other.pivots)
+                requireWork(pivot.name.lowercaseAscii() != name.lowercaseAscii(), "透视表名称重复")
+        return workbookAppend(book, xlsxPivotSheet(sheet, spec, name))
+    }
+    op.workbookFields(["pivot", "rowFields", "columnFields", "measures", "slicers"])
+    val p = sheet.pivots[op.workbookIndex("pivot", sheet.pivots.size)]
+    val spec = workbookPivotSpec(op, p)
+    for (source in book.sheets)
+        if (source.name.lowercaseAscii() == p.source.lowercaseAscii())
+            return book.withPartnerSheet(page, refreshXlsxPivot(source, sheet, spec))
+    throw IllegalArgumentException(Some("透视表源工作表不存在"))
+}

@@ -73,6 +73,7 @@ internal class OfficeTab(
         bridge.publishEdit = { _, _ -> false }
         bridge.acceptingEdits = { false }
         bridge.activePosition = { OfficePosition() }
+        bridge.activeSelection = { WorkspaceSelection() }
         bridge.recordRevision = { _, _, _, _ -> Unit }
         bridge.restoreRevision = { _, _ -> false }
         bridge.saveWorkingCopy = {}
@@ -402,10 +403,21 @@ internal class Suite(
             settings = officeAssistantSettings,
             workspace = Some(
                 { action, data ->
-                    partner
-                        .request(action, data, bridge.activePosition(), workClock()) { edit, note ->
-                            available() && bridge.acceptingEdits() && bridge.publishEdit(edit, note)
-                        }
+                    if ((action == "call" || action == "start") && !available())
+                        partnerFailure("文档已切换或当前无法协作")
+                    else
+                        partner
+                            .request(
+                                action,
+                                data,
+                                bridge.activePosition(),
+                                workClock(),
+                                bridge.activeSelection()
+                            ) { edit, note ->
+                                available() &&
+                                    bridge.acceptingEdits() &&
+                                    bridge.publishEdit(edit, note)
+                            }
                 }
             )
         )

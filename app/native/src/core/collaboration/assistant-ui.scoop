@@ -39,8 +39,8 @@ internal class AssistantUi(
         }
     val examples: Array<String>
         get() = when (family) {
-            case 1L -> ["检查当前表的计算公式", "为当前表增加一行合计公式", "找出空白或异常的数据"]
-            case 2L -> ["梳理这份演示的结构", "精简当前页的文字", "为当前页撰写演讲备注"]
+            case 1L -> ["检查各工作表的公式和引用", "为当前表增加一行合计公式", "冻结首行并突出显示表头"]
+            case 2L -> ["梳理这份演示的结构", "对齐当前页的文字框", "为当前页撰写演讲备注"]
             else -> ["按题目写一份大纲，放到正文里", "通读全文，在有歧义的句子上加批注", "整理标题层级，统一正文格式和行距"]
         }
     val canAct: Boolean get() = ready && !draft.isComposing

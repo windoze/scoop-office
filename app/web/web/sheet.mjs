@@ -2309,6 +2309,10 @@ export function mountSheet({ host, toolbar, model, reading, change, notify, ask,
     dropImage,
     canDropAt: (x, y) => !!dropCell(x, y),
     position: () => ({ row, column: col }),
+    assistantSelection: () => ({
+      range: regionLabel(range()),
+      drawing: activeDrawing ? sheet.drawings.indexOf(activeDrawing) + 1 : 0,
+    }),
     get drafting() { return formula.value !== currentText() && document.activeElement === formula || !!picking; },
     goTo({ row, column }) {
       if (!disposed && Number.isInteger(row) && Number.isInteger(column)) select(row, column);

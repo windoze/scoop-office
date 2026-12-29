@@ -1,0 +1,396 @@
+package scoop.office.app
+
+import scoop.collections.*
+import scoop.json.*
+import scoop.office.xlsx.*
+import scoop.text.*
+
+private fun workbookStyleInfo(s: XlsxStyle, id: Long): JsonValue = jsonObject {
+    add("style", aiNumber(id))
+    add("font", aiText(s.font))
+    add("color", aiText(s.color))
+    add("background", aiText(s.background))
+    add("align", aiText(s.alignment))
+    add("vertical", aiText(s.vertical))
+    add("format", aiText(s.numberFormat))
+    add("left", aiText(s.left))
+    add("right", aiText(s.right))
+    add("top", aiText(s.top))
+    add("bottom", aiText(s.bottom))
+    add("leftColor", aiText(s.leftColor))
+    add("rightColor", aiText(s.rightColor))
+    add("topColor", aiText(s.topColor))
+    add("bottomColor", aiText(s.bottomColor))
+    add("bold", aiFlag(s.bold))
+    add("italic", aiFlag(s.italic))
+    add("underline", aiFlag(s.underline))
+    add("strike", aiFlag(s.strike))
+    add("wrap", aiFlag(s.wrap))
+    add("shrink", aiFlag(s.shrink))
+    add("rotation", aiNumber(s.rotation))
+    add("indent", aiNumber(s.indent))
+    add("size", JsonValue.fromDouble(s.size))
+}
+
+private fun workbookRuleInfo(r: XlsxRule, i: Long): JsonValue = jsonObject {
+    add("rule", aiNumber(i + 1L))
+    add("range", aiText(r.range.workbookAddress()))
+    add("kind", aiText(r.kind))
+    add("value", aiText(r.value))
+    add("second", aiText(r.second))
+    add("color", aiText(r.color))
+    add("low", aiText(r.low))
+    add("fontColor", aiText(r.font))
+    add("bold", aiFlag(r.bold))
+    add("stopIfTrue", aiFlag(r.stopIfTrue))
+    when (r.icons) {
+        case Some(val icons) -> {
+            add("iconSet", aiText(icons.name))
+            add("reverse", aiFlag(icons.reverse))
+            add("hideValue", aiFlag(icons.hideValue))
+            add(
+                "thresholds",
+                jsonArray {
+                    for (t in icons.thresholds)
+                        add(
+                            jsonObject {
+                                add("kind", aiText(t.kind))
+                                add("value", aiText(t.value))
+                                add("inclusive", aiFlag(t.inclusive))
+                            }
+                        )
+                }
+            )
+        }
+
+        case None -> Unit
+    }
+}
+
+private fun workbookValidationInfo(v: XlsxValidation): JsonValue = jsonObject {
+    add(
+        "ranges",
+        jsonArray {
+            for (region in v.ranges)
+                add(aiText(region.workbookAddress()))
+        }
+    )
+    add("kind", aiText(v.kind))
+    add("value", aiText(v.formula1))
+    add("second", aiText(v.formula2))
+    add("operator", aiText(v.operator))
+    add("errorStyle", aiText(v.errorStyle))
+    add("errorTitle", aiText(v.errorTitle))
+    add("error", aiText(v.error))
+    add("promptTitle", aiText(v.promptTitle))
+    add("prompt", aiText(v.prompt))
+    add("imeMode", aiText(v.imeMode))
+    add("allowBlank", aiFlag(v.allowBlank))
+    add("showInput", aiFlag(v.showInput))
+    add("showError", aiFlag(v.showError))
+    add("hideDropdown", aiFlag(v.hideDropdown))
+}
+
+private fun workbookPivotInfo(p: XlsxPivot, index: Long): JsonValue = jsonObject {
+    add("pivot", aiNumber(index + 1L))
+    add("name", aiText(p.name))
+    add("source", aiText(p.source))
+    add("range", aiText(p.range.workbookAddress()))
+    add("cell", aiText(xlsxAddress(p.row, p.column)))
+    if (p.location != None) add("location", aiText(p.location!!.workbookAddress()))
+    add(
+        "rowFields",
+        jsonArray {
+            for (id in p.rows)
+                add(aiNumber(id + 1L))
+        }
+    )
+    add(
+        "columnFields",
+        jsonArray {
+            for (id in p.columns)
+                add(aiNumber(id + 1L))
+        }
+    )
+    add(
+        "measures",
+        jsonArray {
+            for (m in p.measures)
+                add(
+                    jsonObject {
+                        add("field", aiNumber(m.field + 1L))
+                        add("operation", aiText(m.operation))
+                        add("caption", aiText(m.caption))
+                    }
+                )
+        }
+    )
+    add(
+        "slicers",
+        jsonArray {
+            for (s in p.slicers)
+                add(
+                    jsonObject {
+                        add("field", aiNumber(s.field + 1L))
+                        add("caption", aiText(s.caption))
+                        add(
+                            "selected",
+                            jsonArray {
+                                for (item in s.selected)
+                                    add(aiText(item))
+                            }
+                        )
+                    }
+                )
+        }
+    )
+}
+
+private fun workbookDrawingInfo(d: XlsxDrawing, index: Long): JsonValue = jsonObject {
+    add("drawing", aiNumber(index + 1L))
+    add("cell", aiText(xlsxAddress(d.row, d.column)))
+    add("type", aiText(d.item.kind))
+    add("name", aiText(d.item.name))
+    add("mime", aiText(d.item.mime))
+    add("bytes", aiNumber(d.item.data.size))
+    add("width", JsonValue.fromDouble(d.width))
+    add("height", JsonValue.fromDouble(d.height))
+    add("offsetX", JsonValue.fromDouble(d.offsetX))
+    add("offsetY", JsonValue.fromDouble(d.offsetY))
+    when (d.chart) {
+        case Some(val c) -> {
+            add("title", aiText(c.title))
+            add("kind", aiText(c.kind))
+            add("xTitle", aiText(c.xTitle))
+            add("yTitle", aiText(c.yTitle))
+            add("grouping", aiText(c.grouping))
+            add("legendPosition", aiText(c.legendPosition))
+            add("legend", aiFlag(c.legend))
+            add("dataLabels", aiFlag(c.dataLabels))
+            add("series", aiNumber(c.series.size))
+        }
+
+        case None -> Unit
+    }
+}
+
+private fun workbookSeriesInfo(
+    book: XlsxWorkbook,
+    sheet: XlsxSheet,
+    view: String,
+    args: JsonValue,
+    page: WorkbookReadPage
+) {
+    val drawing = sheet.drawings[args.workbookIndex("drawing", sheet.drawings.size)]
+    val chart = drawing.chart ?: throw IllegalArgumentException(Some("请选择图表"))
+    if (view == "series") {
+        for (i in 0L..<chart.series.size) {
+            if (page.done) break
+            if (!page.take()) continue
+            val s = chart.series[i]
+            page
+                .put(
+                    jsonObject {
+                        add("series", aiNumber(i + 1L))
+                        add("name", aiText(s.name))
+                        add("nameRef", aiText(s.nameRef))
+                        add("valueRef", aiText(s.valueRef))
+                        add("labelRef", aiText(s.labelRef))
+                        add("color", aiText(s.color))
+                        add("trendline", aiText(s.trendline))
+                        add("secondary", aiFlag(s.secondary))
+                        add("period", aiNumber(s.period))
+                        add("order", aiNumber(s.order))
+                        add("cachedValues", aiNumber(s.values.size))
+                    }
+                )
+        }
+        return
+    }
+    val index = args.workbookIndex("series", chart.series.size)
+    val values = HashMap<String, HashMap<Long, XlsxCell>>()
+    val plot = resolveXlsxChart(chart.{series: [chart.series[index]]}, sheet.name) {
+        name,
+        row,
+        col
+        ->
+        val key = name.lowercaseAscii()
+        if (!values.containsKey(key)) {
+            val grid = HashMap<Long, XlsxCell>()
+            for (source in book.sheets)
+                if (source.name.lowercaseAscii() == key)
+                    for (cell in source.cells)
+                        grid[cell.row * workbookColumns + cell.column] = cell
+            values[key] = grid
+        }
+        values[key]!![row * workbookColumns + col]
+    }
+    requireWork(plot.series.size == 1L, "无法解析图表序列")
+    val data = plot.series[0L]
+    for (i in 0L..<workMax(data.values.size, data.labels.size)) {
+        if (page.done) break
+        if (page.take())
+            page
+                .put(
+                    jsonObject {
+                        add("point", aiNumber(i + 1L))
+                        if (i < data.labels.size) add("label", aiText(data.labels[i]))
+                        if (i < data.values.size) add("value", aiText(data.values[i]))
+                    }
+                )
+    }
+}
+
+internal fun workbookMetadata(
+    book: XlsxWorkbook,
+    sheet: XlsxSheet,
+    box: XlsxMerge,
+    view: String,
+    args: JsonValue,
+    page: WorkbookReadPage
+) {
+    when (view) {
+        case "styles" -> {
+            val id = args.aiLong("style")
+            if (args.containsKey("style")) requireWork(id >= 0L && id < book.styles.size, "样式编号不存在")
+            for (i in 0L..<book.styles.size) {
+                if (page.done) break
+                if ((id < 0L || i == id) && page.take())
+                    page.put(workbookStyleInfo(book.styles[i], i))
+            }
+        }
+
+        case "rows" -> {
+            for (r in sheet.rows) {
+                if (page.done) break
+                if (r.index < box.row || r.index > box.lastRow || !page.take()) continue
+                page
+                    .put(
+                        jsonObject {
+                            add("row", aiNumber(r.index + 1L))
+                            add("height", JsonValue.fromDouble(r.height))
+                            add("hidden", aiFlag(r.hidden))
+                            add("filtered", aiFlag(r.filtered))
+                            add("keepHidden", aiFlag(r.keepHidden))
+                            add("automatic", aiFlag(r.automatic))
+                        }
+                    )
+            }
+        }
+
+        case "columns" -> {
+            for (c in sheet.columns) {
+                if (page.done) break
+                if (c.last < box.column || c.first > box.lastColumn || !page.take()) continue
+                page
+                    .put(
+                        jsonObject {
+                            add("first", aiNumber(c.first + 1L))
+                            add("last", aiNumber(c.last + 1L))
+                            add("width", JsonValue.fromDouble(c.width))
+                            add("hidden", aiFlag(c.hidden))
+                        }
+                    )
+            }
+        }
+
+        case "merges" -> {
+            for (m in sheet.merges)
+                if (box.workbookOverlap(m) && page.take()) page.put(aiText(m.workbookAddress()))
+        }
+
+        case "filters" -> {
+            for (f in sheet.filters) {
+                if (f.column < box.column || f.column > box.lastColumn || !page.take()) continue
+                page
+                    .put(
+                        jsonObject {
+                            add("column", aiNumber(f.column + 1L))
+                            add(
+                                "values",
+                                jsonArray {
+                                    for (item in f.values)
+                                        add(aiText(item))
+                                }
+                            )
+                            add(
+                                "dates",
+                                jsonArray {
+                                    for (date in f.dates)
+                                        add(aiText(date))
+                                }
+                            )
+                            add("color", aiText(f.color))
+                            add("iconSet", aiText(f.iconSet))
+                            add("operator", aiText(f.operator))
+                            add("second", aiText(f.second))
+                            add("blank", aiFlag(f.blank))
+                            add("font", aiFlag(f.font))
+                            add("either", aiFlag(f.either))
+                            add("icon", aiNumber(f.icon))
+                        }
+                    )
+            }
+        }
+
+        case "validations" -> {
+            for (v in sheet.validations)
+                for (m in v.ranges)
+                    if (box.workbookOverlap(m)) {
+                        if (page.take()) page.put(workbookValidationInfo(v))
+                        break
+                    }
+        }
+
+        case "rules" -> {
+            for (i in 0L..<sheet.rules.size) {
+                val rule = sheet.rules[i]
+                if (box.workbookOverlap(rule.range) && page.take())
+                    page.put(workbookRuleInfo(rule, i))
+            }
+        }
+
+        case "notes" -> {
+            val find = args.aiString("find").lowercaseAscii()
+            for (n in sheet.notes) {
+                if (page.done) break
+                if (!box.workbookContains(n.row, n.column) ||
+                    (find != "" && !n.text.lowercaseAscii().contains(find)) ||
+                    !page.take()
+                )
+                    continue
+                val offset = page.offset
+                page
+                    .put(
+                        jsonObject {
+                            add("cell", aiText(xlsxAddress(n.row, n.column)))
+                            add("author", aiText(n.author))
+                            add("text", aiText(shortPart(n.text, offset, 1600L)))
+                            add("visible", aiFlag(n.visible))
+                            add("length", aiNumber(n.text.charLength))
+                            add("offset", aiNumber(offset))
+                        },
+                        n.text.charLength
+                    )
+            }
+        }
+
+        case "drawings" -> {
+            for (i in 0L..<sheet.drawings.size) {
+                val d = sheet.drawings[i]
+                if (box.workbookContains(d.row, d.column) && page.take())
+                    page.put(workbookDrawingInfo(d, i))
+            }
+        }
+
+        case "series" -> workbookSeriesInfo(book, sheet, view, args, page)
+        case "points" -> workbookSeriesInfo(book, sheet, view, args, page)
+
+        case "pivots" -> {
+            for (i in 0L..<sheet.pivots.size)
+                if (page.take()) page.put(workbookPivotInfo(sheet.pivots[i], i))
+        }
+
+        else -> throw IllegalArgumentException(Some("未知的工作簿 view，请先读取 overview"))
+    }
+}

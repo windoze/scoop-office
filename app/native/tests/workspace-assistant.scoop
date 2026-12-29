@@ -11,7 +11,7 @@ private class AssistantTrial(
     initial: OfficeFile,
     private val publish: (WorkspaceChange, String) -> Boolean
 ) {
-    private val position = OfficePosition()
+    var position = OfficePosition()
     private val history = WorkspaceHistory(
         SnapshotHistory(WorkspaceFrame(position, Some(initial)), "desk"),
         "我"
@@ -21,7 +21,7 @@ private class AssistantTrial(
     val start = request("start", jsonObject { add("input", aiText("补充说明")) })
     private val turn = start.aiLong("turn")
     fun request(action: String, input: JsonValue): JsonValue = partner
-        .request(action, input, position, workClock(), publish)
+        .request(action, input, position, workClock(), apply = publish)
     fun call(id: String, tool: String, args: JsonValue): JsonValue {
         val serial = turn
         return request(
@@ -54,6 +54,59 @@ private class AssistantTrial(
 
 @Test
 private class WorkspaceAssistantTests {
+    @Test fun preserveReadTargetAcrossTabSwitchAndRestoreOwnRevision() {
+        val book = SheetBook(sheetExample(true))
+        book.addSheet()
+        book.active = 0L
+        val trial = AssistantTrial(workbookSuffix, OfficeFile.Workbook(book.snapshot())) {
+            change,
+            note
+            ->
+            book.publishEdit(change, note)
+        }
+        book.onRevision = Some(
+            { actor, note, model ->
+                trial
+                    .log
+                    .record(actor, note, OfficeFile.Workbook(model), OfficePosition(book.active))
+            }
+        )
+        val read = trial.call("1", "doc_read", Json.parse("{}"))
+        book.active = 1L
+        trial.position = OfficePosition(1L)
+        val ops =
+            "[{\"op\":\"text\",\"cell\":\"A1\",\"value\":\"读过的表\"},{\"op\":\"freeze\",\"frozenRows\":1}]"
+        val preview = trial.edit("2", read.aiLong("version"), ops, true)
+        assertTrue(preview.containsKey("details"))
+        assertEquals(0L, trial.log.version)
+        assertTrue(trial.edit("3", read.aiLong("version"), ops).aiBool("applied"))
+        assertEquals(1L, book.active)
+        assertEquals("读过的表", book.pages[0L].cell(0L, 0L)!!.value)
+        assertEquals(1L, book.pages[0L].info.frozenRows)
+        assertTrue(book.page.cell(0L, 0L)?.value == None)
+        val bad = "{\"ref\":\"commit://another/C0\"}"
+        assertFalse(trial.call("4", "doc_read", Json.parse(bad)).aiBool("ok"))
+        val initial = trial.call("5", "doc_history", Json.parse("{\"ref\":\"C0\"}"))
+        assertEquals(0L, initial["workbook"]!!["cells"]!!.size)
+        val version = trial.log.version
+        assertFalse(
+            trial
+                .edit("6", version, "[{\"op\":\"restore\",\"ref\":\"commit://another/C0\"}]")
+                .aiBool("ok")
+        )
+        assertFalse(trial.edit("7", version, "[{\"op\":\"export\"}]").aiBool("ok"))
+        val restored = trial.edit("8", version, "[{\"op\":\"restore\",\"ref\":\"C0\"}]")
+        assertEquals("C2", restored.aiString("head"))
+        assertEquals("AI 助手", trial.author())
+        assertEquals(0L, book.active)
+        assertTrue(book.pages[0L].cell(0L, 0L)?.value == None)
+        book.undo()
+        assertEquals("读过的表", book.pages[0L].cell(0L, 0L)!!.value)
+        book.redo()
+        assertTrue(book.pages[0L].cell(0L, 0L)?.value == None)
+        trial.stop()
+    }
+
     @Test fun sheetEditProtectsNewInputAndCanUndoOneWholeBatch() {
         val book = SheetBook(sheetExample(true))
         book.edit("手填的标题")

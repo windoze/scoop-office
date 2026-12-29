@@ -1,0 +1,285 @@
+package scoop.office.app
+
+import scoop.collections.*
+import scoop.json.*
+import scoop.math.cos
+import scoop.math.sin
+import scoop.office.pptx.*
+
+private fun slideSelection(items: Array<PptxShape>, op: JsonValue): Array<Long> {
+    val byId = op.containsKey("shapeIds")
+    val list = op[if (byId) "shapeIds" else "shapes"]
+    if (list?.kind == None) return [slideObject(items, op).item.id]
+    requireWork(!op.slideHas(slideSingleKeys) && !(byId && op.containsKey("shapes")), "请只指定一种对象选择器")
+    val ids = list!!
+    requireWork(
+        ids.kind == JsonValueKind.Array && ids.size > 0L && ids.size <= items.size,
+        "请指定有效对象列表"
+    )
+    val seen = HashMap<Long, Boolean>()
+    val live = HashMap<Long, Boolean>()
+    for (s in items)
+        live[s.id] = true
+    return Array<Long>(ids.size) { i ->
+        val n = ids[i].asLong()
+        val id = if (byId) n else items[slideIndex(n, items.size)].id
+        requireWork(live[id] == Some(true) && seen[id] == None, "请检查同层对象 ID，不能重复")
+        seen[id] = true
+        id
+    }
+}
+
+private fun slideGroup(items: Array<PptxShape>, ids: Array<Long>, id: Long, name: String): Array<
+    PptxShape
+> {
+    requireWork(ids.size >= 2L, "请选择至少两个对象组合")
+    val children = ArrayList<PptxShape>()
+    var left = 0.0
+    var top = 0.0
+    var right = 0.0
+    var bottom = 0.0
+    for (s in items) {
+        if (!ids.contains(s.id)) continue
+        if (children.size == 0L || s.x < left) left = s.x
+        if (children.size == 0L || s.y < top) top = s.y
+        if (children.size == 0L || s.x + s.width > right) right = s.x + s.width
+        if (children.size == 0L || s.y + s.height > bottom) bottom = s.y + s.height
+        children.add(s.{inherited: false})
+    }
+    requireWork(children.size == ids.size && right > left && bottom > top, "请选择有面积的同层对象")
+    val group = PptxShape(
+        kind = "group", id = id, name = name, x = left, y = top, width = right - left, height =
+            bottom - top,
+        viewport = PptxViewport(left, top, right - left, bottom - top), children = children
+            .toArray()
+    )
+    val next = ArrayList<PptxShape>()
+    for (s in items) {
+        if (!ids.contains(s.id))
+            next.add(s)
+        else if (s.id == children[children.size - 1L].id) next.add(group)
+    }
+    return next.toArray()
+}
+
+private fun slideUngroup(items: Array<PptxShape>, target: Long): Array<PptxShape> {
+    val g = items[target]
+    requireWork(g.kind == "group" && g.children.size > 0L, "请选择一个组合")
+    val v = g.viewport
+    val sx = if (v.width > 0.0) g.width / v.width else 1.0
+    val sy = if (v.height > 0.0) g.height / v.height else 1.0
+    val angle = g.rotation * 0.017453292519943295
+    val cosine = cos(angle)
+    val sine = sin(angle)
+    val out = ArrayList<PptxShape>()
+    for (s in items) {
+        if (s.id != g.id) {
+            out.add(s)
+            continue
+        }
+        for (c in g.children) {
+            // Project each member's centre through the group's local viewport,
+            // then compose rotations and reflections. A shear cannot be stored
+            // in a standalone shape, so never silently skew such an import.
+            val local = c.rotation * 0.017453292519943295
+            val nearVertical = cos(local) * cos(local) < 1e-12
+            val nearHorizontal = sin(local) * sin(local) < 1e-12
+            requireWork(
+                nearVertical || nearHorizontal || (sx - sy) * (sx - sy) < 1e-12,
+                "非等比缩放会改变斜置成员的形状，请恢复等比后再解组"
+            )
+            val w = c.width * (if (nearVertical) sy else sx)
+            val h = c.height * (if (nearVertical) sx else sy)
+            val x = ((c.x + c.width * 0.5 - v.x) * sx - g.width * 0.5) *
+                (if (g.flipX) -1.0 else 1.0)
+            val y = ((c.y + c.height * 0.5 - v.y) * sy - g.height * 0.5) *
+                (if (g.flipY) -1.0 else 1.0)
+            out
+                .add(
+                    c.{
+                        x: g.x + (g.width - w) * 0.5 + x * cosine - y * sine,
+                        y: g.y + (g.height - h) * 0.5 + x * sine + y * cosine,
+                        width: w,
+                        height: h,
+                        rotation: g.rotation +
+                            (if (g.flipX != g.flipY) -c.rotation else c.rotation),
+                        flipX: g.flipX != c.flipX,
+                        flipY: g.flipY != c.flipY,
+                        hidden: g.hidden || c.hidden,
+                        inherited: false
+                    }
+                )
+        }
+    }
+    return out.toArray()
+}
+
+// Shape IDs are scoped to the slide or template. A child is edited in its
+// parent's local coordinates. This keeps enclosing viewports and transforms.
+private fun replaceMembers(source: Array<PptxShape>, parent: Long, next: Array<PptxShape>): Array<
+    PptxShape
+> {
+    if (parent == 0L) return next
+    requireWork(next.size > 0L, "不能删除组合中最后一个对象，请删除整个组合")
+    return Array<PptxShape>(source.size) { i ->
+        val s = source[i]
+        if (s.id == parent)
+            s.{children: next}
+        else if (s.children.size == 0L)
+            s
+        else
+            s.{children: replaceMembers(s.children, parent, next)}
+    }
+}
+
+private fun updateShapeList(
+    deck: PptxPresentation,
+    index: Long,
+    op: JsonValue,
+    items: Array<PptxShape>,
+    ids: PptxIdentifiers,
+    width: Double,
+    height: Double
+): Array<PptxShape> {
+    val key = op.aiString("op")
+    val prefix = slideTargetKeys + slideObjectKeys
+    if (key == "add") {
+        val s = slideNewObject(deck, index, op, ids.shape(), prefix)
+        return slideInsert(items, items.size, s)
+    }
+    val single = prefix + slideSingleKeys
+    if (key == "arrange" || key == "group") {
+        val keys = single + "shapes shapeIds "
+        op.slideFields(keys + (if (key == "group") "name" else "action relativeToSlide"))
+        val chosen = slideSelection(items, op)
+        if (key == "group") return slideGroup(items, chosen, ids.shape(), op.aiString("name"))
+        val action = op.aiString("action")
+        if (action == "distributeX" || action == "distributeY")
+            requireWork(chosen.size >= 3L, "均匀分布至少需要三个对象")
+        val whole = op.slideFlag("relativeToSlide", chosen.size == 1L)
+        return pptxArrange(
+            PptxSlide(items),
+            chosen,
+            action,
+            if (whole) width else 0.0,
+            if (whole) height else 0.0
+        )
+            .shapes
+    }
+    val ref = slideObject(items, op)
+    requireWork(ref.parent == 0L, "请核对 groupId 或使用组内对象的 shapeId")
+    val target = ref.index
+    val item = ref.item
+    return when (key) {
+        case "layer" -> {
+            op.slideFields(single + "to")
+            slideReorder(items, target, slideIndex(op.aiLong("to"), items.size))
+        }
+
+        case "copy" -> {
+            op.slideFields(single + "x y name")
+            val copied = pptxDuplicateShape(item) { ids.shape() }
+            slideInsert(
+                items,
+                items.size,
+                copied.{
+                    name: op.slideText("name", item.name),
+                    x: op.slideDimension("x", item.x + 12.0, false),
+                    y: op.slideDimension("y", item.y + 12.0, false)
+                }
+            )
+        }
+
+        case "delete" -> {
+            op.slideFields(single)
+            slideRemove(items, target)
+        }
+
+        case "ungroup" -> {
+            op.slideFields(single)
+            slideUngroup(items, target)
+        }
+
+        else -> {
+            requireWork(
+                key == "edit" || key == "paragraph" || key == "table" || key == "chart",
+                "未知幻灯片操作 " + key
+            )
+            val changed = slideEditedObject(deck, index, item, op, single)
+            Array<PptxShape>(items.size) { i -> if (i == target) changed else items[i] }
+        }
+    }
+}
+
+private fun replaceScope(
+    deck: PptxPresentation,
+    index: Long,
+    scope: PptxTemplate,
+    next: Array<PptxShape>
+): PptxPresentation {
+    val updated = scope.{shapes: next}
+    if (scope.kind == "notes") {
+        val page = deck.slides[index]
+        var notes = ""
+        for (s in next)
+            if (s.placeholder == "body") {
+                notes = s.text
+                break
+            }
+        return slideReplace(deck, index, page.{notes: notes, notesPage: Some(updated)})
+    }
+    if (scope.kind == "notesMaster" && pptxTemplate(deck, scope.id)?.id == None)
+        return deck.{templates: slideInsert(deck.templates, deck.templates.size, updated)}
+    return pptxUpdateTemplate(deck, updated)
+}
+
+internal fun slideObjectEdit(
+    deck: PptxPresentation,
+    index: Long,
+    op: JsonValue,
+    ids: PptxIdentifiers
+): PptxPresentation {
+    val page = deck.slides[index]
+    val scope = slideScope(deck, index, op)
+    val source = scope?.shapes ?: page.shapes
+    if (scope?.id != None) ids.reserve(PptxPresentation([PptxSlide(source)]))
+    val explicit = op.containsKey("groupId")
+    val parent = if (explicit)
+        op.aiLong("groupId")
+    else if (op.containsKey("shapeId")) slideObject(source, op).parent else 0L
+    requireWork(!explicit || parent >= 2L, "请核对 groupId")
+    val group = if (parent == 0L) None else Some(slideObjectById(source, parent).item)
+    requireWork(parent == 0L || group?.kind == Some("group"), "groupId 必须指向组合对象")
+    val items = group?.children ?: source
+    val key = op.aiString("op")
+    if (key == "copy" && op.containsKey("toSlide")) {
+        op.slideFields(slideTargetKeys + slideSingleKeys + "toSlide name x y")
+        requireWork(parent == 0L, "跨页复制请指定顶层对象")
+        val to = slideIndex(op.aiLong("toSlide"), deck.slides.size)
+        val s = slideObject(source, op).item
+        val copied = pptxDuplicateShape(s) { ids.shape() }.{
+            x: op.slideDimension("x", s.x, false),
+            y: op.slideDimension("y", s.y, false),
+            name: op.slideText("name", s.name)
+        }
+        val dest = deck.slides[to]
+        return slideReplace(
+            deck,
+            to,
+            dest.{shapes: slideInsert(dest.shapes, dest.shapes.size, copied)}
+        )
+    }
+    val notes = scope?.kind == Some("notesMaster") || scope?.kind == Some("notes")
+    val width = if (notes) deck.notesWidth else deck.width
+    val height = if (notes) deck.notesHeight else deck.height
+    val next = updateShapeList(deck, index, op, items, ids, width, height)
+    val shapes = replaceMembers(source, parent, next)
+    if (scope?.id != None) return replaceScope(deck, index, scope!!, shapes)
+    if ((key != "delete" && key != "ungroup") || page.animations.size == 0L)
+        return slideReplace(deck, index, page.{shapes: shapes})
+    val live = pptxShapeTreeIds(shapes)
+    val effects = ArrayList<PptxAnimation>()
+    for (a in page.animations)
+        if (live.contains(a.target)) effects.add(a)
+    return slideReplace(deck, index, page.{shapes: shapes, animations: effects.toArray()})
+}

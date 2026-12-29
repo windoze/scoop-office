@@ -1,0 +1,396 @@
+package scoop.office.app
+
+import scoop.collections.*
+import scoop.json.*
+import scoop.office.xlsx.*
+import scoop.text.*
+
+internal fun JsonValue.workbookSize(
+    key: String,
+    fallback: Double,
+    low: Double,
+    high: Double
+): Double {
+    val value = this[key]?.asDouble() ?: return fallback
+    requireWork(value.isFinite() && value >= low && value <= high, key + " 超出范围")
+    return value
+}
+
+private fun workbookRowsEdit(
+    sheet: XlsxSheet,
+    area: XlsxMerge,
+    op: JsonValue
+): Array<XlsxRow> {
+    op.workbookFields(["range", "height", "automatic", "hidden"])
+    requireWork(
+        op.containsKey("height") || op.containsKey("hidden") || op.aiBool("automatic"),
+        "请提供行高、自动行高或显隐"
+    )
+    requireWork(!op.aiBool("automatic") || !op.containsKey("height"), "自动行高与指定高度不可同时使用")
+    requireWork(area.lastRow - area.row < workbookBlockLimit, "一次最多设置 50,000 行")
+    val records = HashMap<Long, XlsxRow>()
+    val list = ArrayList<XlsxRow>()
+    for (r in sheet.rows)
+        if (r.index >= area.row && r.index <= area.lastRow) records[r.index] = r else list.add(r)
+    for (i in area.row..area.lastRow) {
+        val row = records[i] ?: XlsxRow(i)
+        val manual = op["hidden"]?.asBoolean() ?: (if (row.filtered) row.keepHidden else row.hidden)
+        val height = if (op.aiBool("automatic"))
+            0.0
+        else
+            op.workbookSize("height", row.height, 0.1, 409.5)
+        val automatic = !op.containsKey("height") && !op.aiBool("automatic") && row.automatic
+        if (manual || row.filtered || height > 0.0)
+            list
+                .add(
+                    row.{
+                        hidden: manual || row.filtered,
+                        keepHidden: manual && row.filtered,
+                        height: height,
+                        automatic: automatic
+                    }
+                )
+    }
+    return list.toArray().sortedBy { row -> row.index }.toArray()
+}
+
+private fun workbookColumnsEdit(
+    sheet: XlsxSheet,
+    area: XlsxMerge,
+    op: JsonValue
+): Array<XlsxColumn> {
+    op.workbookFields(["range", "width", "hidden"])
+    requireWork(op.containsKey("width") || op.containsKey("hidden"), "请提供列宽或显隐")
+    val records = HashMap<Long, XlsxColumn>()
+    val list = ArrayList<XlsxColumn>()
+    for (c in sheet.columns) {
+        if (c.last < area.column || c.first > area.lastColumn) {
+            list.add(c)
+            continue
+        }
+        if (c.first < area.column) list.add(c.{last: area.column - 1L})
+        if (c.last > area.lastColumn) list.add(c.{first: area.lastColumn + 1L})
+        for (i in workMax(c.first, area.column)..workMin(c.last, area.lastColumn))
+            records[i] = c
+    }
+    for (i in area.column..area.lastColumn) {
+        val old = records[i] ?: XlsxColumn(i, i)
+        val next = XlsxColumn(
+            i, i, op.workbookSize("width", old.width, 0.1, 255.0),
+            op["hidden"]?.asBoolean() ?: old.hidden
+        )
+        if (next.width == 0.0 && !next.hidden) continue
+        val last = list.size - 1L
+        if (last >=
+            0L &&
+            list[last].last +
+            1L ==
+            i &&
+            list[last].width ==
+            next.width &&
+            list[last].hidden ==
+            next.hidden
+        )
+            list[last] = list[last].{last: i}
+        else
+            list.add(next)
+    }
+    return list.toArray().sortedBy { c -> c.first }.toArray()
+}
+
+private fun workbookMerges(sheet: XlsxSheet, area: XlsxMerge, merge: Boolean): Array<XlsxMerge> {
+    val result = ArrayList<XlsxMerge>()
+    for (m in sheet.merges) {
+        if (!area.workbookOverlap(m)) {
+            result.add(m)
+            continue
+        }
+        requireWork(!merge, "区域与已有合并单元格重叠")
+        requireWork(
+            area ==
+                m ||
+                (area.row == area.lastRow && area.column == area.lastColumn) ||
+                (
+                    area.workbookContains(m.row, m.column) &&
+                        area.workbookContains(m.lastRow, m.lastColumn)
+                ),
+            "请完整选择要取消的合并区域"
+        )
+    }
+    if (merge) {
+        requireWork(area.row != area.lastRow || area.column != area.lastColumn, "请指定多格合并区域")
+        for (c in sheet.cells) {
+            if (!area.workbookContains(c.row, c.column)) continue
+            requireWork(c.arrayRef == "" && c.spill == "", "无法合并动态数组")
+            if (c.row == area.row && c.column == area.column) continue
+            requireWork(
+                c.value == "" && c.formula == "" && c.tokens.size == 0L && c.hyperlink == "",
+                "请先移走合并区域左上角之外的数据"
+            )
+        }
+        result.add(area)
+    } else
+        requireWork(result.size != sheet.merges.size, "没有找到合并区域")
+    return result.toArray()
+}
+
+private fun workbookNotes(sheet: XlsxSheet, op: JsonValue): Array<XlsxNote> {
+    op.workbookFields(["cell", "value", "visible"])
+    val a = partnerAddress(op.aiString("cell"))
+    val text = op.workbookValue()
+    requireWork(text.charLength <= 32767L, "批注不能超过 32767 个字符")
+    val result = ArrayList<XlsxNote>()
+    var found = false
+    for (n in sheet.notes) {
+        if (n.row != a.row || n.column != a.column) {
+            result.add(n)
+            continue
+        }
+        found = true
+        if (text != "")
+            result
+                .add(
+                    n.{
+                        text: text,
+                        rich: if (text == n.text) n.rich else "",
+                        visible: op["visible"]?.asBoolean() ?: n.visible
+                    }
+                )
+    }
+    if (!found && text != "")
+        result.add(XlsxNote(a.row, a.column, "AI 助手", text, visible = op.aiBool("visible")))
+    return result.toArray()
+}
+
+private fun workbookValidation(area: XlsxMerge, op: JsonValue): XlsxValidation? {
+    if (op.aiString("op") == "clear_validation") {
+        op.workbookFields(["range"])
+        return None
+    }
+    op
+        .workbookFields(
+            [
+                "range",
+                "kind",
+                "value",
+                "second",
+                "operator",
+                "allowBlank",
+                "showInput",
+                "showError",
+                "hideDropdown",
+                "errorStyle",
+                "errorTitle",
+                "error",
+                "promptTitle",
+                "prompt"
+            ]
+        )
+    val style = op["errorStyle"]?.asString() ?: "stop"
+    requireWork(style in ["stop", "warning", "information"], "无效的错误提示类型")
+    return Some(
+        XlsxValidation(
+            [area], op.aiString("kind"), op.workbookValue(), op.aiString("second"),
+            op["operator"]?.asString() ?: "between", op.aiBool("allowBlank"),
+            op["showInput"]?.asBoolean() ?: op.containsKey("prompt"), op["showError"]
+                ?.asBoolean() ?:
+                true,
+            op.aiBool("hideDropdown"), style, op.aiString("errorTitle"), op.aiString("error"),
+            op.aiString("promptTitle"), op.aiString("prompt")
+        )
+    )
+}
+
+private fun workbookRule(op: JsonValue): XlsxRule {
+    op
+        .workbookFields(
+            [
+                "range",
+                "rule",
+                "kind",
+                "value",
+                "second",
+                "color",
+                "low",
+                "fontColor",
+                "bold",
+                "stopIfTrue",
+                "iconSet",
+                "reverse",
+                "hideValue"
+            ]
+        )
+    val kind = op.aiString("kind")
+    var first = op.aiString("value").trim()
+    val second = op.aiString("second").trim()
+    if (kind in
+        [
+            "between",
+            "notBetween",
+            "greaterThan",
+            "greaterThanOrEqual",
+            "lessThan",
+            "lessThanOrEqual"
+        ]
+    ) {
+        val lo = first.toDoubleOrNone()
+        requireWork(lo?.isFinite() == Some(true), "请输入数值")
+        if (kind in ["between", "notBetween"]) {
+            val hi = second.toDoubleOrNone()
+            requireWork(hi?.isFinite() == Some(true) && lo!! <= hi!!, "请按从小到大指定 value、second")
+        }
+    } else if (kind in ["top10", "bottom10"]) {
+        if (first == "") first = "10"
+        val n = first.toLongOrNone() ?: 0L
+        requireWork(n > 0L && n <= 1000L && (second == "" || second == "percent"), "请核对排名阈值")
+    } else if (kind in
+        [
+            "equal",
+            "notEqual",
+            "containsText",
+            "notContainsText",
+            "beginsWith",
+            "endsWith",
+            "expression"
+        ]
+    ) {
+        if (kind == "expression" && first.startsWith('=')) first = first.substring(1L).trim()
+        requireWork(first != "" && first.byteLength <= 8192L, "请核对条件值")
+        if (kind in
+            ["equal", "notEqual"] &&
+            first.toDoubleOrNone()?.isFinite() !=
+            Some(true) &&
+            !first.startsWith('"')
+        )
+            first = "\"" + first.replace("\"", "\"\"") + "\""
+    } else
+        requireWork(
+            kind in
+                [
+                    "containsErrors",
+                    "notContainsErrors",
+                    "duplicateValues",
+                    "uniqueValues",
+                    "aboveAverage",
+                    "belowAverage",
+                    "dataBar",
+                    "colorScale",
+                    "iconSet"
+                ],
+            "无效的条件格式"
+        )
+    val icons = if (kind == "iconSet") {
+        val set = op["iconSet"]?.asString() ?: "3Arrows"
+        requireWork(
+            set in
+                [
+                    "3Arrows",
+                    "3ArrowsGray",
+                    "3Flags",
+                    "3TrafficLights1",
+                    "3TrafficLights2",
+                    "3Signs",
+                    "3Symbols",
+                    "3Symbols2",
+                    "4Arrows",
+                    "4ArrowsGray",
+                    "4RedToBlack",
+                    "4Rating",
+                    "4TrafficLights",
+                    "5Arrows",
+                    "5ArrowsGray",
+                    "5Rating",
+                    "5Quarters"
+                ],
+            "图标集无效"
+        )
+        Some(XlsxIcons(set, reverse = op.aiBool("reverse"), hideValue = op.aiBool("hideValue")))
+    } else
+        None
+    val color = if (kind == "colorScale")
+        "54BA88"
+    else if (kind == "dataBar") "85B4F5" else "FFC7CE"
+    return XlsxRule(
+        workbookArea(op.aiString("range")), kind, first, second,
+        op.workbookColor("color", color), op.workbookColor("low", "FFF2CC"),
+        op.workbookColor("fontColor", ""), op.aiBool("bold"), op.aiBool("stopIfTrue"), icons
+    )
+}
+
+private fun workbookRules(sheet: XlsxSheet, op: JsonValue): Array<XlsxRule> {
+    val result = ArrayList<XlsxRule>()
+    val remove = op.aiString("op") == "delete_rule"
+    if (remove) op.workbookFields(["rule"])
+    val index = if (remove || op.containsKey("rule"))
+        op.workbookIndex("rule", sheet.rules.size)
+    else
+        sheet.rules.size
+    for (i in 0L..<sheet.rules.size) {
+        if (i != index) result.add(sheet.rules[i]) else if (!remove) result.add(workbookRule(op))
+    }
+    if (index == sheet.rules.size) result.add(workbookRule(op))
+    return result.toArray()
+}
+
+internal fun workbookLayoutEdit(book: XlsxWorkbook, sheet: XlsxSheet, op: JsonValue): XlsxSheet {
+    val name = op.aiString("op")
+    fun area(): XlsxMerge = workbookArea(op.aiString("range"))
+    fun merges(): Array<XlsxMerge> {
+        op.workbookFields(["range"])
+        return workbookMerges(sheet, area(), name == "merge")
+    }
+    return when (name) {
+        case "rows" -> sheet.{rows: workbookRowsEdit(sheet, area(), op)}
+        case "columns" -> sheet.{columns: workbookColumnsEdit(sheet, area(), op)}
+        case "merge" -> sheet.{merges: merges()}
+        case "unmerge" -> sheet.{merges: merges()}
+        case "note" -> sheet.{notes: workbookNotes(sheet, op)}
+
+        case "freeze" -> {
+            op.workbookFields(["frozenRows", "frozenColumns"])
+            requireWork(op.containsKey("frozenRows") || op.containsKey("frozenColumns"), "请指定冻结行列数")
+            val r = op["frozenRows"]?.asLong() ?: sheet.frozenRows
+            val c = op["frozenColumns"]?.asLong() ?: sheet.frozenColumns
+            requireWork(r >= 0L && r < workbookRows && c >= 0L && c < workbookColumns, "冻结窗格越界")
+            sheet.{frozenRows: r, frozenColumns: c}
+        }
+
+        case "filter" -> {
+            op.workbookFields(["range", "column", "kind", "value"])
+            val box = area()
+            val column = if (op.containsKey("column"))
+                op.workbookIndex("column", workbookColumns)
+            else
+                box.column
+            val kind = op["kind"]?.asString() ?: "value"
+            requireWork(
+                kind in ["value", "values", "compare", "date", "fill", "font", "icon", "remove"],
+                "筛选类型无效"
+            )
+            requireWork(column >= box.column && column <= box.lastColumn, "筛选列超出区域")
+            editXlsxFilter(
+                sheet, box, column, kind, if (kind == "remove") "" else op.workbookValue(),
+                book.styles, book.date1904
+            )
+        }
+
+        case "clear_filter" -> {
+            op.workbookFields([])
+            clearXlsxFilter(sheet)
+        }
+
+        case "rule" -> sheet.{rules: workbookRules(sheet, op)}
+        case "delete_rule" -> sheet.{rules: workbookRules(sheet, op)}
+
+        else -> {
+            requireWork(name == "validation" || name == "clear_validation", "未知的工作簿操作 " + name)
+            val box = area()
+            sheet.{
+                validations: editXlsxValidation(
+                    sheet.validations, box, workbookValidation(box, op),
+                    book.date1904
+                )
+            }
+        }
+    }
+}

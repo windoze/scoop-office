@@ -1,0 +1,344 @@
+package scoop.office.app
+
+import scoop.collections.*
+import scoop.document.editor.*
+import scoop.json.*
+import scoop.text.*
+import scoop.text.layout.*
+
+internal val wordTableCommands = ["插入表格", "上方插行", "下方插行", "删除行", "左侧插列", "右侧插列", "删除列", "删除表格"]
+
+internal val wordOperations = [
+    "append",
+    "before",
+    "after",
+    "replace",
+    "replace_text",
+    "replace_all",
+    "delete",
+    "insert",
+    "move",
+    "copy",
+    "format",
+    "comment",
+    "formula",
+    "table",
+    "command",
+    "restore",
+    "cell",
+    "note",
+    "change",
+    "object",
+    "textbox",
+    "picture",
+    "paper",
+    "style",
+    "numbering",
+    "chapter"
+]
+
+internal val wordBoxFields = ["page", "x", "y", "width", "height", "foreground", "anchored", "wrap"]
+
+internal val wordRangeFields = [
+    "paragraph",
+    "through",
+    "quote",
+    "occurrence",
+    "start",
+    "end",
+    "column"
+]
+
+// A schema describes the union of fields. Validate the narrower per-operation
+// vocabulary before selecting a range so a misspelled target never broadens it.
+internal fun wordValidateOperation(op: JsonValue) {
+    val name = op.aiString("op")
+    requireWork(wordOperations.contains(name), "请按 doc_edit 的 op 枚举选择操作")
+    val common = when (name) {
+        case "append" -> ["text"]
+        case "before" -> ["paragraph", "text"]
+        case "after" -> ["paragraph", "through", "text"]
+        case "replace" -> ["paragraph", "through", "text"]
+        case "replace_all" -> ["quote", "text", "exact_case", "whole"]
+        case "move" -> ["paragraph", "through", "destination"]
+        case "copy" -> ["paragraph", "through", "destination"]
+        case "chapter" -> ["paragraph", "destination", "action"]
+        case "table" -> ["paragraph", "text"]
+        case "restore" -> ["text"]
+        case "cell" -> ["paragraph", "column", "text"]
+        case "note" -> ["note", "action", "text"]
+        case "change" -> ["change", "action"]
+        case "paper" ->
+            [
+                "width",
+                "height",
+                "left",
+                "right",
+                "top",
+                "bottom",
+                "columns",
+                "gap",
+                "contents",
+                "header",
+                "footer"
+            ]
+        case "style" -> ["style", "settings", "action"]
+        case "numbering" -> ["level", "settings"]
+        case "object" -> ["object", "action", "text", "crop"]
+        case "picture" ->
+            ["image", "text", "width", "height", "anchored", "x", "y", "foreground", "wrap"]
+        case "format" -> ["style", "command", "page", "text"]
+        case "command" -> ["style", "command", "page", "text"]
+        case "delete" -> ["op"]
+        else -> ["text"]
+    }
+    val range = [
+        "replace_text",
+        "delete",
+        "insert",
+        "comment",
+        "formula",
+        "textbox",
+        "picture",
+        "style",
+        "numbering",
+        "object",
+        "format",
+        "command"
+    ]
+        .contains(name)
+    val formatting = name == "format" || name == "command"
+    val box = name == "textbox" || name == "object"
+    for (k in op.keys()) {
+        if (k == "op" || common.contains(k) || (range && wordRangeFields.contains(k))) continue
+        if (formatting && (wordFaceFields.contains(k) || wordParagraphFields.contains(k))) continue
+        if (box && wordBoxFields.contains(k)) continue
+        throw IllegalArgumentException(Some(name + " 不支持参数 " + k))
+    }
+    if (op.containsKey("quote")) requireWork(op.aiString("quote") != "", "quote 不能为空")
+    requireWork(!op.containsKey("occurrence") || op.containsKey("quote"), "occurrence 需要 quote")
+    requireWork(op.containsKey("start") == op.containsKey("end"), "请同时提供 start 和 end")
+    if (name == "replace_text")
+        requireWork(op.containsKey("quote") || op.containsKey("start"), "请提供 quote 或段内 start、end")
+    if (name == "cell") requireWork(op.containsKey("column"), "请提供单元格列号 column")
+    if (name == "object" && op.aiString("action") == "delete")
+        op.aiFields(["op", "object", "action"])
+    if (name == "object" && op.aiString("object").startsWith("i")) {
+        if (op.aiString("action") == "copy") {
+            op
+                .aiFields(
+                    [
+                        "op",
+                        "object",
+                        "action",
+                        "paragraph",
+                        "through",
+                        "quote",
+                        "occurrence",
+                        "start",
+                        "end",
+                        "column"
+                    ]
+                )
+            requireWork(op.containsKey("paragraph"), "请提供内嵌对象的复制目标段 paragraph")
+        } else
+            op.aiFields(["op", "object", "action", "text", "width", "height", "crop"])
+    }
+    if (op.containsKey("command"))
+        requireWork(partnerCommands.contains(op.aiString("command")), "请从白名单选择准确命令")
+    if (formatting &&
+        op.containsKey("command") &&
+        (op.wordHas(wordFaceFields) || op.wordHas(wordParagraphFields) || op.containsKey("style"))
+    )
+        requireWork(wordFormatCommands.contains(op.aiString("command")), "插入、删除或审阅命令请与格式操作分步执行")
+}
+
+internal struct WordTarget(val from: Long, val end: Long, val block: ByteRange, val span: ByteRange)
+
+private fun wordPoint(index: TextIndex, row: ByteRange, offset: Long): Long {
+    val start = index.scalarAt(row.start)
+    requireWork(offset >= 0L && offset <= index.scalarAt(row.end) - start, "段内字符偏移超出范围")
+    val pos = index.byteAt(start + offset)
+    requireWork(index.isGrapheme(pos), "位置会拆开组合字符或表情，请调整偏移")
+    return pos
+}
+
+internal fun wordTarget(e: Editor, rows: Array<ByteRange>, op: JsonValue): WordTarget {
+    val doc = e.doc
+    val name = op.aiString("op")
+    if (name == "note" || name == "change" || (name == "object" && !op.containsKey("paragraph"))) {
+        val span = if (name == "note")
+            doc.notes[op.wordIndex("note", 0L, 1L, doc.notes.size) - 1L].range
+        else if (name == "change")
+            doc.changes[op.wordIndex("change", 0L, 1L, doc.changes.size) - 1L].range
+        else
+            wordObjectSpan(doc, op.aiString("object"))
+        val a = blockAt(rows, span.start)
+        val b = blockAt(rows, span.end)
+        return WordTarget(a + 1L, b + 1L, ByteRange(rows[a].start, rows[b].end), span)
+    }
+    val global = name ==
+        "restore" ||
+        name ==
+        "paper" ||
+        name ==
+        "replace_all" ||
+        (
+            name ==
+                "style" &&
+                (op.aiString("action") == "delete" || op.aiString("action") == "save")
+        ) ||
+        (name == "textbox" && !op.aiBool("anchored"))
+    val fallback = if (name == "append" || name == "table") rows.size else if (global) 1L else 0L
+    val from = op.wordIndex("paragraph", fallback, 1L, rows.size)
+    val end = op
+        .wordIndex(
+            "through",
+            if (name == "restore" || name == "replace_all") rows.size else from,
+            from,
+            rows.size
+        )
+    val block = ByteRange(rows[from - 1L].start, rows[end - 1L].end)
+    var span = block
+    if (op.containsKey("column")) {
+        requireWork(from == end && doc.formats[from - 1L].table, "column 需要单个表格段落")
+        val cells = doc.cellsIn(block)
+        val j = op.wordIndex("column", 0L, 1L, cells.size) - 1L
+        span = cells[j]
+        val meta = doc.formats[from - 1L].row
+        requireWork(
+            meta?.first == None || (j < meta!!.cells.size && meta!!.cells[j].merge != "continue"),
+            "请编辑合并单元格的起始格"
+        )
+    }
+    if (op.containsKey("start")) {
+        val a = wordPoint(doc.input.index, rows[from - 1L], op.aiLong("start"))
+        val b = wordPoint(doc.input.index, rows[end - 1L], op.aiLong("end"))
+        requireWork(span.start <= a && a <= b && b <= span.end, "起止偏移越界或顺序错误")
+        span = ByteRange(a, b)
+    }
+    if (name != "replace_all" && op.containsKey("quote")) {
+        val quote = op.aiString("quote")
+        val requested = if (op.containsKey("occurrence")) op.wordIndex("occurrence", 0L) else 0L
+        var found: ByteRange? = None
+        var n = 0L
+        for (r in e.matches(quote)) {
+            if (r.start < span.start || r.end > span.end) continue
+            n += 1L
+            if (requested > 0L && n != requested) continue
+            requireWork(found == None, "原句出现多次，请提供 occurrence 或段内 start、end")
+            found = Some(r)
+        }
+        span = found ?: throw IllegalArgumentException(Some("没有找到 quote，请重读原文或核对 occurrence"))
+    }
+    return WordTarget(from, end, block, span)
+}
+
+// Keep common edges untouched so existing style runs, annotations and named
+// character styles on unchanged words survive a whole paragraph rewrite.
+internal fun wordReplace(e: Editor, target: ByteRange, text: String) {
+    val doc = e.doc
+    val index = doc.input.index
+    val source = index.slice(target)
+    requireWork(!source.contains('\u{fffc}'), "范围包含内嵌对象，请分段改写或用 object 精确处理")
+    if (source == text) return
+    if (target.start == target.end || text == "") {
+        e.type(text)
+        return
+    }
+    val old = source.toMutableCharArray()
+    val fresh = text.toMutableCharArray()
+    val inserted = TextIndex(text)
+    val base = index.scalarAt(target.start)
+    var left = 0L
+    while (left < old.size && left < fresh.size && old[left] == fresh[left])
+        left += 1L
+    while (
+        left >
+            0L &&
+            (
+                !index.isGrapheme(index.byteAt(base + left)) ||
+                    !inserted.isGrapheme(inserted.byteAt(left))
+            )
+    )
+        left -= 1L
+    var right = 0L
+    while (
+        right <
+            old.size -
+            left &&
+            right <
+            fresh.size -
+            left &&
+            old[old.size - right - 1L] ==
+            fresh[fresh.size - right - 1L]
+    )
+        right += 1L
+    while (
+        right >
+            0L &&
+            (
+                !index.isGrapheme(index.byteAt(base + old.size - right)) ||
+                    !inserted.isGrapheme(inserted.byteAt(fresh.size - right))
+            )
+    )
+        right -= 1L
+    val cut = ByteRange(index.byteAt(base + left), index.byteAt(base + old.size - right))
+    e.select(cut)
+    val value = text.substring(left, fresh.size - right)
+    // A character-for-character correction can carry all direct and named
+    // runs across UTF-8 width changes. Never duplicate attached annotations.
+    if (old.size ==
+        fresh.size &&
+        !source.contains('\n') &&
+        !text.contains('\n') &&
+        !source.contains('\t') &&
+        !text.contains('\t')
+    ) {
+        val clip = e.copy()
+        val original = clip.input
+        if (original.runs.size > 1L || clip.characters.size > 0L) {
+            val next = TextIndex(value)
+            fun remap(r: ByteRange): ByteRange = ByteRange(
+                next.byteAt(original.index.scalarAt(r.start)),
+                next.byteAt(original.index.scalarAt(r.end))
+            )
+            val runs = Array<StyleRun>(original.runs.size) { i ->
+                val item = original.runs[i]
+                item.{range: remap(item.range)}
+            }
+            val names = Array<CharacterRange>(clip.characters.size) { i ->
+                val c = clip.characters[i]
+                c.{range: remap(c.range)}
+            }
+            val input = resolvedParagraph(
+                original.stamp,
+                value,
+                original.base,
+                runs,
+                style = original.style
+            )
+            e
+                .paste(
+                    clip.{
+                        input: input,
+                        characters: names,
+                        notes: [],
+                        paper: clip.paper.{objects: []}
+                    }
+                )
+            return
+        }
+    }
+    e.type(value)
+}
+
+internal fun wordGuardGrid(doc: Story, target: WordTarget, text: String) {
+    for (i in target.from - 1L..<target.end) {
+        if (!doc.formats[i].table) continue
+        requireWork(target.from == target.end && !text.contains('\n'), "请用 cell 编辑单元格，或用表格命令改行列")
+        for (cell in doc.cellsIn(target.block))
+            if (target.span.start >= cell.start && target.span.end <= cell.end) return
+        throw IllegalArgumentException(Some("请保留表格分隔，用 cell 编辑单个单元格"))
+    }
+}

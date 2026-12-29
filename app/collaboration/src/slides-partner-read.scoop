@@ -1,0 +1,636 @@
+package scoop.office.app
+
+import scoop.json.*
+import scoop.office.pptx.*
+import scoop.office.editing.*
+import scoop.text.*
+
+// Numbering is one-based in the assistant protocol, except character offsets and
+// the native DrawingML placeholderIndex. Stable shape IDs are scoped to a tree.
+private struct SlideWindow(val from: Long, val count: Long, val offset: Long) {
+    fun end(size: Long): Long = workMin(size, workMin(from, size) + count)
+    fun limit(size: Long): Long = if (size <= 1L) 6000L else workMax(160L, 6000L / count)
+}
+
+private fun JsonObjectBuilder.records(
+    key: String,
+    window: SlideWindow,
+    size: Long,
+    show: (Long) -> JsonValue
+) {
+    val until = window.end(size)
+    add(
+        key,
+        jsonArray {
+            for (i in window.from..<until)
+                add(show(i))
+        }
+    )
+    add("recordCount", aiNumber(size))
+    if (until < size) {
+        add("next_from", aiNumber(until + 1L))
+        add("next", aiNumber(until + 1L))
+    }
+}
+
+private fun JsonObjectBuilder.excerpt(
+    value: String,
+    offset: Long,
+    limit: Long,
+    key: String = "text"
+) {
+    val part = shortPart(value, offset, limit)
+    add(key, aiText(part))
+    if (offset + part.charLength < value.charLength)
+        add("next_offset", aiNumber(offset + part.charLength))
+}
+
+private fun JsonObjectBuilder.slideFont(font: PptxFont) {
+    add("font", aiText(font.family))
+    add("fontSize", JsonValue.fromDouble(font.size))
+    add("color", aiText(font.color))
+    add("bold", aiFlag(font.bold))
+    add("italic", aiFlag(font.italic))
+    add("underline", aiFlag(font.underline))
+}
+
+private fun JsonObjectBuilder.slideFrame(x: Double, y: Double, w: Double, h: Double) {
+    add("x", JsonValue.fromDouble(x))
+    add("y", JsonValue.fromDouble(y))
+    add("width", JsonValue.fromDouble(w))
+    add("height", JsonValue.fromDouble(h))
+}
+
+private fun shapePreview(ref: SlideObjectRef, offset: Long, limit: Long): JsonValue {
+    val s = ref.item
+    return jsonObject {
+        add("shapeId", aiNumber(s.id))
+        if (ref.parent == 0L)
+            add("shape", aiNumber(ref.index + 1L))
+        else {
+            add("groupId", aiNumber(ref.parent))
+            add("member", aiNumber(ref.index + 1L))
+        }
+        add("name", aiText(s.name))
+        add("kind", aiText(s.kind))
+        if (s.description != "") add("description", aiText(s.description))
+        excerpt(slideObjectText(s), offset, limit)
+        slideFrame(s.x, s.y, s.width, s.height)
+        add("rotation", JsonValue.fromDouble(s.rotation))
+        add("flipX", aiFlag(s.flipX))
+        add("flipY", aiFlag(s.flipY))
+        add("hidden", aiFlag(s.hidden))
+        add("fill", aiText(s.fill))
+        add("stroke", aiText(s.stroke))
+        if (s.placeholder != "") {
+            add("placeholder", aiText(s.placeholder))
+            add("placeholderIndex", aiNumber(s.placeholderIndex))
+            add("inherited", aiFlag(s.inherited))
+        }
+        if (pptxCanEditLabel(s)) {
+            slideFont(s.font)
+            add("align", aiText(s.align))
+            if (s.kind != "table") add("paragraphCount", aiNumber(pptxParagraphs(s).size))
+        }
+        if (s.kind == "group") {
+            val v = s.viewport
+            add("children", aiNumber(s.children.size))
+            add("viewport", jsonObject { slideFrame(v.x, v.y, v.width, v.height) })
+        }
+        if (s.kind == "picture") {
+            add("mime", aiText(s.mime))
+            add("bytes", aiNumber(s.image.size))
+        }
+        if (s.kind == "table") {
+            val grid = pptxTable(s)
+            add("rows", aiNumber(grid.heights.size))
+            add("columns", aiNumber(grid.widths.size))
+        }
+        when (s.chart) {
+            case Some(val chart) -> {
+                add("title", aiText(chart.title))
+                add("chartKind", aiText(chart.kind))
+                add("seriesCount", aiNumber(chart.series.size))
+            }
+
+            case None -> Unit
+        }
+        when (s.embedded) {
+            case Some(val obj) ->
+                add(
+                    "embedded",
+                    jsonObject {
+                        add("kind", aiText(obj.kind))
+                        add("name", aiText(obj.name))
+                        add("mime", aiText(obj.mime))
+                        add("bytes", aiNumber(obj.data.size))
+                        add("program", aiText(obj.program))
+                    }
+                )
+            case None -> Unit
+        }
+    }
+}
+
+private fun JsonObjectBuilder.slideOutline(page: PptxSlide, index: Long) {
+    add("slide", aiNumber(index + 1L))
+    add("slideId", aiNumber(page.id))
+    add("hidden", aiFlag(page.hidden))
+    add("layout", aiText(page.layout))
+    add("layoutName", aiText(page.layoutName))
+    add("layoutId", aiNumber(page.layoutId))
+    add("section", aiText(page.section.id))
+    add("sectionName", aiText(page.section.name))
+    add("objectCount", aiNumber(page.shapes.size))
+}
+
+internal fun slideTitle(page: PptxSlide): String {
+    if (page.name != "") return page.name
+    var first = ""
+    for (s in page.shapes) {
+        if (s.text == "") continue
+        if (s.placeholder == "title" || s.placeholder == "ctrTitle") return s.text
+        if (first == "") first = s.text
+    }
+    return first
+}
+
+private fun outlineItem(page: PptxSlide, index: Long): JsonValue = jsonObject {
+    slideOutline(page, index)
+    add("title", aiText(shortPart(slideTitle(page), 0L, 120L)))
+    add("notesLength", aiNumber(page.notes.charLength))
+    add("animations", aiNumber(page.animations.size))
+}
+
+private fun slideTheme(deck: PptxPresentation): JsonValue = jsonObject {
+    val theme = deck.theme
+    add("name", aiText(theme.name))
+    add("heading", aiText(theme.heading))
+    add("body", aiText(theme.body))
+    add(
+        "colors",
+        jsonArray {
+            for (c in theme.colors)
+                add(aiText(c))
+        }
+    )
+    add(
+        "presets",
+        jsonArray {
+            for (name in officeSlideThemes)
+                add(aiText(name))
+        }
+    )
+    add(
+        "layouts",
+        jsonArray {
+            for (kind in officeSlideLayouts)
+                add(
+                    jsonObject {
+                        add("layout", aiText(kind))
+                        add("name", aiText(officeSlideLayoutName(kind)))
+                    }
+                )
+        }
+    )
+}
+
+private fun JsonObjectBuilder.backgroundPicture(picture: PptxBackground) {
+    if (picture.bytes.size > 0L)
+        add(
+            "backgroundImage",
+            jsonObject {
+                add("mime", aiText(picture.mime))
+                add("bytes", aiNumber(picture.bytes.size))
+            }
+        )
+}
+
+private fun templatePreview(t: PptxTemplate): JsonValue = jsonObject {
+    add("templateId", aiNumber(t.id))
+    add("kind", aiText(t.kind))
+    add("name", aiText(t.name))
+    add("parent", aiNumber(t.parent))
+    add("layout", aiText(t.layout))
+    add("background", aiText(t.background))
+    backgroundPicture(t.picture)
+    add("showMaster", aiFlag(t.showMaster))
+    add("showNumber", aiFlag(t.showNumber))
+    add("objectCount", aiNumber(t.shapes.size))
+}
+
+private fun JsonObjectBuilder.pageInfo(
+    deck: PptxPresentation,
+    index: Long,
+    window: SlideWindow,
+    notesOnly: Boolean
+) {
+    val page = deck.slides[index]
+    slideOutline(page, index)
+    add("name", aiText(page.name))
+    excerpt(
+        page.notes,
+        if (notesOnly) window.offset else 0L,
+        if (notesOnly) 6000L else 900L,
+        "notes"
+    )
+    add("showMaster", aiFlag(page.showMaster))
+    add("background", aiText(page.background))
+    add("inheritBackground", aiFlag(page.inheritBackground))
+    backgroundPicture(pptxBackgroundImage(deck, page))
+    add("animationCount", aiNumber(page.animations.size))
+    val t = page.transition
+    add(
+        "transition",
+        jsonObject {
+            add("effect", aiText(t.effect))
+            add("direction", aiText(t.direction))
+            add("duration", aiNumber(t.duration))
+            add("advance", aiNumber(t.advance))
+            add("click", aiFlag(t.click))
+        }
+    )
+}
+
+private fun JsonObjectBuilder.timeline(page: PptxSlide, window: SlideWindow) {
+    val cues = pptxTimeline(page)
+    records("animations", window, cues.size) { i ->
+        val cue = cues[i]
+        val a = cue.animation
+        jsonObject {
+            add("animation", aiNumber(i + 1L))
+            add("shapeId", aiNumber(a.target))
+            add("effect", aiText(a.effect))
+            add("trigger", aiText(a.trigger))
+            add("duration", aiNumber(a.duration))
+            add("delay", aiNumber(a.delay))
+            add("exit", aiFlag(a.exit))
+            add("group", aiNumber(cue.group))
+            add("start", aiNumber(cue.start))
+            add("end", aiNumber(cue.end))
+        }
+    }
+}
+
+private fun JsonObjectBuilder.tableRecords(s: PptxShape, window: SlideWindow, args: JsonValue) {
+    requireWork(s.kind == "table", "请指定表格")
+    val grid = pptxTable(s)
+    val h = grid.heights.size
+    val w = grid.widths.size
+    add("rows", aiNumber(h))
+    add("columns", aiNumber(w))
+    add("styleId", aiText(grid.styleId))
+    add("accent", aiText(grid.accent))
+    add("firstRow", aiFlag(grid.firstRow))
+    add("lastRow", aiFlag(grid.lastRow))
+    add("firstCol", aiFlag(grid.firstCol))
+    add("lastCol", aiFlag(grid.lastCol))
+    add("bandRow", aiFlag(grid.bandRow))
+    add("bandCol", aiFlag(grid.bandCol))
+    val row = if (args.containsKey("row")) slideIndex(args.aiLong("row"), h) else -1L
+    val col = if (args.containsKey("column")) slideIndex(args.aiLong("column"), w) else -1L
+    val width = if (col < 0L) w else 1L
+    val size = (if (row < 0L) h else 1L) * width
+    val lines = s.text.split('\n')
+    records("cells", window, size) { i ->
+        val r = if (row < 0L) i / width else row
+        val c = if (col < 0L) i % width else col
+        val values = lines[r].split('\t')
+        val cell = grid.cells[r * w + c]
+        val plain = if (c < values.size) values[c] else ""
+        val rich = pptxText(cell.paragraphs)
+        val content = if (rich.replace("\n", " ").replace("\t", " ") == plain) rich else plain
+        jsonObject {
+            add("row", aiNumber(r + 1L))
+            add("column", aiNumber(c + 1L))
+            excerpt(content, window.offset, window.limit(size))
+            add("rows", aiNumber(cell.rows))
+            add("columns", aiNumber(cell.columns))
+            add("covered", aiFlag(cell.horizontal || cell.vertical))
+            add("width", JsonValue.fromDouble(grid.widths[c]))
+            add("height", JsonValue.fromDouble(grid.heights[r]))
+            add("fill", aiText(cell.fill))
+            add("stroke", aiText(cell.stroke))
+            add("weight", JsonValue.fromDouble(cell.weight))
+            add("align", aiText(cell.align))
+            add("anchor", aiText(cell.anchor))
+            add(
+                "margins",
+                jsonArray {
+                    for (n in cell.margins)
+                        add(JsonValue.fromDouble(n))
+                }
+            )
+            add(
+                "borders",
+                jsonArray {
+                    for (v in cell.borders)
+                        add(aiText(v))
+                }
+            )
+            add(
+                "weights",
+                jsonArray {
+                    for (v in cell.weights)
+                        add(JsonValue.fromDouble(v))
+                }
+            )
+            if (cell.paragraphs.size > 0L && cell.paragraphs[0L].runs.size > 0L)
+                slideFont(cell.paragraphs[0L].runs[0L].font)
+        }
+    }
+}
+
+private fun JsonObjectBuilder.chartRecords(s: PptxShape, window: SlideWindow, args: JsonValue) {
+    val chart = s.chart ?: throw IllegalArgumentException(Some("请指定图表"))
+    add("title", aiText(chart.title))
+    add("chartKind", aiText(chart.kind))
+    add("grouping", aiText(chart.grouping))
+    add("legend", aiFlag(chart.legend))
+    add("legendPosition", aiText(chart.legendPosition))
+    add("dataLabels", aiFlag(chart.dataLabels))
+    add("xTitle", aiText(chart.xTitle))
+    add("yTitle", aiText(chart.yTitle))
+    if (args.containsKey("series")) {
+        val s = chart.series[slideIndex(args.aiLong("series"), chart.series.size)]
+        val size = workMax(s.values.size, s.labels.size)
+        records("points", window, size) { i ->
+            jsonObject {
+                add("point", aiNumber(i + 1L))
+                if (i < s.labels.size)
+                    excerpt(s.labels[i], window.offset, window.limit(size), "label")
+                if (i < s.values.size) add("value", aiText(s.values[i]))
+            }
+        }
+    } else {
+        records("series", window, chart.series.size) { i ->
+            val series = chart.series[i]
+            jsonObject {
+                add("series", aiNumber(i + 1L))
+                add("name", aiText(series.name))
+                add("points", aiNumber(series.values.size))
+                add("color", aiText(series.color))
+                add("secondary", aiFlag(series.secondary))
+                add("trendline", aiText(series.trendline))
+                add("period", aiNumber(series.period))
+                add("order", aiNumber(series.order))
+            }
+        }
+    }
+}
+
+internal fun slideCellLabel(s: PptxShape, row: Long, column: Long): PptxShape {
+    for (box in pptxTableBoxes(s)) {
+        if (box.row == row && box.column == column)
+            return PptxShape(
+                box.text,
+                font = box.font,
+                align = box.cell.align,
+                paragraphs = box.cell.paragraphs
+            )
+    }
+    throw IllegalArgumentException(Some("请指定存在的表格单元格，合并区域请用左上角"))
+}
+
+private fun JsonObjectBuilder.runRecords(item: PptxShape, window: SlideWindow, args: JsonValue) {
+    requireWork(pptxCanEditLabel(item), "对象没有可编辑文字")
+    val label = if (item.kind == "table")
+        slideCellLabel(item, args.aiLong("row") - 1L, args.aiLong("column") - 1L)
+    else
+        item
+    val ps = pptxParagraphs(label)
+    val p = if (args.containsKey("paragraph"))
+        slideIndex(args.aiLong("paragraph"), ps.size)
+    else
+        -1L
+    requireWork(!args.containsKey("run") || p >= 0L, "请同时指定 paragraph")
+    val run = if (args.containsKey("run")) slideIndex(args.aiLong("run"), ps[p].runs.size) else -1L
+    add("paragraphCount", aiNumber(ps.size))
+    if (p < 0L) {
+        records("paragraphs", window, ps.size) { i ->
+            val line = ps[i]
+            jsonObject {
+                add("paragraph", aiNumber(i + 1L))
+                add("align", aiText(line.align))
+                add("level", aiNumber(line.level))
+                add("bullet", aiText(line.bullet))
+                add("runCount", aiNumber(line.runs.size))
+                excerpt(pptxText([line]), window.offset, window.limit(ps.size))
+            }
+        }
+    } else {
+        val line = ps[p]
+        add("paragraph", aiNumber(p + 1L))
+        add("align", aiText(line.align))
+        add("level", aiNumber(line.level))
+        add("bullet", aiText(line.bullet))
+        val size = if (run < 0L) line.runs.size else 1L
+        records("runs", window, size) { i ->
+            val j = if (run < 0L) i else run
+            val span = line.runs[j]
+            jsonObject {
+                add("run", aiNumber(j + 1L))
+                excerpt(span.text, window.offset, window.limit(size))
+                slideFont(span.font)
+                add("hyperlink", aiText(span.hyperlink))
+                add("field", aiText(span.field))
+                add("fieldId", aiText(span.fieldId))
+            }
+        }
+    }
+}
+
+private class SlideSearch(
+    private val deck: PptxPresentation,
+    private val term: String,
+    private val window: SlideWindow
+) {
+    val hits = ArrayList<JsonValue>()
+    var found = 0L
+    fun match(i: Long, id: Long, key: String, value: String) {
+        val at = value.indexOf(term)
+        if (at < 0L) return
+        found += 1L
+        if (found <= window.from || found - window.from > window.count) return
+        val pos = workMax(0L, at - 60L)
+        val pageId = deck.slides[i].id
+        hits
+            .add(
+                jsonObject {
+                    add("slide", aiNumber(i + 1L))
+                    add("slideId", aiNumber(pageId))
+                    if (id > 0L) add("shapeId", aiNumber(id))
+                    add("field", aiText(key))
+                    add("offset", aiNumber(at))
+                    add("snippet", aiText(shortPart(value, pos, 200L)))
+                }
+            )
+    }
+    fun tree(i: Long, items: Array<PptxShape>) {
+        for (s in items) {
+            match(i, s.id, "name", s.name)
+            match(i, s.id, "description", s.description)
+            match(i, s.id, "text", slideObjectText(s))
+            if (s.chart?.kind != None) match(i, s.id, "title", s.chart!!.title)
+            if (s.children.size > 0L) tree(i, s.children)
+        }
+    }
+}
+
+private fun JsonObjectBuilder.searchSlides(
+    deck: PptxPresentation,
+    window: SlideWindow,
+    index: Long,
+    args: JsonValue
+) {
+    val term = args.aiString("find")
+    requireWork(term != "", "请用 find 指定检索文字")
+    val result = SlideSearch(deck, term, window)
+    for (i in 0L..<deck.slides.size) {
+        if (args.slideHas(slideTargetKeys) && index != i) continue
+        val page = deck.slides[i]
+        result.match(i, 0L, "name", page.name)
+        result.match(i, 0L, "sectionName", page.section.name)
+        result.match(i, 0L, "notes", page.notes)
+        result.tree(i, page.shapes)
+    }
+    add("matches", JsonValue.fromArray(result.hits))
+    add("recordCount", aiNumber(result.found))
+    if (result.found > window.from && result.found - window.from > result.hits.size)
+        add("next_from", aiNumber(window.from + result.hits.size + 1L))
+}
+
+private fun JsonObjectBuilder.readSlideObjects(
+    deck: PptxPresentation,
+    index: Long,
+    at: OfficePosition,
+    args: JsonValue,
+    view: String,
+    window: SlideWindow
+) {
+    val scope = slideScope(deck, index, args)
+    val items = scope?.shapes ?: deck.slides[index].shapes
+    if (scope?.id != None) add("template", templatePreview(scope!!))
+    if (view == "selection") {
+        val selected = index ==
+            at.page &&
+            at.column >
+            0L &&
+            at.column <=
+            items.size &&
+            scope?.id ==
+            None
+        add("selected", aiFlag(selected))
+        if (selected)
+            add(
+                "object",
+                shapePreview(
+                    SlideObjectRef(items[at.column - 1L], at.column - 1L),
+                    window.offset,
+                    6000L
+                )
+            )
+        return
+    }
+    if (args.slideHas(slideSingleKeys)) {
+        val ref = slideObject(items, args)
+        val item = ref.item
+        add("object", shapePreview(ref, window.offset, 6000L))
+        when (view) {
+            case "children" -> {
+                requireWork(item.kind == "group", "请选择组合对象")
+                records("objects", window, item.children.size) { i ->
+                    shapePreview(
+                        SlideObjectRef(item.children[i], i, item.id),
+                        window.offset,
+                        window.limit(item.children.size)
+                    )
+                }
+            }
+
+            case "paragraphs" -> runRecords(item, window, args)
+            case "table" -> tableRecords(item, window, args)
+            case "chart" -> chartRecords(item, window, args)
+            else -> Unit
+        }
+    } else {
+        requireWork(view == "overview" || view == "objects", "请用 shape 或 shapeId 指定对象")
+        records("objects", window, items.size) { i ->
+            shapePreview(SlideObjectRef(items[i], i), window.offset, window.limit(items.size))
+        }
+    }
+}
+
+internal fun readPartnerSlides(
+    original: PptxPresentation,
+    at: OfficePosition,
+    args: JsonValue
+): JsonValue {
+    args.aiFields(slidesReadProperties().keys())
+    val deck = identifyPresentation(original)
+    val size = deck.slides.size
+    val index = if (size == 0L && !args.slideHas(slideTargetKeys))
+        -1L
+    else
+        slidePageIndex(deck, args, workMax(0L, workMin(at.page, size - 1L)))
+    val view = args
+        .slideChoice(
+            "view", if (args.containsKey("find")) "search" else "overview",
+            "overview outline search selection objects shape children paragraphs table chart timeline notes templates theme"
+        )
+    val start = args.slideLong("from", 1L)
+    val count = args.slideLong("count", if (view == "outline") 50L else 20L)
+    val offset = args.slideLong("offset", 0L)
+    requireWork(
+        start > 0L && count > 0L && offset >= 0L && offset <= 2147483647L,
+        "from、count 从1开始，offset 从0开始"
+    )
+    val window = SlideWindow(start - 1L, workMin(count, 50L), offset)
+    return jsonObject {
+        add("view", aiText(view))
+        add("total", aiNumber(size))
+        add("width", JsonValue.fromDouble(deck.width))
+        add("height", JsonValue.fromDouble(deck.height))
+        add("notesWidth", JsonValue.fromDouble(deck.notesWidth))
+        add("notesHeight", JsonValue.fromDouble(deck.notesHeight))
+        add("firstNumber", aiNumber(deck.firstNumber))
+        add("templateCount", aiNumber(deck.templates.size))
+        add("theme", slideTheme(deck))
+        if (view == "overview") {
+            add(
+                "outline",
+                jsonArray {
+                    for (i in 0L..<workMin(size, 20L))
+                        add(outlineItem(deck.slides[i], i))
+                }
+            )
+            if (size > 20L) add("outline_next_from", aiNumber(21L))
+        }
+        if (index <
+            0L ||
+            view ==
+            "outline" ||
+            view ==
+            "search" ||
+            view ==
+            "templates" ||
+            view ==
+            "theme"
+        ) {
+            add("slide", aiNumber(index + 1L))
+            if (index >= 0L) add("slideId", aiNumber(deck.slides[index].id))
+            if (view == "outline")
+                records("outline", window, size) { i -> outlineItem(deck.slides[i], i) }
+            if (view == "templates")
+                records("templates", window, deck.templates.size) { i ->
+                    templatePreview(deck.templates[i])
+                }
+            if (view == "search") searchSlides(deck, window, index, args)
+        } else {
+            pageInfo(deck, index, window, view == "notes")
+            if (view == "timeline")
+                timeline(deck.slides[index], window)
+            else if (view != "notes") readSlideObjects(deck, index, at, args, view, window)
+        }
+    }
+}

@@ -50,7 +50,11 @@ def stage(project, pane=None, local_window=None):
         dest = project / name
         if dest.exists():
             shutil.rmtree(dest)
-        if not pane:
+        # The desktop host and the assistant use all three models even in
+        # single-pane tests. Scope the tests, keeping their real dependencies.
+        if pane and name == "src":
+            shutil.copytree(APP / name, dest, ignore=shutil.ignore_patterns("main.scoop"))
+        elif not pane:
             if (APP / name).is_dir():
                 shutil.copytree(APP / name, dest)
         else:
@@ -68,11 +72,12 @@ def stage(project, pane=None, local_window=None):
     shutil.copyfile(ROOT / "app/assistant/client.scoop", project / "src/assistant-client.scoop")
     shutil.copytree(ROOT / "app/collaboration/src", project / "src/collaboration")
     shutil.copyfile(ROOT / "app/collaboration/native.scoop", project / "src/collaboration/clock.scoop")
-    if not pane or pane == "word":
-        shutil.copytree(ROOT / "app/collaboration/tests", project / "tests/collaboration")
-    for part in ("word", "sheet", "slides"):
-        if not pane or pane == part or (pane == "slides" and part == "sheet"):
-            shutil.copytree(ROOT / "app/shared" / part, project / "src/shared" / part)
+    for test in (ROOT / "app/collaboration/tests").glob("*.scoop"):
+        if not pane or pane == ("slides" if test.name.startswith("slides-") else "word"):
+            dest = project / "tests/collaboration"
+            dest.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(test, dest / test.name)
+    shutil.copytree(ROOT / "app/shared", project / "src/shared")
     if pane:
         (project / "src/probe.scoop").write_text("package scoop.office.app\nfun main() {}\n")
     shutil.copyfile(ROOT / "app/graphics/pictures.scoop", project / "src/word-pictures.scoop")

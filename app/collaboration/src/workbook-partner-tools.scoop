@@ -1,0 +1,170 @@
+package scoop.office.app
+
+import scoop.json.*
+
+internal fun workbookReadProperties(): JsonValue = jsonObject {
+    for (key in ["sheet", "from", "count", "offset", "drawing", "series", "style"])
+        add(key, kindOfValue("integer"))
+    for (key in ["view", "sheetName", "range", "find"])
+        add(key, kindOfValue("string"))
+    add("allSheets", kindOfValue("boolean"))
+}
+
+private fun workbookList(item: JsonValue): JsonValue = jsonObject {
+    add("type", aiText("array"))
+    add("items", item)
+}
+
+internal fun workbookOperation(): JsonValue {
+    val s = kindOfValue("string")
+    val n = kindOfValue("integer")
+    val flag = kindOfValue("boolean")
+    return partnerObject(
+        jsonObject {
+            for (
+                key in [
+                    "op",
+                    "sheetName",
+                    "cell",
+                    "range",
+                    "target",
+                    "name",
+                    "kind",
+                    "value",
+                    "second",
+                    "font",
+                    "color",
+                    "background",
+                    "align",
+                    "vertical",
+                    "format",
+                    "left",
+                    "right",
+                    "top",
+                    "bottom",
+                    "leftColor",
+                    "rightColor",
+                    "topColor",
+                    "bottomColor",
+                    "operator",
+                    "prompt",
+                    "promptTitle",
+                    "error",
+                    "errorTitle",
+                    "errorStyle",
+                    "low",
+                    "fontColor",
+                    "iconSet",
+                    "title",
+                    "xTitle",
+                    "yTitle",
+                    "grouping",
+                    "legendPosition",
+                    "trendline",
+                    "operation",
+                    "image"
+                ]
+            )
+                add(key, s)
+            for (
+                key in [
+                    "sheet",
+                    "style",
+                    "to",
+                    "frozenRows",
+                    "frozenColumns",
+                    "indent",
+                    "rotation",
+                    "column",
+                    "rule",
+                    "drawing",
+                    "series",
+                    "order",
+                    "period",
+                    "pivot"
+                ]
+            )
+                add(key, n)
+            for (key in ["size", "width", "height", "offsetX", "offsetY"])
+                add(key, kindOfValue("number"))
+            for (
+                key in [
+                    "bold",
+                    "italic",
+                    "underline",
+                    "strike",
+                    "wrap",
+                    "shrink",
+                    "hidden",
+                    "automatic",
+                    "descending",
+                    "header",
+                    "allowBlank",
+                    "showError",
+                    "showInput",
+                    "hideDropdown",
+                    "stopIfTrue",
+                    "reverse",
+                    "hideValue",
+                    "visible",
+                    "categories",
+                    "legend",
+                    "dataLabels",
+                    "secondary",
+                    "copy"
+                ]
+            )
+                add(key, flag)
+            add("rowFields", workbookList(n))
+            add("columnFields", workbookList(n))
+            add(
+                "measures",
+                workbookList(
+                    partnerObject(
+                        jsonObject {
+                            add("field", n)
+                            add("operation", s)
+                            add("caption", s)
+                        },
+                        ["field"]
+                    )
+                )
+            )
+            add(
+                "slicers",
+                workbookList(
+                    partnerObject(
+                        jsonObject {
+                            add("field", n)
+                            add("selected", workbookList(s))
+                            add("caption", s)
+                        },
+                        ["field", "selected"]
+                    )
+                )
+            )
+        },
+        ["op"]
+    )
+}
+
+internal fun workbookReadHelp(): String =
+    "读取当前工作簿。sheet 从 1 开始，也可传 sheetName。view 默认 cells（非空或带样式的单元格，含显示值、公式和样式号），range 如 B2:E9，默认从活动格起 20 行 10 列。" +
+        "overview 分页列出工作表、已用范围及对象数。find 搜值或公式，allSheets=true 可遍历全簿。" +
+        "还可读 formulas、dependencies（公式引用）、dependents（引用指定 range 的全簿公式）、styles（style 从 0 开始）、rows、columns、merges、filters、validations、rules、notes、links、drawings、series（指定 drawing）、points（指定 drawing 和 series）、pivots。" +
+        "from 从 1 开始，count 为条数。按 next 续读，长内容同时传 offset=next_offset（字符数），分片按顺序拼接。"
+
+internal fun workbookEditHelp(): String =
+    "按顺序原子编辑当前工作簿。sheet 从 1 开始或传 sheetName，同批增删表后建议用名称。range 用 A1:B5，cell 和 target 用单格 A1，编号除 style 外从 1 开始。" +
+        "op 可为 text/number/formula/boolean/blank/keep（cell、字符串 value，公式可带等号，布尔 1/0，可选现有 style，连续写入每格一次）。" +
+        "write_range 从 cell 起粘贴制表符和换行分隔的 value，自动识别公式、日期和数值，字面文本加前导单引号。" +
+        "clear/fill_down/fill_right/sort（首列，可选 header、descending）/merge/unmerge 用 range，copy_range/move_range 加 target。" +
+        "format 在 range 应用 style 或按原样式局部修改 font/size/bold/italic/underline/strike/color/background/align/vertical/wrap/format（数字格式）/indent/shrink/rotation/四边线及颜色，create_style 只创建样式。颜色用六位 RGB。" +
+        "add_sheet/rename_sheet/duplicate_sheet 指定 name，move_sheet 指定 to，delete_sheet，hide_sheet 指定 hidden。insert_rows/delete_rows/insert_columns/delete_columns 用 range 指定行列，move_rows/move_columns 加最终位置 to。" +
+        "rows/columns 用 range 和 height（磅）/automatic 或 width（字符），可设 hidden。freeze 设 frozenRows/frozenColumns。" +
+        "note、link 用 cell 和 value，空串删除。filter 用含标题的 range、绝对 column、kind（value/values/compare/date/fill/font/icon/remove）和 value，clear_filter 清除筛选。" +
+        "validation 用 range、kind（list/whole/decimal/date/time/textLength）、operator、value、second，可设 allowBlank/prompt/error，clear_validation 清除。" +
+        "rule 用 range、kind（如 greaterThan/between/containsText/expression/duplicateValues/dataBar/colorScale/iconSet）、value、second、color 等，可传 rule 编号替换，delete_rule 按编号删除。" +
+        "chart 用 range 和 kind（bar/column/line/pie 等）创建，可设 header/categories/title/legend/dataLabels。image 用 image 内嵌 PNG/JPEG data URL 和 cell 创建。" +
+        "edit_drawing 按 drawing 修改图表或 cell、宽高和偏移（磅），copy=true 复制，delete_drawing 删除。edit_series 按 drawing 和 series 修改 color/secondary/trendline。" +
+        "pivot 用源 range、目标新表 name、相对字段号 rowFields/columnFields、measures[{field,operation,caption}] 和可选 slicers[{field,selected}] 创建透视表。refresh_pivot 按结果表的 pivot 编号刷新，可更新字段和切片器。"

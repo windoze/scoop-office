@@ -53,10 +53,10 @@ export function createAssistant({ call, apply, editor, focus, onOpen, viewVersio
   const empty = $("ai-author-empty");
   const examples = {
     text:[...empty.children].map(item => item.textContent),
-    sheet:["一起编辑工作簿", "可按工作表和单元格范围读取内容，编辑数据和公式。修改会署名，可以撤销。",
-      "检查当前表的计算公式", "为当前表增加一行合计公式", "找出空白或异常的数据"],
-    slide:["一起编辑演示文稿", "可按页查看并调整对象、文字和演讲备注。修改会署名，可以撤销。",
-      "梳理这份演示的结构", "精简当前页的文字", "为当前页撰写演讲备注"]
+    sheet:["一起编辑工作簿", "可查阅整本工作簿和历史版本，调整公式、样式、筛选和图表。修改会署名，可以撤销。",
+      "检查各工作表的公式和引用", "为当前表增加一行合计公式", "冻结首行并突出显示表头"],
+    slide:["一起编辑演示文稿", "可查阅整份演示和历史版本，调整版式、图表、动画和备注。修改会署名，可以撤销。",
+      "梳理这份演示的结构", "对齐当前页的文字框", "为当前页撰写演讲备注"]
   };
   const launcher = location.hostname === "127.0.0.1" &&
     document.querySelector('meta[name="office-model-relay"]')?.content === "v1" ? location.origin : null;

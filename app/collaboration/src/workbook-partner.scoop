@@ -7,117 +7,414 @@ import scoop.office.editing.*
 import scoop.office.xlsx.*
 import scoop.text.*
 
-private fun sheetIndex(book: XlsxWorkbook, at: OfficePosition, data: JsonValue): Long {
-    val page = if (data.containsKey("sheet")) data.aiLong("sheet") - 1L else at.page
-    requireWork(page >= 0L && page < book.sheets.size, "请核对工作表编号，从 1 开始")
-    return page
+internal const val workbookRows = 1048576L
+
+internal const val workbookColumns = 16384L
+
+internal const val workbookBlockLimit = 50000L
+
+internal fun workbookSheetIndex(book: XlsxWorkbook, at: OfficePosition, data: JsonValue): Long {
+    if (data.containsKey("sheetName")) {
+        requireWork(!data.containsKey("sheet"), "请只指定 sheet 或 sheetName")
+        val name = data.aiString("sheetName").lowercaseAscii()
+        for (i in 0L..<book.sheets.size)
+            if (book.sheets[i].name.lowercaseAscii() == name) return i
+        throw IllegalArgumentException(Some("未找到工作表，请先读 overview"))
+    }
+    if (data.containsKey("sheet")) return data.workbookIndex("sheet", book.sheets.size)
+    requireWork(at.page >= 0L && at.page < book.sheets.size, "请核对工作表编号，从 1 开始")
+    return at.page
 }
 
-private fun partnerAddress(text: String): XlsxAddress = parseXlsxAddress(
-    text.trim().uppercaseAscii()
-) ?:
+internal fun JsonValue.workbookIndex(key: String, size: Long): Long {
+    val index = aiLong(key)
+    requireWork(index >= 1L && index <= size, key + " 编号超出范围，从 1 开始")
+    return index - 1L
+}
+
+internal fun JsonValue.workbookFields(keys: Array<String>) {
+    requireWork(kind == JsonValueKind.Object, "请提供编辑操作对象")
+    for (key in this.keys())
+        requireWork(
+            key in ["op", "sheet", "sheetName"] || key in keys,
+            aiString("op") + " 不接受参数 " + key
+        )
+}
+
+internal fun JsonValue.workbookValue(): String {
+    requireWork(containsKey("value"), "请提供 value 字符串")
+    return aiString("value")
+}
+
+internal fun partnerAddress(text: String): XlsxAddress = parseXlsxAddress(text.trim()) ?:
     throw IllegalArgumentException(Some("无效的单元格地址，请使用 A1 形式"))
 
-internal fun readPartnerCells(book: XlsxWorkbook, at: OfficePosition, args: JsonValue): JsonValue {
-    val page = sheetIndex(book, at, args)
-    val sheet = book.sheets[page]
-    val area = args.aiString("range")
-    val range = area.split(':')
-    requireWork(range.size <= 2L, "请使用单个矩形范围")
-    val start = if (area != "")
-        partnerAddress(range[0L])
+internal fun workbookArea(text: String): XlsxMerge {
+    val parts = text.split(':')
+    requireWork(parts.size == 1L || parts.size == 2L, "请使用单个矩形范围")
+    val a = partnerAddress(parts[0L])
+    val b = if (parts.size == 2L) partnerAddress(parts[1L]) else a
+    requireWork(a.row <= b.row && a.column <= b.column, "请先写左上角再写右下角")
+    return XlsxMerge(a.row, a.column, b.row, b.column)
+}
+
+internal fun XlsxMerge.workbookAddress(): String {
+    val first = xlsxAddress(row, column)
+    return if (row == lastRow && column == lastColumn)
+        first
     else
-        partnerAddress(if (page == at.page) xlsxAddress(at.row, at.column) else "A1")
-    val end = if (area == "")
-        partnerAddress(
-            xlsxAddress(workMin(1048575L, start.row + 19L), workMin(16383L, start.column + 9L))
-        )
-    else if (range.size == 2L) partnerAddress(range[1L]) else start
-    requireWork(start.row <= end.row && start.column <= end.column, "请先写左上角再写右下角")
-    val from = workMax(1L, args.aiLong("from"))
-    val count = if (args.containsKey("count")) args.aiLong("count") else 200L
-    requireWork(count > 0L, "count 应大于零")
-    var seen = 0L
-    val entries = ArrayList<JsonValue>()
-    for (cell in sheet.cells) {
-        if (cell.row <
-            start.row ||
-            cell.row >
-            end.row ||
-            cell.column <
-            start.column ||
-            cell.column >
-            end.column
-        )
-            continue
-        seen += 1L
-        if (seen < from || entries.size >= count) continue
-        entries
+        first + ":" + xlsxAddress(lastRow, lastColumn)
+}
+
+internal fun XlsxMerge.workbookContains(r: Long, c: Long): Boolean = row <=
+    r &&
+    lastRow >=
+    r &&
+    column <=
+    c &&
+    lastColumn >=
+    c
+
+internal fun XlsxMerge.workbookOverlap(b: XlsxMerge): Boolean = row <=
+    b.lastRow &&
+    lastRow >=
+    b.row &&
+    column <=
+    b.lastColumn &&
+    lastColumn >=
+    b.column
+
+internal fun XlsxMerge.checkWorkbookBlock() {
+    requireWork(
+        (lastRow - row + 1L) * (lastColumn - column + 1L) <= workbookBlockLimit,
+        "一次最多处理 50,000 个单元格"
+    )
+}
+
+internal fun XlsxWorkbook.withPartnerSheet(index: Long, page: XlsxSheet): XlsxWorkbook = this.{
+    sheets: Array<XlsxSheet>(sheets.size) { i -> if (i == index) page else sheets[i] }
+}
+
+// Allocate once before reordering tabs, so that a formerly anonymous worksheet
+// cannot be mistaken for the one now occupying its slot.
+internal fun XlsxWorkbook.withPartnerIds(): XlsxWorkbook {
+    val ids = xlsxSheetIds(sheets)
+    return this.{sheets: Array<XlsxSheet>(sheets.size) { i -> sheets[i].{id: ids[i]} }}
+}
+
+private fun scalarWrite(kind: String): Boolean = kind in
+    ["text", "number", "formula", "boolean", "blank", "keep"]
+
+private fun workbookWrite(book: XlsxWorkbook, page: Long, op: JsonValue): WorkbookWrite {
+    op.workbookFields(["cell", "value", "style"])
+    val cell = partnerAddress(op.aiString("cell"))
+    val name = op.aiString("op")
+    val value = if (name == "blank" || name == "keep") {
+        requireWork(op.aiString("value") == "", "blank/keep 不写入值")
+        ""
+    } else
+        op.workbookValue()
+    val style = op.aiLong("style")
+    if (op.containsKey("style")) requireWork(style >= 0L && style < book.styles.size, "样式编号不存在")
+    val content = if (name == "formula" && value.startsWith('=')) value.substring(1L) else value
+    return WorkbookWrite(book.sheets[page].id, cell.row, cell.column, name, content, style)
+}
+
+internal struct WorkbookPartnerState(val book: XlsxWorkbook, val position: OfficePosition) {
+    fun replace(index: Long, sheet: XlsxSheet): WorkbookPartnerState = this.{
+        book: book.withPartnerSheet(index, sheet)
+    }
+}
+
+private fun workbookStep(
+    state: WorkbookPartnerState,
+    page: Long,
+    op: JsonValue,
+    millis: Long
+): WorkbookPartnerState {
+    val name = op.aiString("op")
+    if (name in
+        [
+            "add_sheet",
+            "duplicate_sheet",
+            "delete_sheet",
+            "rename_sheet",
+            "move_sheet",
+            "hide_sheet",
+            "insert_rows",
+            "insert_columns",
+            "delete_rows",
+            "delete_columns",
+            "move_rows",
+            "move_columns"
+        ]
+    )
+        return workbookStructure(state, page, op)
+    val book = state.book
+    val sheet = book.sheets[page]
+    if (name in
+        [
+            "create_style",
+            "format",
+            "sort",
+            "clear",
+            "write_range",
+            "fill_down",
+            "fill_right",
+            "link"
+        ]
+    )
+        return state.{book: workbookGridEdit(book, page, op, millis)}
+    if (name in ["copy_range", "move_range"]) {
+        op.workbookFields(["range", "target"])
+        val range = workbookArea(op.aiString("range"))
+        range.checkWorkbookBlock()
+        val target = partnerAddress(op.aiString("target"))
+        val copy = name == "copy_range"
+        val moved = transferXlsxRange(book.{active: page}, range, target, copy)
+        val next = calculateXlsx(moved, Some(millis))
+        if (next.sheets[page].validations.size > 0L) {
+            val destination = XlsxMerge(
+                target.row, target.column,
+                target.row + range.lastRow - range.row, target.column +
+                    range.lastColumn -
+                    range.column
+            )
+            checkWorkbookTransfer(sheet, next.sheets[page], range, destination, copy, book.date1904)
+        }
+        return state.{book: next.{active: book.active}}
+    }
+    if (name in ["pivot", "refresh_pivot"]) return state.{book: workbookPivotEdit(book, page, op)}
+    if (name in ["chart", "image", "edit_drawing", "delete_drawing", "edit_series"])
+        return state.replace(page, workbookDrawingEdit(sheet, op))
+    return state.replace(page, workbookLayoutEdit(book, sheet, op))
+}
+
+private fun checkWorkbookTransfer(
+    before: XlsxSheet,
+    after: XlsxSheet,
+    source: XlsxMerge,
+    target: XlsxMerge,
+    copy: Boolean,
+    date1904: Boolean
+) {
+    fun touched(c: XlsxCell): Boolean = target.workbookContains(c.row, c.column) ||
+        (!copy && source.workbookContains(c.row, c.column))
+    val original = HashMap<Long, XlsxCell>()
+    val grid = HashMap<Long, XlsxCell>()
+    for (c in before.cells)
+        if (touched(c)) original[c.row * workbookColumns + c.column] = c
+    for (c in after.cells)
+        grid[c.row * workbookColumns + c.column] = c
+    val validator = XlsxValidator(after.validations, date1904) { r, c ->
+        grid[r * workbookColumns + c]
+    }
+    fun check(key: Long) {
+        val violation = validator.violation(key / workbookColumns, key % workbookColumns)
+        if (violation != None) throw IllegalArgumentException(violation)
+    }
+    for (c in after.cells) {
+        if (!touched(c)) continue
+        val key = c.row * workbookColumns + c.column
+        if (!sameWorkbookCell(original.remove(key), Some(c))) check(key)
+    }
+    for (key in original.keys)
+        check(key)
+}
+
+private fun workbookEffect(
+    page: Long,
+    sheet: XlsxSheet,
+    op: JsonValue,
+    after: XlsxWorkbook
+): JsonValue = jsonObject {
+    val name = op.aiString("op")
+    add("op", aiText(name))
+    add("sheet", aiNumber(page + 1L))
+    add("sheetName", aiText(sheet.name))
+    for (key in ["cell", "range", "target", "to", "name", "drawing", "rule", "pivot", "series"])
+        if (op.containsKey(key)) add(key, op[key]!!)
+    if (name == "create_style") add("style", aiNumber(after.styles.size - 1L))
+    if (name == "add_sheet" || name == "pivot") add("newSheet", aiNumber(after.sheets.size))
+    if (name == "duplicate_sheet") add("newSheet", aiNumber(page + 2L))
+    if (name == "chart" || name == "image" || (name == "edit_drawing" && op.aiBool("copy")))
+        add("newDrawing", aiNumber(after.sheets[page].drawings.size))
+}
+
+private fun sameWorkbookCell(a: XlsxCell?, b: XlsxCell?): Boolean {
+    if (a?.row == None || b?.row == None) return a?.row == b?.row
+    val x = a!!
+    val y = b!!
+    return x.value ==
+        y.value &&
+        x.kind ==
+        y.kind &&
+        x.formula ==
+        y.formula &&
+        x.hyperlink ==
+        y.hyperlink &&
+        x.style ==
+        y.style &&
+        x.arrayRef ==
+        y.arrayRef &&
+        x.spill ==
+        y.spill &&
+        x.tokens.size ==
+        y.tokens.size
+}
+
+// Include calculated cells and rewritten references, even on untouched tabs.
+private fun workbookEffects(
+    before: XlsxWorkbook,
+    after: XlsxWorkbook,
+    operations: Long,
+    effects: ArrayList<JsonValue>
+): JsonValue {
+    val pages = HashMap<Long, XlsxSheet>()
+    for (sheet in before.sheets)
+        pages[sheet.id] = sheet
+    val changed = ArrayList<JsonValue>()
+    var cells = 0L
+    for (i in 0L..<after.sheets.size) {
+        val sheet = after.sheets[i]
+        val old = pages.remove(sheet.id)
+        if (old?.id != None && old!!.cells === sheet.cells) continue
+        val data = HashMap<Long, XlsxCell>()
+        for (c in old?.cells ?: [])
+            data[c.row * workbookColumns + c.column] = c
+        var n = 0L
+        var row = workbookRows
+        var col = workbookColumns
+        var lastRow = 0L
+        var lastCol = 0L
+        for (c in sheet.cells) {
+            val prior = data.remove(c.row * workbookColumns + c.column)
+            if (sameWorkbookCell(prior, Some(c))) continue
+            row = workMin(row, c.row)
+            col = workMin(col, c.column)
+            lastRow = workMax(lastRow, c.row)
+            lastCol = workMax(lastCol, c.column)
+            n += 1L
+        }
+        for (key in data.keys) {
+            row = workMin(row, key / workbookColumns)
+            col = workMin(col, key % workbookColumns)
+            lastRow = workMax(lastRow, key / workbookColumns)
+            lastCol = workMax(lastCol, key % workbookColumns)
+            n += 1L
+        }
+        cells += n
+        if (n == 0L || changed.size >= 32L) continue
+        val amount = n
+        val extent = XlsxMerge(row, col, lastRow, lastCol).workbookAddress()
+        changed
             .add(
                 jsonObject {
-                    add("cell", aiText(xlsxAddress(cell.row, cell.column)))
-                    add("kind", aiText(cell.kind))
-                    add("value", aiText(cell.value))
-                    add("style", aiNumber(cell.style))
-                    if (cell.formula != "") add("formula", aiText("=" + cell.formula))
+                    add("sheet", aiNumber(i + 1L))
+                    add("range", aiText(extent))
+                    add("cells", aiNumber(amount))
                 }
             )
     }
-    val next = if (seen >= from + entries.size) from + entries.size else 0L
+    for (id in pages.keys)
+        cells += pages[id]!!.cells.size
+    val total = cells
     return jsonObject {
-        add("sheet", aiNumber(page + 1L))
+        add("operations", aiNumber(operations))
+        add("changedCells", aiNumber(total))
         add(
-            "sheets",
+            "changedRanges",
             jsonArray {
-                for (i in 0L..<book.sheets.size) {
-                    val tab = book.sheets[i]
-                    add(
-                        jsonObject {
-                            add("sheet", aiNumber(i + 1L))
-                            add("name", aiText(tab.name))
-                            add("cells", aiNumber(tab.cells.size))
-                            add("hidden", aiFlag(tab.hidden))
-                        }
-                    )
-                }
-            }
-        )
-        add(
-            "range",
-            aiText(xlsxAddress(start.row, start.column) + ":" + xlsxAddress(end.row, end.column))
-        )
-        add(
-            "cells",
-            jsonArray {
-                for (item in entries)
+                for (item in changed)
                     add(item)
             }
         )
-        if (next != 0L) add("next", aiNumber(next))
+        add("sheets", aiNumber(after.sheets.size))
+        add("styles", aiNumber(after.styles.size))
+        add(
+            "edits",
+            jsonArray {
+                for (item in effects)
+                    add(item)
+            }
+        )
+        if (operations > effects.size) add("moreEdits", aiNumber(operations - effects.size))
     }
 }
 
 internal fun editPartnerCells(
     book: XlsxWorkbook,
     at: OfficePosition,
-    ops: JsonValue
+    ops: JsonValue,
+    defaultPage: Long = at.page
 ): WorkspaceChange {
-    val ids = xlsxSheetIds(book.sheets)
-    val writes = Array<WorkbookWrite>(ops.size) { i ->
-        val op = ops[i]
-        op.aiFields(["op", "sheet", "cell", "value", "style"])
-        val sheet = sheetIndex(book, at, op)
-        val cell = partnerAddress(op.aiString("cell"))
-        val name = op.aiString("op")
-        requireWork(name == "blank" || name == "keep" || op.containsKey("value"), "请提供 value 字符串")
-        val value = op.aiString("value")
-        val content = if (name == "formula" && value.startsWith('=')) value.substring(1L) else value
-        WorkbookWrite(ids[sheet], cell.row, cell.column, name, content, op.aiLong("style"))
+    requireWork(ops.kind == JsonValueKind.Array && ops.size > 0L, "请提供非空 operations 数组")
+    requireWork(
+        at.page >= 0L && at.page < book.sheets.size && !book.sheets[at.page].hidden,
+        "活动工作表已变更，请重读"
+    )
+    val before = book.withPartnerIds().{active: at.page}
+    requireWork(defaultPage >= 0L && defaultPage < before.sheets.size, "请先读取目标工作表")
+    val bound = before.sheets[defaultPage].id
+    fun targetSheet(source: XlsxWorkbook, op: JsonValue, removed: Boolean): Long {
+        if (op.containsKey("sheet") || op.containsKey("sheetName"))
+            return workbookSheetIndex(source, at, op)
+        if (op.aiString("op") in ["add_sheet", "create_style"]) return source.active
+        requireWork(!removed, "先前读取的工作表已删除，请显式指定目标表")
+        for (i in 0L..<source.sheets.size)
+            if (source.sheets[i].id == bound) return i
+        throw IllegalArgumentException(Some("先前读取的工作表已删除，请显式指定目标表"))
     }
-    val frame = WorkbookFrame(book)
     val millis = workbookLocalMillis()
-    val patch = WorkbookPatch(frame, writes, localMillis = Some(millis))
-    val updated = applyWorkbookPatch(frame, patch) ?:
-        throw IllegalArgumentException(Some("无法写入。请检查单元格位置、验证条件、合并区域、公式及样式编号，整批尚未修改。"))
-    return WorkspaceChange(OfficeFile.Workbook(updated.book), updated.changes, millis)
+    val effects = ArrayList<JsonValue>()
+    var state = WorkbookPartnerState(before, at)
+    var delta: Array<WorkbookDelta> = []
+    var whole = false
+    var removed = false
+    var index = 0L
+    while (index < ops.size) {
+        val op = ops[index]
+        val page = targetSheet(state.book, op, removed)
+        val source = state.book
+        if (scalarWrite(op.aiString("op"))) {
+            // Consecutive writes share one validator and one recalculation. A formula
+            // can therefore depend on another cell later in the same group.
+            val writes = ArrayList<WorkbookWrite>()
+            while (index < ops.size && scalarWrite(ops[index].aiString("op"))) {
+                val item = ops[index]
+                val target = targetSheet(source, item, removed)
+                writes.add(workbookWrite(source, target, item))
+                if (effects.size < 20L)
+                    effects.add(workbookEffect(target, source.sheets[target], item, source))
+                index += 1L
+            }
+            val frame = WorkbookFrame(source)
+            val patch = WorkbookPatch(frame, writes.toArray(), localMillis = Some(millis))
+            val updated = applyWorkbookPatch(frame, patch) ?:
+                throw IllegalArgumentException(Some("未写入，请核对重复的单元格、验证条件、合并区域、公式和样式编号"))
+            state = state.{book: updated.book}
+            delta = updated.changes
+        } else {
+            whole = true
+            val next = workbookStep(state, page, op, millis)
+            if (op.aiString("op") == "delete_sheet" && source.sheets[page].id == bound)
+                removed = true
+            if (effects.size < 20L)
+                effects.add(workbookEffect(page, source.sheets[page], op, next.book))
+            state = next
+            index += 1L
+        }
+    }
+    val result = if (whole) calculateXlsx(state.book, Some(millis)) else state.book
+    validateXlsx(result)
+    var count = 0L
+    for (sheet in result.sheets) {
+        count += sheet.cells.size
+        requireWork(count <= 1000000L && sheet.drawings.size <= 4096L, "超出工作簿容量")
+    }
+    val details = workbookEffects(before, result, ops.size, effects)
+    return WorkspaceChange(
+        OfficeFile.Workbook(result), if (whole) [] else delta, millis,
+        if (whole) Some(state.position) else None, Some(details), whole
+    )
 }

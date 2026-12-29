@@ -1,0 +1,333 @@
+package scoop.office.app
+
+import scoop.collections.*
+import scoop.json.*
+import scoop.office.pptx.*
+import scoop.text.*
+
+internal fun slideSettings(deck: PptxPresentation, op: JsonValue): PptxPresentation {
+    if (op.aiString("op") == "size") {
+        op.slideFields("width height notesWidth notesHeight firstNumber")
+        val first = op.slideLong("firstNumber", deck.firstNumber)
+        requireWork(
+            !op.containsKey("firstNumber") || (first >= 0L && first <= 2147483647L),
+            "请核对起始页码"
+        )
+        return deck.{
+            width: op.slideDimension("width", deck.width),
+            height: op.slideDimension("height", deck.height),
+            notesWidth: op.slideDimension("notesWidth", deck.notesWidth),
+            notesHeight: op.slideDimension("notesHeight", deck.notesHeight),
+            firstNumber: first
+        }
+    }
+    op.slideFields("name heading body colors")
+    val custom = op.slideHas("heading body colors")
+    val name = op.slideText("name", deck.theme.name)
+    requireWork(name.trim() != "", "请输入主题名称")
+    if (!custom) {
+        requireWork(
+            op.containsKey("name") && officeSlideThemes.contains(name),
+            "请用 view=theme 查看可用主题"
+        )
+        return officeSlideDesign(deck, name)
+    }
+    val theme = deck.theme
+    val colors = when (op["colors"]) {
+        case Some(val list) -> {
+            requireWork(list.kind == JsonValueKind.Array && list.size == 12L, "自定义主题须提供12个 RGB 颜色")
+            Array<String>(12L) { i -> slideRgb(list[i].asString()) }
+        }
+
+        case None -> theme.colors
+    }
+    val design = PptxTheme(
+        name,
+        op.slideText("heading", theme.heading),
+        op.slideText("body", theme.body),
+        colors
+    )
+    requireWork(design.heading.trim() != "" && design.body.trim() != "", "请指定主题字体")
+    return deck.{theme: design}
+}
+
+private fun slidePageBackground(
+    deck: PptxPresentation,
+    index: Long,
+    op: JsonValue,
+    current: PptxBackground
+): PptxBackground {
+    val image = op.slideHas(slidePictureKeys)
+    val fill = op.containsKey("fill")
+    val inherit = op.aiBool("inheritBackground")
+    requireWork(!(image && fill) && !(inherit && (image || fill)), "背景只能指定颜色、图片或继承之一")
+    if (inherit || fill) return PptxBackground()
+    if (!image) return current
+    val source = partnerSlidePicture(deck, op, index)
+    return PptxBackground(source.image, source.mime)
+}
+
+private fun slideTemplateEdit(
+    deck: PptxPresentation,
+    index: Long,
+    op: JsonValue,
+    ids: PptxIdentifiers
+): PptxPresentation {
+    val action = op.aiString("action")
+    val id = op.aiLong("templateId")
+    val prefix = slideTargetKeys + "action templateId "
+    if (action == "edit") {
+        op.slideFields(prefix + "name fill showMaster showNumber " + slidePictureKeys)
+        val current = pptxTemplate(deck, id) ?:
+            throw IllegalArgumentException(Some("请指定 templateId"))
+        val updated = current.{
+            name: op.slideText("name", current.name),
+            background: op.slideColor("fill", current.background, true),
+            picture: slidePageBackground(deck, index, op, current.picture),
+            showMaster: op.slideFlag("showMaster", current.showMaster),
+            showNumber: op.slideFlag("showNumber", current.showNumber)
+        }
+        return pptxUpdateTemplate(deck, updated)
+    }
+    op.slideFields(prefix + (if (action == "remove" || action == "apply") "" else "name"))
+    val name = op.aiString("name").trim()
+    requireWork(action == "apply" || action == "remove" || name != "", "请填写母版或版式名称")
+    if (action == "master")
+        requireWork(!op.containsKey("templateId"), "新建母版无需 templateId")
+    else if (action != "layout" || op.containsKey("templateId"))
+        requireWork(pptxTemplate(deck, id)?.id == Some(id), "请先读取目标母版或版式")
+    return pptxManageTemplate(deck, index, action, id, name) { ids.shape() }
+}
+
+private fun slideTransition(current: PptxTransition, op: JsonValue): PptxTransition {
+    val effect = op
+        .slideChoice("effect", current.effect, "none fade cut dissolve cover pull push wipe")
+    val direction = op.slideChoice("direction", current.direction, "l r u d lu ru ld rd")
+    val next = current.{
+        effect: effect,
+        direction: direction,
+        duration: op.slideLong("duration", current.duration),
+        advance: op.slideLong("advance", current.advance),
+        click: op.slideFlag("click", current.click)
+    }
+    requireWork(
+        next.duration >=
+            0L &&
+            next.duration <=
+            600000L &&
+            next.advance >=
+            -1L &&
+            next.advance <=
+            4294967295L,
+        "请核对切换时间"
+    )
+    requireWork((effect != "wipe" && effect != "push") || direction.charLength == 1L, "该切换不支持斜向")
+    return next
+}
+
+private fun slideAnimation(page: PptxSlide, op: JsonValue): PptxSlide {
+    val list = page.animations
+    val action = op.slideText("action", "add")
+    val keys = slideTargetKeys + "action "
+    val hasTarget = op.slideHas(slideSingleKeys)
+    val target = if (hasTarget) slideObject(page.shapes, op).item.id else -1L
+    if (action == "clear") {
+        op.slideFields(keys + slideSingleKeys)
+        val keep = ArrayList<PptxAnimation>()
+        for (effect in list)
+            if (hasTarget && effect.target != target) keep.add(effect)
+        return page.{animations: keep.toArray()}
+    }
+    val index = if (action == "add") list.size else slideIndex(op.aiLong("animation"), list.size)
+    if (action == "move" || action == "delete") {
+        op.slideFields(keys + (if (action == "move") "animation to" else "animation"))
+        val next = if (action == "move")
+            slideReorder(list, index, slideIndex(op.aiLong("to"), list.size))
+        else
+            slideRemove(list, index)
+        return page.{animations: next}
+    }
+    requireWork(action == "add" || action == "edit", "动画可用 add、edit、move、delete、clear")
+    op
+        .slideFields(
+            keys +
+                slideSingleKeys +
+                "effect trigger duration delay exit " +
+                (if (action == "edit") "animation" else "")
+        )
+    requireWork(hasTarget || action == "edit", "请指定动画目标")
+    val prior = if (action == "add") PptxAnimation(target) else list[index]
+    val updated = prior.{
+        target: if (hasTarget) target else prior.target,
+        effect: op.slideChoice("effect", prior.effect, "appear fade zoom wipe fly"),
+        trigger: op.slideChoice("trigger", prior.trigger, "click with after"),
+        duration: op.slideLong("duration", prior.duration),
+        delay: op.slideLong("delay", prior.delay),
+        exit: op.slideFlag("exit", prior.exit)
+    }
+    requireWork(
+        updated.duration >
+            0L &&
+            updated.duration <=
+            600000L &&
+            updated.delay >=
+            0L &&
+            updated.delay <=
+            600000L,
+        "请核对动画时长和延迟（毫秒）"
+    )
+    val result = if (action == "add")
+        slideInsert(list, index, updated)
+    else
+        Array<PptxAnimation>(list.size) { i -> if (i == index) updated else list[i] }
+    return page.{animations: result}
+}
+
+private fun slideAtInsertion(deck: PptxPresentation, index: Long): PptxSection {
+    if (deck.slides.size == 0L) return PptxSection()
+    return deck.slides[workMax(0L, index - 1L)].section
+}
+
+internal fun slideAddPage(
+    deck: PptxPresentation,
+    op: JsonValue,
+    ids: PptxIdentifiers
+): PptxPresentation {
+    val index = slideIndex(op.aiLong("slide"), deck.slides.size + 1L)
+    val title = op.aiString("text")
+    val label =
+        "x y width height rotation align fill stroke font fontSize bold italic underline color"
+    op.slideFields("slide name hidden layout text " + (if (title == "") "" else label))
+    val blank = newOfficeSlide(
+        deck,
+        slideAtInsertion(deck, index),
+        op.slideText("layout", "blank"),
+        ids
+    )
+    val page = blank.{name: op.aiString("name"), hidden: op.aiBool("hidden")}
+    val items = page.shapes
+    if (title == "") return deck.{slides: slideInsert(deck.slides, index, page)}
+    val box = if (items.size > 0L)
+        items[0L]
+    else
+        PptxShape("", 40.0, 30.0, deck.width - 80.0, 64.0, font = PptxFont(32.0), id = ids.shape())
+    val properties = jsonObject {
+        for (key in op.keys())
+            if (key != "name" && key != "hidden") add(key, op[key]!!)
+    }
+    val item = slideEditedObject(deck, index, box, properties, "slide layout ")
+    val shapes = if (items.size == 0L)
+        [item]
+    else
+        Array<PptxShape>(items.size) { i -> if (i == 0L) item else items[i] }
+    return deck.{slides: slideInsert(deck.slides, index, page.{shapes: shapes})}
+}
+
+internal fun slidePageEdit(
+    deck: PptxPresentation,
+    index: Long,
+    op: JsonValue,
+    ids: PptxIdentifiers
+): PptxPresentation {
+    val key = op.aiString("op")
+    val pages = deck.slides
+    val page = pages[index]
+    return when (key) {
+        case "copy_slide" -> {
+            op.slideFields(slideTargetKeys + "to name")
+            val to = slideIndex(op.slideLong("to", index + 2L), pages.size + 1L)
+            val copy = page.{
+                id: ids.slide(),
+                section: slideAtInsertion(deck, to),
+                name: op.slideText("name", page.name)
+            }
+            deck.{slides: slideInsert(pages, to, copy)}
+        }
+
+        case "move_slide" -> {
+            op.slideFields(slideTargetKeys + "to")
+            val to = slideIndex(op.aiLong("to"), pages.size)
+            pptxMoveSlide(deck, index, to, to > index)
+        }
+
+        case "delete_slide" -> {
+            op.slideFields(slideTargetKeys)
+            requireWork(pages.size > 1L, "演示稿需保留至少一页")
+            deck.{slides: slideRemove(pages, index)}
+        }
+
+        case "section" -> {
+            op.slideFields(slideTargetKeys + "action name")
+            val action = op.aiString("action")
+            val name = op.aiString("name").trim()
+            requireWork((action != "new" && action != "rename") || name != "", "请指定分节名称")
+            requireWork(action == "new" || page.section.id != "", "请先创建分节")
+            pptxEditSection(deck, index, action, name, "默认节")
+        }
+
+        case "template" -> slideTemplateEdit(deck, index, op, ids)
+
+        case "notes" -> {
+            op.slideFields(slideTargetKeys + "text")
+            requireWork(op.containsKey("text"), "请使用 text 指定备注，空串可清除")
+            slideReplace(deck, index, page.{notes: op.aiString("text")})
+        }
+
+        case "notes_number" -> {
+            val keys = slideTargetKeys + "showNumber scope "
+            op.slideFields(keys + "x y width height align " + slideStyleKeys)
+            val master = op.slideChoice("scope", "notesPage", "notesPage notesMaster") ==
+                "notesMaster"
+            val current = if (master) pptxNotesMaster(deck) else pptxNotesPage(deck, index)
+            pptxNotesNumber(deck, index, master, op.slideFlag("showNumber", current.showNumber)) {
+                s
+                ->
+                slideEditedObject(deck, index, s, op, keys)
+            }
+        }
+
+        case "transition" -> {
+            op.slideFields(slideTargetKeys + "effect direction duration advance click all")
+            if (op.aiBool("all"))
+                deck.{
+                    slides: Array<PptxSlide>(pages.size) { i ->
+                        val p = pages[i]
+                        p.{transition: slideTransition(p.transition, op)}
+                    }
+                }
+            else
+                slideReplace(deck, index, page.{transition: slideTransition(page.transition, op)})
+        }
+
+        case "animation" -> slideReplace(deck, index, slideAnimation(page, op))
+
+        case "page" -> {
+            op
+                .slideFields(
+                    slideTargetKeys +
+                        "name hidden layout fill showMaster inheritBackground " +
+                        slidePictureKeys
+                )
+            val placed = if (op.containsKey("layout"))
+                officeSlideLayout(deck, index, op.aiString("layout")) { ids.shape() }
+            else
+                page
+            val update = placed.{
+                name: op.slideText("name", page.name),
+                hidden: op.slideFlag("hidden", page.hidden),
+                showMaster: op.slideFlag("showMaster", page.showMaster),
+                background: op.slideColor("fill", page.background),
+                picture: slidePageBackground(deck, index, op, page.picture),
+                inheritBackground: op
+                    .slideFlag(
+                        "inheritBackground",
+                        page.inheritBackground && !op.slideHas("fill " + slidePictureKeys)
+                    )
+            }
+            val next = slideReplace(deck, index, update)
+            if (op.aiBool("inheritBackground")) pptxResolveTemplates(next) else next
+        }
+
+        else -> slideObjectEdit(deck, index, op, ids)
+    }
+}

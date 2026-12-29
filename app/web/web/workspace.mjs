@@ -33,7 +33,7 @@ export function createWorkspace({ notify, ask, call, status, focus, reading, wor
   const position = doc => {
     if (doc !== documents[current]) return doc.position || { page: doc.model.active || 0 };
     if (doc.family === "sheet") return { page: doc.model.active, ...view?.position() };
-    return { page: view?.position() ?? 0 };
+    return { page: view?.position() ?? 0, column: view?.shapeNumber?.() ?? 0 };
   };
   const sheetStamp = doc => ({
     sheetSession: doc.sheetSession ??= crypto.randomUUID(),
@@ -77,8 +77,10 @@ export function createWorkspace({ notify, ask, call, status, focus, reading, wor
     const mutating = writer ? action === "writer_call" && args.name === "doc_edit" :
       !["state", "show", "cue"].includes(action);
     if (writer && !allowed()) throw Error("当前文档已切换");
-    if (writer) args.position = { ...position(doc),
-      ...(current === "slide" ? {column:view?.shapeNumber?.() ?? 0} : {}) };
+    if (writer) {
+      args.position = position(doc);
+      args.selection = view?.assistantSelection?.() ?? {};
+    }
     const viewport = host.querySelector(".grid-view, .slide-workspace");
     const scroll = viewport && [viewport.scrollLeft,viewport.scrollTop];
     if (writer && mutating && view?.drafting)
@@ -99,14 +101,6 @@ export function createWorkspace({ notify, ask, call, status, focus, reading, wor
         const { savedPosition, ...model } = result.model;
         const next = { model, position: savedPosition, media: response.media, sources: undefined,
           basis: writer ? result.basis : Number(args.value.slice(1)), point: Symbol() };
-        if (writer) {
-          if (current === "sheet") model.active = doc.model.active;
-          else {
-            const uid = doc.model.slides[previous.position.page]?.uid;
-            const page = model.slides.findIndex(slide => slide.uid === uid);
-            next.position = { page: page < 0 ? Math.max(0, Math.min(previous.position.page, model.slides.length - 1)) : page };
-          }
-        }
         swap(doc, next);
         next.sources = doc.sources;
         doc.undo.push({ restore: true, scope: { structure: true }, before: previous.point,
@@ -122,7 +116,7 @@ export function createWorkspace({ notify, ask, call, status, focus, reading, wor
         response.source = JSON.stringify(result.state);
         refresh();
       }
-      if (mutating && (result.state || result).ok) doc.meta = Symbol();
+      if (mutating && (writer ? result.model && result.state.applied : (result.state || result).ok)) doc.meta = Symbol();
       return response;
     } finally {
       if (mutating) { busy = false; status(); }
@@ -263,7 +257,7 @@ export function createWorkspace({ notify, ask, call, status, focus, reading, wor
       change,
       notify, ask,
     });
-    if (doc.position) view.goTo(current === "sheet" ? doc.position : doc.position.page);
+    if (doc.position) view.goTo(current === "sheet" ? doc.position : doc.position.page, doc.position.column);
     refresh();
   }
   function history(redo) {

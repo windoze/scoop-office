@@ -3,6 +3,9 @@ package scoop.office.app
 import scoop.collections.*
 import scoop.json.*
 
+// Shared by the editor and the separate web model worker.
+internal const val assistantToolLimit = 192L
+
 internal fun aiText(value: String): JsonValue = JsonValue.fromString(value)
 
 internal fun aiFlag(value: Boolean): JsonValue = JsonValue.fromBoolean(value)

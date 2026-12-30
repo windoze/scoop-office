@@ -36,13 +36,13 @@ internal fun officeRecentItems(files: Array<Path>): Array<OfficeRecentEntry> {
 
 /** macOS owns the list. Reading it once per change avoids file queries during rendering. */
 internal class OfficeRecentDocuments(
-    private val note: (Path) -> Unit = { _ -> Unit },
-    private val read: () -> Array<Path> = { [] },
-    private val clear: () -> Unit = {}
+    private val note: (Path) -> Unit !UiEffects = { _ -> Unit },
+    private val read: () -> Array<Path> !UiEffects = { [] },
+    private val clear: UiAction = {}
 ) {
     private var entries: Array<OfficeRecentEntry> by state(officeRecentItems([]))
     val items: Array<OfficeRecentEntry> get() = entries
-    var open: (Path) -> Unit = { _ -> Unit }
+    var open: (Path) -> Unit !UiEffects = { _ -> Unit }
 
     fun reload() {
         val updated = officeRecentItems(read())

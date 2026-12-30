@@ -8,14 +8,14 @@ import scoop.text.layout.LayoutEngine
 
 internal class AssistantHost(
     val editor: Editor?,
-    private val wake: () -> Unit,
-    private val changed: () -> Unit,
-    private val refresh: () -> Unit,
+    private val wake: UiAction,
+    private val changed: UiAction,
+    private val refresh: UiAction,
     private val layout: LayoutEngine? = None,
-    private val presenceChanged: () -> Unit = {},
+    private val presenceChanged: UiAction = {},
     private val settings: AssistantSettings = AssistantSettings(),
     private val tasks: OfficeTasks = WindowTasks(),
-    private val workspace: ((String, JsonValue) -> JsonValue)? = None
+    private val workspace: ((String, JsonValue) -> JsonValue !UiEffects)? = None
 ) {
     private val messages = ArrayList<AssistantRow>()
     private var turn = 0L

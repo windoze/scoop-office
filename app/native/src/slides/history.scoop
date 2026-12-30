@@ -137,7 +137,7 @@ internal class DeckHistory(initial: DeckRevision) : SaveHistory {
  * return the same receipts to the producer as the headless service. */
 internal class DeckPort(
     private val port: EditPort<PptxPresentation, PresentationPatch>,
-    private val adopt: (EditReceipt<PresentationPatch>) -> Unit
+    private val adopt: (EditReceipt<PresentationPatch>) -> Unit !UiEffects
 ) : Closeable {
     val view = port.view()
     val nextSequence: Long get() = port.nextSequence

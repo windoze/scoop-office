@@ -66,7 +66,7 @@ internal class BackgroundPages(private val faces: SkiaFonts) : Closeable {
     private var readyView: Book? = None
     private val bands = ArrayList<Book>()
     // The scroll position and the presentation state belong to the UI.
-    var canAdopt: (Book) -> Boolean? = { _ -> None }
+    var canAdopt: (Book) -> Boolean? !UiEffects = { _ -> None }
     private var prefix: Book? = None
     private var destination = -1L
     private var throughPage = -1L
@@ -75,10 +75,10 @@ internal class BackgroundPages(private val faces: SkiaFonts) : Closeable {
     private var pending = false
     private var latest: Book? = None
     private var failure: Throwable? = None
-    private var wake: () -> Unit = {}
+    private var wake: UiAction = {}
     private var shown: Book? = None
 
-    fun notifyWith(post: () -> Unit) {
+    fun notifyWith(post: UiAction) {
         lock.withLock { wake = post }
     }
 
@@ -91,7 +91,7 @@ internal class BackgroundPages(private val faces: SkiaFonts) : Closeable {
         }
 
     private fun deliver(job: PageJob, result: Book) {
-        val post: () -> Unit = lock
+        val post: UiAction = lock
             .withLock {
                 if (stopping || job.cancelled.load()) return@withLock { -> Unit }
                 val notify = latest?.count == None
@@ -308,7 +308,7 @@ internal class BackgroundPages(private val faces: SkiaFonts) : Closeable {
     }
 
     private fun completed(job: ViewJob, result: Book?) {
-        val post: () -> Unit = lock
+        val post: UiAction = lock
             .withLock {
                 if (stopping || job.cancelled.load() || job.owner.cancelled.load())
                     return@withLock { -> Unit }

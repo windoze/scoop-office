@@ -36,7 +36,7 @@ private fun officeFile(family: String, bold: Boolean, italic: Boolean): String {
 }
 
 internal fun defaultDocumentFonts(
-    resolve: (Array<FontEntry>) -> Array<FontEntry> = ::documentFontEntries
+    resolve: (Array<FontEntry>) -> Array<FontEntry> !UiEffects = ::documentFontEntries
 ): SkiaFonts = openPlatformFonts(
     fontRequests(),
     MissingGlyphPolicy.Placeholder,
@@ -45,7 +45,7 @@ internal fun defaultDocumentFonts(
 
 internal fun documentFonts(
     doc: Story,
-    resolve: (Array<FontEntry>) -> Array<FontEntry> = ::documentFontEntries
+    resolve: (Array<FontEntry>) -> Array<FontEntry> !UiEffects = ::documentFontEntries
 ): SkiaFonts {
     if (doc.paper.decor?.title == None) return defaultDocumentFonts(resolve)
     val requests = ArrayList<PlatformFontRequest>()

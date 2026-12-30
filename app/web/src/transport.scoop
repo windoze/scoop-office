@@ -5,10 +5,10 @@ import scoop.graphics.RasterSurface
 import scoop.graphics.native.readPixelsInto
 
 @Extern(name = "word_pixel_buffer")
-private fun pixelBuffer(size: Int): Ptr<Byte>?
+private fun pixelBuffer(size: Int): Ptr<Byte>? !{}
 
 @Extern(name = "word_pixel_free")
-private fun releasePixels(bytes: Ptr<Byte>)
+private fun releasePixels(bytes: Ptr<Byte>) !{}
 
 @Extern(name = "word_pixels")
 private fun pixels(
@@ -18,7 +18,7 @@ private fun pixels(
     bodyPage: Int,
     top: Int,
     pageHeight: Int
-)
+) !{}
 
 /** Same painter as PNG export. Screen frames stay in straight RGBA8. */
 internal fun Studio.screen(
@@ -62,10 +62,10 @@ internal fun Studio.screen(
 }
 
 @Extern(name = "word_parameter")
-private fun parameter(index: Int): Double
+private fun parameter(index: Int): Double !{}
 
 @Extern(name = "word_read")
-private fun read(text: Int, destination: Ptr<Byte>?, capacity: Int): Int
+private fun read(text: Int, destination: Ptr<Byte>?, capacity: Int): Int !{}
 
 internal fun argument(index: Int): Double {
     @Unsafe {
@@ -90,13 +90,19 @@ internal fun incoming(field: Int): Array<Byte> {
     }
 }
 
-fun main() {
-    val reader = WebEditor()
-    mountOffice(false, { command -> reader.dispatch(command) }, { reader.close() })
+fun main(): Int {
+    try {
+        val reader = WebEditor()
+        mountOffice(false, { command -> reader.dispatch(command) }, { reader.close() })
+        return 0
+    } catch (error: Throwable) {
+        error.printStackTrace()
+        return 1
+    }
 }
 
 @Extern(name = "word_slide_image")
-private fun slideImage(p: Ptr<Byte>, length: Int)
+private fun slideImage(p: Ptr<Byte>, length: Int) !{}
 
 internal fun outputSlideImage(data: Array<Byte>) {
     @Unsafe {
@@ -110,13 +116,13 @@ internal fun outputSlideImage(data: Array<Byte>) {
 }
 
 @Extern(name = "word_bytes")
-private fun bytes(p: Ptr<Byte>, length: Int, bodyPage: Int)
+private fun bytes(p: Ptr<Byte>, length: Int, bodyPage: Int) !{}
 
 @Extern(name = "word_string")
-private fun send(field: Int, p: Ptr<UInt8>, length: Int)
+private fun send(field: Int, p: Ptr<UInt8>, length: Int) !{}
 
 @Extern(name = "word_rect")
-internal fun rect(caret: Int, page: Int, x: Double, y: Double, width: Double, height: Double)
+internal fun rect(caret: Int, page: Int, x: Double, y: Double, width: Double, height: Double) !{}
 
 @Extern(name = "word_state")
 internal fun state(
@@ -129,7 +135,7 @@ internal fun state(
     italic: Int,
     flags: Int,
     tracking: Int
-)
+) !{}
 
 internal fun output(data: Array<Byte>, bodyPage: Long = -1L) {
     @Unsafe {
@@ -162,10 +168,10 @@ internal fun pageStatus(
     end: Int,
     complete: Int,
     notify: Int
-)
+) !{}
 
 @Extern(name = "word_position")
-internal fun selectionInfo(anchor: Int, left: Int, cursor: Int, right: Int)
+internal fun selectionInfo(anchor: Int, left: Int, cursor: Int, right: Int) !{}
 
 @Extern(name = "word_anchor")
-internal fun anchorInfo(offset: Int, value: Double)
+internal fun anchorInfo(offset: Int, value: Double) !{}

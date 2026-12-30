@@ -1,5 +1,6 @@
 """Build Scoop Office as machine code using the native Scoop UI and Skia."""
 import argparse
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -7,7 +8,6 @@ import shlex
 import shutil
 import subprocess
 import sys
-import tempfile
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -123,6 +123,20 @@ def prepare_gtk(project, host, cache, local_window=False):
     raise SystemExit(f"Missing GTK4 headers for scoop.window {version} on {host}.")
 
 
+@contextmanager
+def local_toolchain(project):
+    # Scoop includes the sysroot path in its native compilation cache keys.
+    # Reuse the staging path and refresh the SDK and headers on every build.
+    work = project / "toolchain"
+    if work.exists():
+        shutil.rmtree(work)
+    work.mkdir()
+    try:
+        yield work
+    finally:
+        shutil.rmtree(work)
+
+
 def prepare_sdk(root, host, cache, work, ui, offline, project, gtk_headers=None):
     version = resolved_version(project, host, "scoop.graphics")
     relative = Path("lib", host, "include", "skia")
@@ -212,8 +226,8 @@ def main():
             *(["--offline"] if args.offline else []))
     gtk_headers = prepare_gtk(project, host, cache, args.local_window)
     binary = project / ("scoop-office.exe" if "windows" in host else "scoop-office")
-    with tempfile.TemporaryDirectory() as tmp:
-        sdk = prepare_sdk(Path(info["Root"]), host, cache, Path(tmp), args.ui, args.offline, project, gtk_headers)
+    with local_toolchain(project) as work:
+        sdk = prepare_sdk(Path(info["Root"]), host, cache, work, args.ui, args.offline, project, gtk_headers)
         flags = ["--release", "--sysroot", sdk, "--package-cache", cache, *target]
         if not args.test:
             flags.append("--frozen")

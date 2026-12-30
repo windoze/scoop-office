@@ -49,9 +49,9 @@ internal class WordDrops(
     private val area: InputArea,
     private val bridge: OfficeBridge,
     private val editor: Editor,
-    private val frame: () -> Frame?,
-    private val available: () -> Boolean,
-    private val changed: (String) -> Unit
+    private val frame: () -> Frame? !UiEffects,
+    private val available: () -> Boolean !UiEffects,
+    private val changed: (String) -> Unit !UiEffects
 ) {
     private var press: DragPress? = None
     private val target = officePaneDrops(scope, area, bridge) { point ->

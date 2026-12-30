@@ -25,9 +25,9 @@ internal class SlidesPane(val bridge: OfficeBridge, initial: PptxPresentation) :
     val fieldScroll = SlideScroll()
     var epoch = 0L
     var delivery = 0L
-    var finish: () -> Unit = {}
-    var editing: () -> Boolean = { false }
-    var composing: () -> Boolean = { false }
+    var finish: UiAction = {}
+    var editing: () -> Boolean !UiEffects = { false }
+    var composing: () -> Boolean !UiEffects = { false }
     private var ownFullscreen = false
     val playing: Boolean get() = doc.playing
     init {

@@ -22,7 +22,7 @@ internal fun slideHex(value: String): String? {
 /** Page and shape selection travel with an undo entry but never create one. */
 internal struct DeckRevision(val deck: PptxPresentation, val page: Long = 0L, val shape: Long = -1L)
 
-internal class DeckSession(initial: PptxPresentation, private val changed: () -> Unit = {}) {
+internal class DeckSession(initial: PptxPresentation, private val changed: UiAction = {}) {
     val edits = EditSession<PptxPresentation, PresentationPatch>(
         "presentation",
         identifyPresentation(initial),
@@ -35,7 +35,7 @@ internal class DeckSession(initial: PptxPresentation, private val changed: () ->
         )
     val history = DeckHistory(DeckRevision(edits.current))
     var receipt: EditReceipt<PresentationPatch>? = None
-    var onRevision: ((String, String, DeckRevision) -> Unit)? = None
+    var onRevision: ((String, String, DeckRevision) -> Unit !UiEffects)? = None
     private fun publish(result: EditReceipt<PresentationPatch>, label: String) {
         when (onRevision) {
             case Some(val listener) -> listener(result.event!!.author.actor, label, state)
@@ -56,7 +56,7 @@ internal class DeckSession(initial: PptxPresentation, private val changed: () ->
     fun allocateShape(): Long = identifiers.shape()
     var selectedEffect = -1L
     private val ports = ArrayList<DeckPort>()
-    fun connect(source: EditSource, access: EditAccess, notify: () -> Unit = {}): DeckPort {
+    fun connect(source: EditSource, access: EditAccess, notify: UiAction = {}): DeckPort {
         if (reading) throw IllegalArgumentException(Some("Disconnected"))
         val port = DeckPort(edits.connect(source, access)) { result ->
             receive(result)
@@ -719,7 +719,7 @@ internal class DeckSession(initial: PptxPresentation, private val changed: () ->
                 }
             )
     }
-    fun font(modify: (PptxFont) -> PptxFont) {
+    fun font(modify: (PptxFont) -> PptxFont !UiEffects) {
         val item = shape ?: return
         if (!editable || !pptxCanEditLabel(item)) return
         val result = pptxRestyleLabel(item, modify)

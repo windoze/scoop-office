@@ -67,7 +67,7 @@ internal class WordFindLayout(
 internal class WordFindBar(
     private val scope: ComponentScope,
     private val state: WordFind,
-    private val submit: (String) -> Unit
+    private val submit: (String) -> Unit !UiEffects
 ) {
     private val appearance = TextEditAppearance(
         scope.defaultFonts,

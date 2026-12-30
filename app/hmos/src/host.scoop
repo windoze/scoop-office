@@ -11,14 +11,16 @@ internal class AppScene : Closeable {
         active,
         event
         ->
-        when (event) {
-            case SceneConnected(val target) ->
-                state
-                    .connect(ui, active, target, OfficeShell(target)) { desktop, _ ->
-                        val _ = mountSuite(desktop, false, false)
-                    }
+        handle(Context(officeTheme)) {
+            when (event) {
+                case SceneConnected(val target) ->
+                    state
+                        .connect(ui, active, target, OfficeShell(target)) { desktop, _ ->
+                            val _ = mountSuite(desktop, false, false)
+                        }
 
-            else -> state.dispatch(active, event)
+                else -> state.dispatch(active, event)
+            }
         }
     }
 

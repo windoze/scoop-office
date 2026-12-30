@@ -114,7 +114,7 @@ internal class SheetPane(val bridge: OfficeBridge, initial: XlsxWorkbook) : Offi
     val addressing: Boolean get() = target == SheetInput.Address
     var firstTab = 0L
     var revision = 0L
-    var redraw: () -> Unit = {}
+    var redraw: UiAction = {}
     init {
         book.reading = bridge.reading
         book.onRevision = Some(

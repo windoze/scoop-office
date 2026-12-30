@@ -129,7 +129,7 @@ internal class AssistantPanel(private val ui: AssistantUi, scope: ComponentScope
         text: TextEditorState,
         hint: String,
         options: TextEditOptions,
-        submit: () -> Unit
+        submit: UiAction
     ): TextEditHost {
         val control = scope.resource { TextEditHost(scope, text, appearance, options) }
         control.area.scope.parent = Some(area.scope)

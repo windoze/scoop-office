@@ -3,18 +3,18 @@ schema = 1
 [cone]
 group = "scoop"
 name = "office-assistant"
-version = "0.6.0"
+version = "0.7.0"
 kind = "executable"
 supported-targets = ["wasm32-unknown-wasmgc"]
 
 [dependencies]
 "scoop:scoop.llm.compat" = { path = "../scoop.llm.compat", version = "0.1.0" }
-"scoop:scoop.llm.client" = "0.1.4"
+"scoop:scoop.llm.client" = "0.2.0"
 "scoop:scoop.core" = "0.1.0"
-"scoop:scoop.std" = "0.1.0"
-"scoop:scoop.asyncio" = "0.1.10"
-"scoop:scoop.url" = "0.1.1"
-"scoop:scoop.json" = "0.1.4"
+"scoop:scoop.std" = "0.2.0"
+"scoop:scoop.asyncio" = "0.2.0"
+"scoop:scoop.url" = "0.2.0"
+"scoop:scoop.json" = "0.2.0"
 
 [[native.sources]]
 path = "bridge.c"

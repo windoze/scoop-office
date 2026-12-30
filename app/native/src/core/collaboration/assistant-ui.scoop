@@ -12,19 +12,19 @@ internal struct AssistantRow(val role: String, val text: String, val id: String 
 internal class AssistantUi(
     val studio: Studio,
     val host: AssistantHost,
-    private val available: () -> Boolean,
-    private val resize: () -> Unit,
+    private val available: () -> Boolean !UiEffects,
+    private val resize: UiAction,
     val family: Long = 0L,
-    val location: () -> String = { "当前文档" }
+    val location: () -> String !UiEffects = { "当前文档" }
 ) {
     val draft = TextEditorState()
     var open = false
-    var presenting: () -> Unit = {}
-    var viewVersion: (String) -> Unit = { _ -> }
-    var canDismiss: () -> Boolean = { !draft.isComposing }
-    var focusEditor: () -> Unit = {}
-    var repaintEditor: () -> Unit = {}
-    var repaintPanel: () -> Unit = {}
+    var presenting: UiAction = {}
+    var viewVersion: (String) -> Unit !UiEffects = { _ -> }
+    var canDismiss: () -> Boolean !UiEffects = { !draft.isComposing }
+    var focusEditor: UiAction = {}
+    var repaintEditor: UiAction = {}
+    var repaintPanel: UiAction = {}
     var focusDraft = false
     var notice = ""
     val ready: Boolean get() = !host.composing && available()

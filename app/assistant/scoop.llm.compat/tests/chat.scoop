@@ -5,37 +5,6 @@ import scoop.llm.client.*
 import scoop.test.*
 import scoop.text.*
 
-private val provider = compatibleOpenAiChat()
-
-private val api = (provider.protocol as? ChatProtocol)!!
-
-private val fixture = LlmRequest(
-    [LlmInputItem.Message([ContentPart.Text("hello")])],
-    tools = [
-        ToolDefinition
-            .ClientFunction(ToolKey("read"), "lookup", Json.parse("{\"type\":\"object\"}"))
-    ]
-)
-
-private fun stream(first: String, last: String, reason: String = "tool_calls"): LlmResponse {
-    val reader = api.createStreamDecoder(fixture, StreamRetention.Result)
-    fun delta(value: String, finish: String) {
-        val _ = reader
-            .accept(
-                "message",
-                "{\"choices\":[{\"index\":0,\"delta\":" +
-                    value +
-                    ",\"finish_reason\":" +
-                    finish +
-                    "}]}"
-            )
-    }
-    delta(first, "null")
-    delta(last, "\"" + reason + "\"")
-    val _ = reader.accept("message", "[DONE]")
-    return reader.response()
-}
-
 private val start =
     "{\"tool_calls\":[{\"index\":0,\"id\":\"wire-7\",\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{ \"}}]}"
 
@@ -43,6 +12,34 @@ private val finish =
     "{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"n\\\":1 }\"}}]}"
 
 @Test private class ToolReplay {
+    private val api = (compatibleOpenAiChat().protocol as? ChatProtocol)!!
+    private val fixture = LlmRequest(
+        [LlmInputItem.Message([ContentPart.Text("hello")])],
+        tools = [
+            ToolDefinition
+                .ClientFunction(ToolKey("read"), "lookup", Json.parse("{\"type\":\"object\"}"))
+        ]
+    )
+
+    private fun stream(first: String, last: String, reason: String = "tool_calls"): LlmResponse {
+        val reader = api.createStreamDecoder(fixture, StreamRetention.Result)
+        fun delta(value: String, finish: String) {
+            val _ = reader
+                .accept(
+                    "message",
+                    "{\"choices\":[{\"index\":0,\"delta\":" +
+                        value +
+                        ",\"finish_reason\":" +
+                        finish +
+                        "}]}"
+                )
+        }
+        delta(first, "null")
+        delta(last, "\"" + reason + "\"")
+        val _ = reader.accept("message", "[DONE]")
+        return reader.response()
+    }
+
     @Test fun historyComesFromTheDecoderAndPreservesWireIdentity() {
         val first = start
             .replace(

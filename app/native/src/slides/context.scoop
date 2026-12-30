@@ -43,7 +43,7 @@ internal fun OfficeContextMenu.slideCommands(
     target: SlideContext,
     doc: DeckSession,
     notesVisible: Boolean,
-    dispatch: (String) -> Unit
+    dispatch: (String) -> Unit !UiEffects
 ) {
     val menu = this
     val kind = target.kind

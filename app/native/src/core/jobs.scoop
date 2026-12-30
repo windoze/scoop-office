@@ -1,28 +1,34 @@
 package scoop.office.app
 
+import scoop.asyncio.EventLoop
 import scoop.window.asyncio.currentApplicationScope
 
+internal typealias OfficeTask = suspend CoroutineScope.() -> Unit
+    !{Context<EventLoop>, Context<Job>, Throw<Throwable>}
+
 internal interface OfficeTasks {
-    fun start(work: suspend CoroutineScope.() -> Unit, done: () -> Unit): () -> Unit
+    fun start(work: OfficeTask, done: UiAction): UiAction !UiEffects
 }
 
 /** Both window hosts bind the network jobs to the application scope.
  * The parent owns shutdown. A UI callback must never join the loop it runs on. */
 internal class WindowTasks : OfficeTasks {
-    public override fun start(
-        work: suspend CoroutineScope.() -> Unit,
-        done: () -> Unit
-    ): () -> Unit {
-        val _ = currentApplicationScope()
-            .launch {
-                try {
-                    work(this)
-                } catch (_: Throwable) {
-                    // Raw transport errors may contain private request data.
-                } finally {
-                    done()
+    public override fun start(work: OfficeTask, done: UiAction): UiAction {
+        val scope = currentApplicationScope()
+        val loop = askOrNone<Context<EventLoop>>() ?:
+            throw MissingContextException(Some("no active application event loop"))
+        handle(Context(loop)) {
+            val _ = scope
+                .launch {
+                    try {
+                        work(this)
+                    } catch (_: Throwable) {
+                        // Raw transport errors may contain private request data.
+                    } finally {
+                        done()
+                    }
                 }
-            }
+        }
         return {}
     }
 }

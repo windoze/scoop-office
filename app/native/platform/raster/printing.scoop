@@ -6,7 +6,7 @@ import scoop.window.*
 internal class OfficePrinter(private val window: Window) {
     val pending: Boolean get() = false
 
-    fun start(active: ActiveApplication, pages: PrintDocument, done: (String) -> Unit) {
+    fun start(active: ActiveApplication, pages: PrintDocument, done: (String) -> Unit !UiEffects) {
         val result = officePrintDialog(window, pages)
         done(
             when (result) {

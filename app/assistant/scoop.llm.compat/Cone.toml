@@ -10,10 +10,10 @@ readme = "README.md"
 
 [dependencies]
 "scoop:scoop.core" = "0.1.0"
-"scoop:scoop.std" = "0.1.0"
-"scoop:scoop.json" = "0.1.4"
-"scoop:scoop.url" = "0.1.1"
-"scoop:scoop.llm.client" = "0.1.4"
+"scoop:scoop.std" = "0.2.0"
+"scoop:scoop.json" = "0.2.0"
+"scoop:scoop.url" = "0.2.0"
+"scoop:scoop.llm.client" = "0.2.0"
 
 [test-dependencies]
 "scoop:scoop.test" = "0.1.0"

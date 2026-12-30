@@ -3,7 +3,7 @@ package scoop.office.app
 import scoop.platform.time.SystemClock
 
 @Extern(name = "scoop_office_local_offset")
-private fun localOffsetSeconds(epochSeconds: Long): Long
+private fun localOffsetSeconds(epochSeconds: Long): Long !{}
 
 /** Sample the instant and its civil offset together, including at DST transitions. */
 internal fun workbookLocalMillis(): Long {

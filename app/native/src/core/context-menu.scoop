@@ -62,7 +62,7 @@ internal class OfficeContextItem(
     val enabled: Boolean,
     val divide: Boolean,
     val shortcut: ShortcutChord?,
-    val action: () -> Unit
+    val action: UiAction
 )
 
 /** Commands stay with the originating window and are resolved by native item ID, not label. */
@@ -70,7 +70,7 @@ internal class OfficeContextMenu {
     val items = ArrayList<OfficeContextItem>()
     private var divider = false
 
-    fun item(label: String, enabled: Boolean = true, command: String = "", action: () -> Unit) {
+    fun item(label: String, enabled: Boolean = true, command: String = "", action: UiAction) {
         val shortcut = officeContextShortcut(if (command == "") label else command)
         items.add(OfficeContextItem(label, enabled, divider, shortcut, action))
         divider = false

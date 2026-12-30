@@ -11,7 +11,7 @@ import scoop.window.*
 internal class PageField(
     private val scope: ComponentScope,
     private val document: InputArea,
-    private val jump: (Long) -> Unit
+    private val jump: (Long) -> Unit !UiEffects
 ) {
     private var number = 0L
     private val field = scope

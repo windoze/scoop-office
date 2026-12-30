@@ -14,7 +14,7 @@ import scoop.text.layout.skia.*
 internal class SheetGraphics(
     val layout: LayoutEngine,
     val renderer: SkiaRenderer,
-    val picture: (String) -> Image
+    val picture: (String) -> Image !{Throw<Throwable>}
 )
 
 private val sheetFace = FontRequest(["sans-serif"], 16.0)

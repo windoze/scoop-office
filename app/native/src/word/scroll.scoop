@@ -12,7 +12,7 @@ internal class WordScroll(
     private val scope: ComponentScope,
     area: InputArea,
     private val position: ScrollPosition,
-    moved: () -> Unit
+    moved: UiAction
 ) {
     private val state = ScrollState()
     private val viewport = scope.scrollViewport(state)

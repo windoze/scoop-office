@@ -14,12 +14,12 @@ private class OfficePopup(
     val actions: ArrayList<PopupAction>
 )
 
-private class PopupAction(val id: MenuItemId, val run: () -> Unit)
+private class PopupAction(val id: MenuItemId, val run: UiAction)
 
 internal class OfficeShell(private val window: Window) {
     private val printer = OfficePrinter(window)
     private var dialog: FileDialogSession<Path>? = None
-    private var picked: (Path) -> Unit = { _ -> Unit }
+    private var picked: PathReceiver = { _ -> Unit }
     private var output: OfficePopup? = None
     val busy: Boolean get() = dialog?.id != None || output?.popup?.id != None || printer.pending
 
@@ -49,7 +49,7 @@ internal class OfficeShell(private val window: Window) {
         active: ActiveApplication,
         name: String?,
         extensions: Array<String>,
-        done: (Path) -> Unit
+        done: PathReceiver
     ) {
         val target = DialogTarget.Owner(window)
         val types = if (extensions.size == 0L) FileTypes.Any else FileTypes.Extensions(extensions)
@@ -69,7 +69,7 @@ internal class OfficeShell(private val window: Window) {
         picked = done
     }
 
-    fun menu(app: ActiveApplication, box: Rect, command: (String) -> Unit) {
+    fun menu(app: ActiveApplication, box: Rect, command: (String) -> Unit !UiEffects) {
         val items = OfficeContextMenu()
         items.item("打印…") { command("print") }
         items.item("另存为 PDF…") { command("pdf") }
@@ -100,7 +100,7 @@ internal class OfficeShell(private val window: Window) {
         }
     }
 
-    fun print(active: ActiveApplication, pages: PrintDocument, done: (String) -> Unit) {
+    fun print(active: ActiveApplication, pages: PrintDocument, done: (String) -> Unit !UiEffects) {
         printer.start(active, pages, done)
     }
 

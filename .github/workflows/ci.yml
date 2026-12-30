@@ -27,16 +27,18 @@ jobs:
           cache: npm
       - uses: scoop-lang/scoop-base-cones/.github/actions/install-scoop@151c2248196a7ef5790cd40433bb9788330a51d84f6126f37c95fb919e4df7b3
         with:
-          version: 0.1.14
+          version: 0.2.0-alpha.2
           target: wasm32-unknown-wasmgc
       - name: Install the host SDK for the LLM codec generator
         run: scoopup target add x86_64-unknown-linux-gnu --skip-docs
       - uses: scoop-lang/scoop-base-cones/.github/actions/install-emscripten@151c2248196a7ef5790cd40433bb9788330a51d84f6126f37c95fb919e4df7b3
-      - name: Validate browser code and signing orchestration
+      - name: Check Scoop formatting and JavaScript syntax
         run: |
           npm ci --ignore-scripts
-          scoop fmt --check app/web/src/*.scoop app/web/common/*.scoop app/web/panels/src/*.scoop app/assistant/*.scoop app/assistant/wasm/src/*.scoop
+          git ls-files -z -- 'app/*.scoop' | xargs -0 scoop fmt --check
           for file in app/web/web/*.mjs scripts/*.mjs tests/*.mjs; do node --check "$file"; done
+      - name: Test the shared LLM protocol adapter
+        run: scoop test app/assistant/scoop.llm.compat --release
       - name: Compile the editor, Skia and format libraries
         run: python app/web/build.py build/web
       - name: Test ports against the compiled editor
@@ -109,7 +111,7 @@ jobs:
           python-version: '3.13'
       - uses: scoop-lang/scoop-base-cones/.github/actions/install-scoop@151c2248196a7ef5790cd40433bb9788330a51d84f6126f37c95fb919e4df7b3
         with:
-          version: 0.1.14
+          version: 0.2.0-alpha.2
       - name: Provide swap for the Linux native compiler and linker
         if: runner.os == 'Linux'
         shell: bash
@@ -154,7 +156,7 @@ jobs:
         run: |
           driver=scoop
           if [[ "$RUNNER_OS" == Windows ]]; then driver=sco; fi
-          "$driver" install scoop:scoop-bundle:0.1.1
+          "$driver" install scoop:scoop-bundle:0.2.0
       - name: Test the Scoop editors and saved document history
         run: python scripts/native.py --test --ui build/ui
       - name: Build native packages and test startup and conversion

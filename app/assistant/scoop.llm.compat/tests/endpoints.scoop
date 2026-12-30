@@ -7,9 +7,9 @@ import scoop.test.*
 import scoop.url.Url
 import scoop.url.UrlParseException
 
-private val cases = Json.parse(includeStr("endpoints.json"))
-
 @Test private class Endpoints {
+    private val cases = Json.parse(includeStr("endpoints.json"))
+
     @Test fun routesMatchTheClientAndBrowser() {
         for (item in cases["valid"]!!.elements()) {
             val protocol = item[1L].asString()

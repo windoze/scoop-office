@@ -86,7 +86,13 @@ private fun appendTask(e: Editor, range: ByteRange): StoryTask = StoryTask(
         }
         val reader = StoryTask(officeEditor(base), "r", "assistant-r", all, EditAccess())
         assertFailsWith<IllegalArgumentException> { reader.submit(offerParagraph(reader, "\n新段")) }
-        val writer = StoryTask(officeEditor(base), "w", "work-author", all, EditAccess(write = true))
+        val writer = StoryTask(
+            officeEditor(base),
+            "w",
+            "work-author",
+            all,
+            EditAccess(write = true)
+        )
         assertFailsWith<IllegalArgumentException> {
             writer.submit(offerParagraph(writer, "\n新段"), false)
         }

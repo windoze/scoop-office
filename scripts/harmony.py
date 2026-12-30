@@ -1,6 +1,5 @@
 """Build the native ARM64 HarmonyOS desktop HAP and optionally run it with hdc."""
 import argparse
-from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -10,7 +9,7 @@ import tempfile
 import tomllib
 import zipfile
 
-from native import DRIVER, ROOT, copy_font_licenses, prepare_sdk, run, stage, toolchain_info
+from native import DRIVER, ROOT, copy_font_licenses, local_toolchain, prepare_sdk, run, stage, toolchain_info
 
 TARGET = "aarch64-unknown-linux-ohos"
 APP = ROOT / "app/hmos"
@@ -77,20 +76,6 @@ def check_hap(hap, version, bundle):
                 raise SystemExit(f"Empty HarmonyOS library: {name}")
 
 
-@contextmanager
-def local_toolchain():
-    # Scoop includes the sysroot path in its native compilation cache keys.
-    # Reuse the staging path and refresh the SDK and headers on every build.
-    work = PROJECT / "toolchain"
-    if work.exists():
-        shutil.rmtree(work)
-    work.mkdir()
-    try:
-        yield work
-    finally:
-        shutil.rmtree(work)
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tools", type=Path, default=os.environ.get(
@@ -107,13 +92,13 @@ def main():
     cache = Path(os.environ.get("SCOOP_PACKAGE_CACHE_DIR", home / "packages")).resolve()
     executable = home / "commands" / ("scoop-hmos.exe" if os.name == "nt" else "scoop-hmos")
     if not executable.is_file() or not native.is_dir():
-        parser.error("Install scoop:scoop-hmos:0.1.1 or later and set --tools to the HarmonyOS Command Line Tools root")
+        parser.error("Install scoop:scoop-hmos:0.2.0 or later and set --tools to the HarmonyOS Command Line Tools root")
     version, bundle = stage_harmony(executable)
     for command in ("resolve", "fetch"):
         run(DRIVER, "pm", command, PROJECT, "--target", TARGET, "--package-cache-dir", cache,
             *(["--offline"] if args.offline else []))
     root = Path(toolchain_info()["Root"])
-    with local_toolchain() as work:
+    with local_toolchain(PROJECT) as work:
         sysroot = prepare_sdk(root, TARGET, cache, work, ROOT.parent / "scoop-ui",
                               args.offline, PROJECT)
         if args.check:

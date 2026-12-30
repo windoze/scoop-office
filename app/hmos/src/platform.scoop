@@ -9,7 +9,10 @@ internal fun officePlatformTheme(): scoop.ui.style.Theme = fluentTheme()
 
 /** ArkUI owns drag, double-click, resize and the three title buttons. */
 private class SystemFrame : OfficeFrameControls {
-    public override fun observe(scope: ComponentScope, changed: (Double, Double) -> Unit) {
+    public override fun observe(
+        scope: ComponentScope,
+        changed: (Double, Double) -> Unit !UiEffects
+    ) {
         scope.claimWindowFrame()
         scope
             .observeFrameMetrics { metrics ->
@@ -31,10 +34,10 @@ internal fun officeControls(window: Window): OfficeFrameControls? = Some(SystemF
 
 internal class OfficePrinter(private val window: Window) {
     private var session: PrintSession? = None
-    private var finish: (String) -> Unit = { _ -> Unit }
+    private var finish: (String) -> Unit !UiEffects = { _ -> Unit }
     val pending: Boolean get() = session?.id != None
 
-    fun start(active: ActiveApplication, pages: PrintDocument, done: (String) -> Unit) {
+    fun start(active: ActiveApplication, pages: PrintDocument, done: (String) -> Unit !UiEffects) {
         session = Some(window.printPdf(pages.pdf()))
         finish = done
     }

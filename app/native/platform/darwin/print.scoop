@@ -25,7 +25,7 @@ internal class OfficePrinter(private val window: Window) {
                 }
         }
 
-    fun start(active: ActiveApplication, pages: PageSource, done: (String) -> Unit) {
+    fun start(active: ActiveApplication, pages: PageSource, done: (String) -> Unit !UiEffects) {
         if (closed || pending) return
         val printer = service ?: openPrintService()
         service = Some(printer)
@@ -52,7 +52,11 @@ internal class OfficePrinter(private val window: Window) {
         )
     }
 
-    private fun present(app: ActiveApplication, document: PrintDocument, done: (String) -> Unit) {
+    private fun present(
+        app: ActiveApplication,
+        document: PrintDocument,
+        done: (String) -> Unit !UiEffects
+    ) {
         try {
             val session = app.showPrintDialog(window, document, PrintDialogOptions("Scoop Office"))
             panel = Some(session)

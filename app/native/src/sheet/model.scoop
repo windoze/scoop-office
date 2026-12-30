@@ -48,7 +48,10 @@ internal struct SheetChange(
             after?.merges?.size
 }
 
-internal class SheetBook(initial: XlsxWorkbook, val clock: () -> Long = { workbookLocalMillis() }) {
+internal class SheetBook(
+    initial: XlsxWorkbook,
+    val clock: () -> Long !UiEffects = { workbookLocalMillis() }
+) {
     private var original = initial.{sheets: [], styles: []}
     val pages = ArrayList<SheetPage>()
     private var styles = initial.styles
@@ -63,7 +66,7 @@ internal class SheetBook(initial: XlsxWorkbook, val clock: () -> Long = { workbo
     }
     fun frame(): WorkbookFrame = WorkbookFrame(snapshot(), structure, revision)
     val history = EditHistory<SheetChange?>(None, 80L)
-    var onRevision: ((String, String, XlsxWorkbook) -> Unit)? = None
+    var onRevision: ((String, String, XlsxWorkbook) -> Unit !UiEffects)? = None
 
     init {
         validateXlsx(initial)

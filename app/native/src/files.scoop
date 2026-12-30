@@ -138,9 +138,9 @@ internal enum OfficeResult {
 
 /** The worker owns its entire result until join. UI resources never cross this boundary. */
 internal class OfficeIO(
-    val finish: (OfficeResult) -> Unit,
-    run: () -> OfficeResult,
-    wake: () -> Unit
+    val finish: (OfficeResult) -> Unit !UiEffects,
+    run: () -> OfficeResult !UiEffects,
+    wake: UiAction
 ) {
     private var value: OfficeResult = OfficeResult.Failed
     private val finished = AtomicBoolean(false)

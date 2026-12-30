@@ -85,7 +85,7 @@ internal fun SheetFrame.selectContext(at: Point): SheetMenuTarget? {
 internal fun OfficeContextMenu.sheetCommands(
     book: SheetBook,
     target: SheetMenuTarget,
-    run: (String) -> Unit
+    run: (String) -> Unit !UiEffects
 ) {
     sheetItems(book, target, run)
     if (!book.reading) {
@@ -98,7 +98,7 @@ internal fun OfficeContextMenu.sheetCommands(
 private fun OfficeContextMenu.sheetItems(
     book: SheetBook,
     target: SheetMenuTarget,
-    run: (String) -> Unit
+    run: (String) -> Unit !UiEffects
 ) {
     val p = book.page
     val editable = !book.reading

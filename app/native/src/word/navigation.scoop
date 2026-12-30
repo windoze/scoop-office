@@ -52,7 +52,7 @@ internal class WordNavigation(
     private var shared: ReadOnlyPages? = None
     var width = 0.0
     private val compactOpen = state(false)
-    var layoutChanged: () -> Unit = {}
+    var layoutChanged: UiAction = {}
     val visibility = binding({ rail(width) > 0.0 }, { value -> setVisible(value) })
 
     fun rail(width: Double): Double = if (outline.open.value &&

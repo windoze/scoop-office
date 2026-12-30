@@ -9,7 +9,7 @@ import scoop.text.*
 private class AssistantTrial(
     format: String,
     initial: OfficeFile,
-    private val publish: (WorkspaceChange, String) -> Boolean
+    private val publish: (WorkspaceChange, String) -> Boolean !UiEffects
 ) {
     var position = OfficePosition()
     private val history = WorkspaceHistory(

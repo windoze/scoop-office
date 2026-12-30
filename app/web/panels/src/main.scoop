@@ -3,10 +3,10 @@ package scoop.office.app
 import scoop.json.*
 
 @Extern(name = "office_panel_read")
-private fun read(destination: Ptr<Byte>?, capacity: Int): Int
+private fun read(destination: Ptr<Byte>?, capacity: Int): Int !{}
 
 @Extern(name = "office_panel_write")
-private fun write(error: Int, p: Ptr<UInt8>, length: Int)
+private fun write(error: Int, p: Ptr<UInt8>, length: Int) !{}
 
 private fun request(): JsonValue {
     @Unsafe {

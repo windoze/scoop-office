@@ -6,10 +6,10 @@ import scoop.llm.client.*
 import scoop.time.Duration
 
 @Extern(name = "office_inbox")
-private fun read(out: Ptr<Byte>?, n: Int): Int
+private fun read(out: Ptr<Byte>?, n: Int): Int !{}
 
 @Extern(name = "office_emit")
-private fun post(kind: Int, p: Ptr<UInt8>, n: Int)
+private fun post(kind: Int, p: Ptr<UInt8>, n: Int) !{}
 
 private fun emit(kind: Int, text: String) {
     @Unsafe {
@@ -52,6 +52,15 @@ private suspend fun receive(): JsonValue {
 // One turn owns one instance. Only the worker knows the provider history.
 // Aborting the turn terminates its worker, including the in-flight Fetch.
 fun main() {
+    try {
+        runTurn()
+    } catch (_: Throwable) {
+        // Loop startup and shutdown must use the same private failure channel.
+        emit(4, "")
+    }
+}
+
+private fun runTurn() {
     eventLoop()
         .run suspend {
             try {

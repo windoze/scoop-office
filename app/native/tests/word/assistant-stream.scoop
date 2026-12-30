@@ -129,7 +129,7 @@ private fun withChatFixture(
     serve: suspend (AsyncTcpListener) -> Unit,
     startChat: Boolean = true,
     manuscript: String? = None,
-    completed: () -> Unit = {},
+    completed: UiAction = {},
     test: (AssistantHost, Editor) -> Unit
 ) {
     val port = AtomicLong(0L)

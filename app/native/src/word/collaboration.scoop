@@ -5,11 +5,11 @@ import scoop.document.editor.*
 internal fun wordCollaborationUi(
     studio: Studio,
     editor: Editor,
-    writable: () -> Boolean,
-    detach: () -> Unit,
-    changed: () -> Unit,
-    close: () -> Unit,
-    save: () -> Unit
+    writable: () -> Boolean !UiEffects,
+    detach: UiAction,
+    changed: UiAction,
+    close: UiAction,
+    save: UiAction
 ): CollaborationUi = CollaborationUi(
     studio, { action, value, note, cue -> editor.cooperate(action, value, note, cue) },
     { writable() && editor.marked == None }, detach, changed, close, save

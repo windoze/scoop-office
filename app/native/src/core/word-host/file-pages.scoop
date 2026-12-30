@@ -9,7 +9,7 @@ import scoop.text.layout.skia.SkiaFonts
 
 /** Check before replacing the editor history. Large documents only need a first
  * delivery here. Full export uses a separate engine and renderer throughout. */
-private fun checkOpening(layout: WordLayout, doc: Story, cancelled: () -> Boolean) {
+private fun checkOpening(layout: WordLayout, doc: Story, cancelled: () -> Boolean !UiEffects) {
     val checked = AtomicBoolean(false)
     val control = WorkControl({ checked.load() || cancelled() })
     val request: Delivery? = if (usePager(doc))
@@ -29,7 +29,7 @@ internal class FilePages(
     private val path: Path,
     private val page: Long,
     private val opening: Boolean,
-    private val post: () -> Unit
+    private val post: UiAction
 ) : Closeable {
     private val stopping = AtomicBoolean(false)
     private val done = AtomicBoolean(false)

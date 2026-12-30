@@ -7,10 +7,14 @@ private fun bind(
     context: Ptr<Unit>,
     retire: FunPtr<(Ptr<Unit>) -> Int>,
     owner: Ptr<Unit>
-)
+) !{}
 
 /** Release both callbacks on failed mount and retire the owner on app.close(). */
-internal fun mountOffice(panel: Boolean, dispatch: (Int) -> Int, close: () -> Unit) {
+internal fun mountOffice(
+    panel: Boolean,
+    dispatch: (Int) -> Int !{Throw<Throwable>},
+    close: () -> Unit !{Throw<Throwable>}
+) {
     @Unsafe {
         val calls = foreignCallback<(Ptr<Unit>, Int) -> Int>(
             dispatch, 0, ForeignCallbackMode.Reusable

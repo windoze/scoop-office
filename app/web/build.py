@@ -79,7 +79,7 @@ def packages(project, cache):
             continue
         if source.get("registry") != "https://registry.scoop-lang.org/":
             raise ValueError(f"Unpublished dependency: {coordinate}")
-        # Scoop 0.1.10 uses registry-v6/<registry-id>/src/<group>/<name>/<version>.
+        # Use the registry package that matches the resolved version.
         (path,) = (cache / "registry-v6").glob(f"*/src/{group}/{name}/{version}")
         result[name] = path
     return result

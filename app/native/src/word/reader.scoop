@@ -20,7 +20,7 @@ internal class Reader(
     val book: Book get() = current
     private var records = makePages(current)
     val pages: ReadOnlyPages get() = records
-    var refresh: () -> Unit = {}
+    var refresh: UiAction = {}
     fun advance(next: Book, repaint: Boolean = true) {
         if (!sameStory(current.story, next.story))
             throw IllegalStateException(Some("wrong document"))

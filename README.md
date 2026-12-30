@@ -86,7 +86,7 @@
 
 ## 构建原生应用
 
-使用 Scoop 0.1.14、Python 3.11 以上版本、Git 和对应平台的编译环境。Windows 使用 MSVC 开发者终端和 `sco`。Linux 桌面链接依赖和安装包工具见 [CI](.github/workflows/ci.yml)。SDK 缺少 Skia 头文件时，脚本优先读取已解析版本的包缓存，也可以用 `--ui ../scoop-ui` 指定头文件辅助脚本。
+使用 Scoop 0.2.0-alpha.2、Python 3.11 以上版本、Git 和对应平台的编译环境。Windows 使用 MSVC 开发者终端和 `sco`。Linux 桌面链接依赖和安装包工具见 [CI](.github/workflows/ci.yml)。SDK 缺少 Skia 头文件时，脚本优先读取已解析版本的包缓存，也可以用 `--ui ../scoop-ui` 指定头文件辅助脚本。
 
 ```sh
 git submodule update --init
@@ -96,7 +96,7 @@ python3 scripts/native.py --sample text
 python3 scripts/native.py --read-only --open report.docx
 python3 scripts/native.py --convert input.xlsx output.ods
 python3 scripts/native.py --convert input.docx output.pdf
-scoop install scoop:scoop-bundle:0.1.1
+scoop install scoop:scoop-bundle:0.2.0
 python3 scripts/native.py --bundle
 ```
 
@@ -106,7 +106,7 @@ Word 97–2003 DOC 可以显示并另存正文中的浮动图片、文本框、�
 
 桌面版和网页版通过 `scoop.graphics.tiff` 和 `scoop.graphics.emf` 解码 TIFF、EMF 和 WMF。构建时从包仓库取得解码器，文档中保留原始图片数据。
 
-桌面版使用 `scoop.window` 0.1.13 或以上版本，另存为时可切换格式并自动更新扩展名。开发窗口库时可用 `python3 scripts/native.py --local-window --bundle` 直接编译相邻的 `../scoop-ui`。库在其他位置时加 `--ui 路径`。
+桌面版使用 `scoop.window` 0.2.0 或以上版本，另存为时可切换格式并自动更新扩展名。开发窗口库时可用 `python3 scripts/native.py --local-window --bundle` 直接编译相邻的 `../scoop-ui`。库在其他位置时加 `--ui 路径`。
 
 `--sample` 和 `--new` 接受 text、sheet、slides。`--convert` 支持同类 Office 格式互转和三种工作区导出 PDF，输出文件必须不存在。也可以从 `build/native-<target>` 直接启动程序。`--smoke` 会打开三个编辑器和只读视图，并测试第二个窗口的创建与关闭。
 
@@ -120,7 +120,7 @@ macOS 的「文件」菜单提供新建、打开、保存、另存为、导出 P
 
 ```sh
 scoopup target add aarch64-unknown-linux-ohos --skip-docs
-scoop install scoop:scoop-hmos:0.1.1
+scoop install scoop:scoop-hmos:0.2.0
 export SCOOP_HMOS_HOME="$HOME/repos/command-line-tools"
 python3 scripts/harmony.py --check
 python3 scripts/harmony.py
@@ -139,7 +139,7 @@ python3 scripts/harmony.py --device 127.0.0.1:5555
 
 ## Web 构建和验证
 
-使用 Node.js、Chrome、Scoop 0.1.14 与 Emscripten 7.0.5。Scoop 需要同时安装本机和 `wasm32-unknown-wasmgc` 两个目标。构建时，`scoop.llm.client` 的编解码代码生成器在本机运行。
+使用 Node.js、Chrome、Scoop 0.2.0-alpha.2 与 Emscripten 7.0.5。Scoop 需要同时安装本机和 `wasm32-unknown-wasmgc` 两个目标。构建时，`scoop.llm.client` 的编解码代码生成器在本机运行。
 
 ```sh
 npm ci --ignore-scripts

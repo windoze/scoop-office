@@ -14,49 +14,60 @@ import scoop.window.LogicalPosition
 /** One pane keeps its document alive when another workspace owns the window. */
 internal interface OfficePane {
     public val history: SaveHistory
+        get() !UiEffects
     public val position: OfficePosition
-    public fun view(): View
-    public fun snapshot(): OfficeFile
-    public fun printDocument(fonts: FontCollection): PrintDocument
-    public fun modeChanged()
-    public fun close()
+        get() !UiEffects
+    public fun view(): View !UiEffects
+    public fun snapshot(): OfficeFile !UiEffects
+    public fun printDocument(fonts: FontCollection): PrintDocument !UiEffects
+    public fun modeChanged() !UiEffects
+    public fun close() !UiEffects
 }
+
+internal typealias PictureReceiver = (Array<Byte>) -> Unit !UiEffects
+
+internal typealias PathReceiver = (Path) -> Unit !UiEffects
 
 internal class OfficeBridge(
     val desktop: Desktop,
     val documentId: Long,
-    private val modified: () -> Unit,
-    private val redraw: () -> Unit,
-    private val message: (String) -> Unit,
-    private val choose: () -> Unit,
-    private val write: (Boolean) -> Unit,
-    private val start: () -> Unit,
-    private val image: ((Array<Byte>) -> Unit) -> Unit
+    private val modified: UiAction,
+    private val redraw: UiAction,
+    private val message: (String) -> Unit !UiEffects,
+    private val choose: UiAction,
+    private val write: (Boolean) -> Unit !UiEffects,
+    private val start: UiAction,
+    private val image: (PictureReceiver) -> Unit !UiEffects
 ) {
     // Replacing an open file must also replace the editor and its native IME
     // connection. A different document may restart its revisions at zero.
     val viewKey = ViewKey.Number(documentId)
     val studio: Studio get() = desktop.studio
     var reading = false
-    var toggleNavigation: () -> Unit = {}
-    var showContext: (LogicalPosition, OfficeContextMenu) -> Boolean = { _, _ -> false }
-    var commitDraft: () -> Unit = {}
-    var exportFile: (String, String, (Path) -> Unit) -> Unit = { _, _, _ -> Unit }
-    var saveWorkingCopy: () -> Unit = {}
-    var recordRevision: (String, String, OfficeFile, OfficePosition) -> Unit = { _, _, _, _ ->
+    var toggleNavigation: UiAction = {}
+    var showContext: (LogicalPosition, OfficeContextMenu) -> Boolean !UiEffects = { _, _ -> false }
+    var commitDraft: UiAction = {}
+    var exportFile: (String, String, PathReceiver) -> Unit !UiEffects = { _, _, _ -> Unit }
+    var saveWorkingCopy: UiAction = {}
+    var recordRevision: (String, String, OfficeFile, OfficePosition) -> Unit !UiEffects = {
+        _,
+        _,
+        _,
+        _
+        ->
         Unit
     }
-    var acceptingEdits: () -> Boolean = { false }
-    var publishEdit: (WorkspaceChange, String) -> Boolean = { _, _ -> false }
-    var activePosition: () -> OfficePosition = { OfficePosition() }
-    var activeSelection: () -> WorkspaceSelection = { WorkspaceSelection() }
-    var restoreRevision: (OfficeFile, OfficePosition) -> Boolean = { _, _ -> false }
-    var canDrop: () -> Boolean = { false }
-    var canDropAt: (Point) -> Boolean = { _ -> true }
-    var openDrop: (Path) -> Boolean = { _ -> false }
-    var loadDropImage: (Path, (Array<Byte>) -> Unit) -> Unit = { _, _ -> Unit }
-    var dropText: (Point, String) -> Boolean = { _, _ -> false }
-    var dropImage: (Point, Array<Byte>) -> Boolean = { _, _ -> false }
+    var acceptingEdits: () -> Boolean !UiEffects = { false }
+    var publishEdit: (WorkspaceChange, String) -> Boolean !UiEffects = { _, _ -> false }
+    var activePosition: () -> OfficePosition !UiEffects = { OfficePosition() }
+    var activeSelection: () -> WorkspaceSelection !UiEffects = { WorkspaceSelection() }
+    var restoreRevision: (OfficeFile, OfficePosition) -> Boolean !UiEffects = { _, _ -> false }
+    var canDrop: () -> Boolean !UiEffects = { false }
+    var canDropAt: (Point) -> Boolean !UiEffects = { _ -> true }
+    var openDrop: (Path) -> Boolean !UiEffects = { _ -> false }
+    var loadDropImage: (Path, PictureReceiver) -> Unit !UiEffects = { _, _ -> Unit }
+    var dropText: (Point, String) -> Boolean !UiEffects = { _, _ -> false }
+    var dropImage: (Point, Array<Byte>) -> Boolean !UiEffects = { _, _ -> false }
     fun changed() {
         modified()
     }
@@ -75,7 +86,7 @@ internal class OfficeBridge(
     fun home() {
         start()
     }
-    fun pickImage(done: (Array<Byte>) -> Unit) {
+    fun pickImage(done: PictureReceiver) {
         image(done)
     }
 }

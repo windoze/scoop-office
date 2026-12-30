@@ -348,11 +348,11 @@ private class WordSession(val bridge: OfficeBridge, val edits: WordEdits) {
     }
     var tab = 0L
     var follow = true
-    var refresh: () -> Unit = {}
+    var refresh: UiAction = {}
     var revision = 1L
     var clip: Story? = None
-    var rerender: () -> Unit = {}
-    var syncInput: () -> Unit = {}
+    var rerender: UiAction = {}
+    var syncInput: UiAction = {}
     private fun refreshAssistant() {
         if (!closed) assistant.refresh()
     }
@@ -397,7 +397,7 @@ private class WordSession(val bridge: OfficeBridge, val edits: WordEdits) {
             }, { refreshAssistant() }, Some(studio.layout), {
                 collaboration.invalidate();
                 refreshAssistant()
-            }, settings = officeAssistantSettings
+            }, settings = AssistantSettings.shared
         ),
         {
             !closed &&
@@ -494,7 +494,7 @@ internal fun showWordContext(
     bridge: OfficeBridge,
     event: InputEvent,
     target: WordContext,
-    perform: (String) -> Unit
+    perform: (String) -> Unit !UiEffects
 ): Boolean = bridge
     .contextMenu(event) {
         for (entry in target.items) {

@@ -6,7 +6,7 @@ import scoop.json.*
 import scoop.llm.client.*
 import scoop.platform.concurrent.Mutex
 
-internal fun AssistantChat.request(wake: () -> Unit, tasks: OfficeTasks): AssistantStream =
+internal fun AssistantChat.request(wake: UiAction, tasks: OfficeTasks): AssistantStream =
     AssistantStream(
         binding,
         request(),
@@ -45,7 +45,7 @@ private fun assistantServiceError(status: UInt): String {
 internal class AssistantStream(
     model: LlmModel,
     request: LlmRequest,
-    wake: () -> Unit,
+    wake: UiAction,
     private val tasks: OfficeTasks,
     private val test: Boolean = false
 ) {
@@ -59,7 +59,7 @@ internal class AssistantStream(
     val failure: String get() = mutex.withLock { error }
     private val worker = begin(model, request, wake)
 
-    private fun begin(model: LlmModel, request: LlmRequest, wake: () -> Unit): () -> Unit {
+    private fun begin(model: LlmModel, request: LlmRequest, wake: UiAction): UiAction {
         val self = this
         return tasks
             .start(

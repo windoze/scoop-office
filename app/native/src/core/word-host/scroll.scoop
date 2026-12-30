@@ -13,7 +13,7 @@ import scoop.window.*
  * delivered before the next layout. Preserve a fractional page on resize. */
 internal class ScrollPosition {
     // Coalesce all wheel events between layouts into one absolute request.
-    var request: (Long, Long) -> Unit = { _, _ -> Unit }
+    var request: (Long, Long) -> Unit !UiEffects = { _, _ -> Unit }
     private fun notify(target: Double, extent: Double, stride: Double) {
         if (atEnd || target >= 100000.0) {
             request(100000L, 100000L)

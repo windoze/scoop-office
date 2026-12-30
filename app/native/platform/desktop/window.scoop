@@ -18,7 +18,7 @@ private class DesktopFrame(private val mode: TitleMode) : OfficeFrameControls {
     else
         content
 
-    private fun margins(value: WindowFrameMetrics?, changed: (Double, Double) -> Unit) {
+    private fun margins(value: WindowFrameMetrics?, changed: (Double, Double) -> Unit !UiEffects) {
         if (mode == TitleMode.Client) {
             changed(0.0, officeControlWidth)
             return
@@ -36,7 +36,10 @@ private class DesktopFrame(private val mode: TitleMode) : OfficeFrameControls {
         changed(left, 0.0)
     }
 
-    public override fun observe(scope: ComponentScope, changed: (Double, Double) -> Unit) {
+    public override fun observe(
+        scope: ComponentScope,
+        changed: (Double, Double) -> Unit !UiEffects
+    ) {
         scope.claimWindowFrame()
         margins(scope.nativeWindow.frameMetrics, changed)
         scope
@@ -102,10 +105,10 @@ internal class DocumentWindow(val window: Window, val start: WindowStart, var na
 private class DocumentWindows(
     private val caption: String,
     private val initial: Story,
-    private val mount: (Desktop, ActiveApplication) -> Unit
+    private val mount: OfficeMount
 ) : Closeable {
     private val windows = ArrayList<DocumentWindow>()
-    private val pending = ArrayList<(Desktop) -> Unit>()
+    private val pending = ArrayList<OfficeWindowSetup>()
     private val requestedFiles = ArrayList<Path>()
     private var recent = OfficeRecentDocuments()
     private var launched = false
@@ -194,7 +197,7 @@ private class DocumentWindows(
     private fun create(
         host: UiHost,
         active: ActiveApplication,
-        start: (Desktop, ActiveApplication) -> Unit
+        start: OfficeMount
     ) {
         val label = caption
         val window = active
@@ -216,8 +219,8 @@ private class DocumentWindows(
             .connect(host, active, window, OfficeShell(window)) { owner, app ->
                 doc.owner = Some(owner)
                 owner.ui = doc.ui
-                owner.mountRoot = { create -> launch.show(component(create)) }
-                owner.openWindow = { init ->
+                owner.mountRoot = { create: OfficeRoot -> launch.show(component(create)) }
+                owner.openWindow = { init: OfficeWindowSetup ->
                     if (!quitting) {
                         pending.add(init)
                         owner.wake()
@@ -377,7 +380,7 @@ private class DocumentWindows(
 internal fun runDesktop(
     caption: String,
     initialStory: Story,
-    mount: (Desktop, ActiveApplication) -> Unit
+    mount: OfficeMount
 ) {
     val app = Application(
         applicationOptions {
@@ -391,7 +394,7 @@ internal fun runDesktop(
     )
     DocumentWindows(caption, initialStory, mount)
         .use { documents ->
-            context(officeTheme) {
+            handle(Context(officeTheme)) {
                 UiHost(onRootError = { id, error -> documents.rootError(id, error) }) {
                     host,
                     active,

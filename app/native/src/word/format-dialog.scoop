@@ -40,8 +40,8 @@ private fun wordSelector(
  * the document and selection still refer to the user's original target. */
 internal class WordFormatDialog(
     private val editor: Editor,
-    private val available: () -> Boolean,
-    private val changed: () -> Unit
+    private val available: () -> Boolean !UiEffects,
+    private val changed: UiAction
 ) {
     private val opened = state(false)
     private var current: OpenWordForm? by state<OpenWordForm?>(None)

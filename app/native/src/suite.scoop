@@ -82,7 +82,7 @@ internal class OfficeTab(
     val dirty: Boolean get() = pane.history.isDirty || (archive && version != savedVersion)
 }
 
-private class Request(val label: String, val action: () -> Unit, val title: String = "")
+private class Request(val label: String, val action: UiAction, val title: String = "")
 
 internal class Suite(
     val desktop: Desktop,
@@ -107,11 +107,11 @@ internal class Suite(
     }
     var show: Long = -1L
     private var nextId = 0L
-    var redraw: () -> Unit = {}
+    var redraw: UiAction = {}
     val notifications = ToastState()
     private var notice: ToastId? = None
     var saving = false
-    private var request: ((ActiveApplication) -> Unit)? = None
+    private var request: ((ActiveApplication) -> Unit !UiEffects)? = None
     private var pending: Request? = None
     val prompt: String get() = pending?.label ?: ""
     val information: Boolean get() = (pending?.title ?: "") != ""
@@ -139,7 +139,7 @@ internal class Suite(
         case None -> false
     }
     var frames = 0L
-    var onIdle: (ActiveApplication) -> Unit = { _ -> Unit }
+    var onIdle: (ActiveApplication) -> Unit !UiEffects = { _ -> Unit }
     val tab: OfficeTab? get() = at(show)
 
     fun at(k: Long): OfficeTab? = when (k) {
@@ -225,7 +225,7 @@ internal class Suite(
         }
         redraw()
     }
-    fun spawn(start: (Suite) -> Unit): Boolean {
+    fun spawn(start: (Suite) -> Unit !UiEffects): Boolean {
         if (show < 0L) return false
         val observeFrames = smoke
         return desktop.openWindow { owner -> start(mountSuite(owner, observeFrames, false)) }
@@ -242,7 +242,7 @@ internal class Suite(
         clearNotice()
         title()
     }
-    private fun confirm(question: String, act: () -> Unit) {
+    private fun confirm(question: String, act: UiAction) {
         pending = Some(Request(question, act))
         redraw()
     }
@@ -252,13 +252,13 @@ internal class Suite(
         if (discard) question.action() else desktop.closeCancelled()
         redraw()
     }
-    private fun protect(k: Long, task: () -> Unit) {
+    private fun protect(k: Long, task: UiAction) {
         if (at(k)?.dirty == Some(true)) confirm("要放弃对“" + at(k)!!.name + "”的更改吗？", task) else task()
     }
 
     // A confirmation can defer installation until after the IO job has
     // finished. Keep the error boundary around the deferred action too.
-    private fun finishOpen(path: Path, task: () -> Unit) {
+    private fun finishOpen(path: Path, task: UiAction) {
         try {
             task()
         } catch (_: Throwable) {
@@ -268,7 +268,7 @@ internal class Suite(
         }
     }
 
-    private fun protectOpen(k: Long, path: Path, install: () -> Unit) {
+    private fun protectOpen(k: Long, path: Path, install: UiAction) {
         protect(k) { finishOpen(path, install) }
     }
     private fun install(
@@ -281,11 +281,13 @@ internal class Suite(
         nextId += 1L
         val link = OfficeBridge(
             desktop, nextId, { title() }, { redraw() }, { s -> announce(s) },
-            { chooseOpen() }, { asCopy -> save(asCopy) }, { navigate(-1L) }, { done ->
+            { chooseOpen() }, { asCopy -> save(asCopy) }, { navigate(-1L) }, {
+                done: PictureReceiver
+                ->
                 chooseImage(done)
             }
         )
-        link.exportFile = { name, ext, done -> askDialog(Some(name), [ext], done) }
+        link.exportFile = { name, ext, done: PathReceiver -> askDialog(Some(name), [ext], done) }
         link.reading = initiallyReading
         link.showContext = { point, menu ->
             if (tab?.id != Some(link.documentId) || busy || prompt != "" || exiting)
@@ -309,7 +311,7 @@ internal class Suite(
         link.saveWorkingCopy = { save(false, true) }
         link.canDrop = { tab?.id == Some(link.documentId) && canDrop }
         link.openDrop = { path -> link.canDrop() && openDrop(path) }
-        link.loadDropImage = { path, done ->
+        link.loadDropImage = { path, done: PictureReceiver ->
             when (tab) {
                 case Some(val current) ->
                     if (link.canDrop() && !link.reading) loadPicture(current, path, done)
@@ -400,7 +402,7 @@ internal class Suite(
                 doc.assistant?.refresh();
                 redraw()
             },
-            settings = officeAssistantSettings,
+            settings = AssistantSettings.shared,
             workspace = Some(
                 { action, data ->
                     if ((action == "call" || action == "start") && !available())
@@ -524,7 +526,7 @@ internal class Suite(
         current.pane.modeChanged()
         announce("")
     }
-    private fun askDialog(name: String?, extensions: Array<String>, done: (Path) -> Unit) {
+    private fun askDialog(name: String?, extensions: Array<String>, done: PathReceiver) {
         if (busy) return
         request = Some(
             { active ->
@@ -614,12 +616,12 @@ internal class Suite(
             }
         }
     }
-    private fun chooseImage(done: (Array<Byte>) -> Unit) {
+    private fun chooseImage(done: PictureReceiver) {
         val current = tab ?: return
         if (current.bridge.reading) return
         askDialog(None, ["jpg", "jpeg", "png", "webp"]) { path -> loadPicture(current, path, done) }
     }
-    private fun loadPicture(current: OfficeTab, path: Path, done: (Array<Byte>) -> Unit) {
+    private fun loadPicture(current: OfficeTab, path: Path, done: PictureReceiver) {
         val point = current.pane.history.currentPoint
         val at = current.pane.position
         job = Some(

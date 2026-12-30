@@ -3,11 +3,8 @@ package scoop.office.app
 import scoop.asyncio.*
 import scoop.platform.concurrent.Thread
 
-internal class FixtureTasks(private val completed: () -> Unit = {}) : OfficeTasks {
-    public override fun start(
-        work: suspend CoroutineScope.() -> Unit,
-        done: () -> Unit
-    ): () -> Unit {
+internal class FixtureTasks(private val completed: UiAction = {}) : OfficeTasks {
+    public override fun start(work: OfficeTask, done: UiAction): UiAction {
         val thread = Thread
             .start {
                 try {

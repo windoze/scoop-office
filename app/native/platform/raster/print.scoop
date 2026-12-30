@@ -12,10 +12,10 @@ private fun printDialog(
     pages: Int,
     paint: FunPtr<(Ptr<Unit>, Ptr<Unit>, Int) -> Int>,
     context: Ptr<Unit>
-): Int
+): Int !{}
 
 @Extern(name = "office_print_page")
-private fun printPage(target: Ptr<Unit>, width: Int, height: Int, rgba: Ptr<Byte>): Int
+private fun printPage(target: Ptr<Unit>, width: Int, height: Int, rgba: Ptr<Byte>): Int !{}
 
 /** GDI and GTK request one page at a time, in the user's page order.
  * Limit the raster footprint for custom paper sizes. PDF export stays vector. */

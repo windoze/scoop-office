@@ -84,6 +84,10 @@ def main():
         with ZipFile(odt) as archive:
             assert archive.testzip() is None and "content.xml" in archive.namelist()
             assert "风起五丈原" in "".join(ElementTree.fromstring(archive.read("content.xml")).itertext())
+        original = odt.read_bytes()
+        refused = subprocess.run([binary, "--convert", fixture, odt], capture_output=True)
+        if refused.returncode != 1 or odt.read_bytes() != original:
+            raise RuntimeError("Conversion must reject an existing output and leave it unchanged")
         if sys.platform == "darwin":
             app = base / "app" / "Scoop Office.app"
             run("codesign", "--verify", "--deep", "--strict", app)

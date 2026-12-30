@@ -12,8 +12,8 @@ import scoop.text.*
 internal class WorkspaceRevisions(
     val format: String,
     val archive: WorkspaceHistory,
-    private val inspect: (OfficeFile, OfficePosition) -> Unit,
-    private val restore: (OfficeFile, OfficePosition) -> Boolean
+    private val inspect: (OfficeFile, OfficePosition) -> Unit !{Throw<Throwable>},
+    private val restore: (OfficeFile, OfficePosition) -> Boolean !{Throw<Throwable>}
 ) {
     private val line: SnapshotHistory<WorkspaceFrame> get() = archive.line
     private var generation = 0L

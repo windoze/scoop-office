@@ -75,10 +75,12 @@ internal class WordOutline(initial: Story) : Closeable {
     private var lastSection = -1L
     private var lastTab: Int? = None
     private var book: Book? by state<Book?>(None)
-    var jump: (Long) -> Unit = { _ -> Unit }
-    var go: (Long) -> Unit = { _ -> Unit }
+    var jump: (Long) -> Unit !UiEffects = { _ -> Unit }
+    var go: (Long) -> Unit !UiEffects = { _ -> Unit }
     var allowMoves: Boolean by state(false)
-    var reorder: (Story, Long, Long, ChapterPosition) -> Boolean = { _, _, _, _ -> false }
+    var reorder: (Story, Long, Long, ChapterPosition) -> Boolean !UiEffects = { _, _, _, _ ->
+        false
+    }
     private val drag = TreeDrag<WordHeading>(
         { move ->
             val place = when (move.position) {

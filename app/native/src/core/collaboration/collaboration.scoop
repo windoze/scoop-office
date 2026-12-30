@@ -10,17 +10,17 @@ import scoop.window.Utf8Selection
 // their edit sessions, reference resolution and the read-only preview.
 internal class CollaborationUi(
     val studio: Studio,
-    private val request: (String, String, String, String) -> JsonValue,
-    private val writable: () -> Boolean,
-    private val detach: () -> Unit,
-    private val changed: () -> Unit,
-    val close: () -> Unit,
-    val save: () -> Unit,
+    private val request: (String, String, String, String) -> JsonValue !UiEffects,
+    private val writable: () -> Boolean !UiEffects,
+    private val detach: UiAction,
+    private val changed: UiAction,
+    val close: UiAction,
+    val save: UiAction,
     val format: String = "wordlite",
-    private val endPreview: () -> Unit = {}
+    private val endPreview: UiAction = {}
 ) {
     var open = false
-    var invite: () -> Unit = {}
+    var invite: UiAction = {}
     var page = "history"
     var notice = ""
     var warning = false
@@ -32,7 +32,7 @@ internal class CollaborationUi(
     var previewDetail = ""
     var previewDate = ""
     var previewPlain = true
-    var repaint: () -> Unit = {}
+    var repaint: UiAction = {}
     var scroll = 0.0
     val message = TextEditorState()
     val reference = TextEditorState()

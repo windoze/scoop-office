@@ -176,7 +176,20 @@ private class SuiteProbe(private val suite: Suite) {
     }
 }
 
-fun main(args: Array<String>) {
+fun main(args: Array<String>): Int {
+    try {
+        runOffice(args)
+        return 0
+    } catch (error: Exception) {
+        eprintln(error.message ?: "Scoop Office 运行失败")
+        return 1
+    } catch (error: Throwable) {
+        error.printStackTrace()
+        return 1
+    }
+}
+
+private fun runOffice(args: Array<String>) {
     if (args.size == 4L && args[1L] == "--convert") {
         val source = Path.fromString(args[2L])
         val target = Path.fromString(args[3L])

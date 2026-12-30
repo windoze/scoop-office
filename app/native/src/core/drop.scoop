@@ -42,8 +42,8 @@ internal fun officeDropImage(bytes: Array<Byte>): Array<Byte> {
 /** Private to the native drag session. Only the original pane can move the source. */
 internal class OfficeSelectionDrag(
     val owner: OfficeBridge,
-    val accepts: (Point, Boolean) -> Boolean,
-    val commit: (Point, Boolean) -> Boolean
+    val accepts: (Point, Boolean) -> Boolean !UiEffects,
+    val commit: (Point, Boolean) -> Boolean !UiEffects
 )
 
 private fun DropOffer.selection(): OfficeSelectionDrag? {
@@ -66,7 +66,7 @@ internal fun officePaneDrops(
     scope: ComponentScope,
     area: InputArea,
     bridge: OfficeBridge,
-    stillAt: (Point) -> () -> Boolean
+    stillAt: (Point) -> (() -> Boolean !UiEffects) !UiEffects
 ): DropArea? = officeDropArea(
     scope, area, bridge.canDrop, bridge.openDrop, { text -> bridge.notify(text) }, Some(bridge),
     Some(stillAt)
@@ -76,11 +76,11 @@ internal fun officePaneDrops(
 internal fun officeDropArea(
     scope: ComponentScope,
     area: InputArea,
-    enabled: () -> Boolean,
-    open: (Path) -> Boolean,
-    notify: (String) -> Unit,
+    enabled: () -> Boolean !UiEffects,
+    open: (Path) -> Boolean !UiEffects,
+    notify: (String) -> Unit !UiEffects,
     pane: OfficeBridge? = None,
-    stillAt: ((Point) -> () -> Boolean)? = None
+    stillAt: ((Point) -> (() -> Boolean !UiEffects) !UiEffects)? = None
 ): DropArea? {
     fun editable(at: Point): Boolean {
         val bridge = pane ?: return false

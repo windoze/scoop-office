@@ -192,6 +192,7 @@ internal class WebEditor {
                 if (!sheet.contains(page)) return
                 if (argument(3) == 1.0) {
                     studio.screen(sheet, page, marks = actions.marks())
+                    reply(11, wordBandsSource(sheet, page))
                     if (argument(4) == 0.0) geometry(sheet, page)
                 } else
                     output(studio.png(sheet, page), sheet.bodyPage(page) ?: page)
@@ -199,12 +200,19 @@ internal class WebEditor {
             }
 
             case 4 -> {
-                if ((text == "drop" || text == "context") && argument(3).toInt() != generation)
+                if ((text == "drop" || text == "context" || text == "bands") &&
+                    argument(3).toInt() !=
+                    generation
+                )
                     return
                 // The browser can retain a bitmap longer than the preview cache.
                 val book = pages.lookup(page) ?:
                     pages.visible(e.doc, page, generation) ?:
                     throw IllegalStateException(Some("本页正在排版"))
+                if (text == "bands") {
+                    reply(11, wordBandsSource(book, page))
+                    return
+                }
                 val point = LayoutPoint(argument(1), argument(2))
                 if (text == "context") {
                     val target = wordContext(
@@ -276,6 +284,13 @@ internal class WebEditor {
 
             case 8 -> {
                 val input = String.fromUtf8(incoming(0))
+                if ((text == "页眉" || text == "页脚") &&
+                    argument(1) !=
+                    0.0 &&
+                    argument(1).toInt() !=
+                    generation
+                )
+                    throw IllegalStateException(Some("文档已更改，请重新编辑" + text))
                 if (isWordForm(text)) {
                     if (argument(1).toInt() !=
                         generation ||
@@ -321,8 +336,8 @@ internal class WebEditor {
 
             case 37 -> {
                 val initial = when (text) {
-                    case "页眉" -> e.doc.paper.header
-                    case "页脚" -> e.doc.paper.footer
+                    case "页眉" -> e.doc.paper.bandText(text)
+                    case "页脚" -> e.doc.paper.bandText(text)
                     case "设置作者" -> e.review.author
                     case "裁剪图片" -> e.cropText()
                     case "题注" -> e.captionText()

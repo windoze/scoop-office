@@ -1,0 +1,153 @@
+package scoop.office.app
+
+import scoop.document.editor.*
+import scoop.graphics.*
+import scoop.office.docx.*
+import scoop.test.*
+import scoop.text.*
+import scoop.text.layout.*
+import scoop.window.TextInputBatch
+import scoop.window.TextInputOperation
+import scoop.window.TextReplacement
+
+@Test
+private class WordPageBandTest {
+    @Test
+    fun blankMarginsAndScrolledFooterUsePhysicalPageCoordinates() {
+        Studio()
+            .use { studio ->
+                val doc = wordExample(true)
+                val paper = doc.paper
+                val book = Typesetter(studio.layout, doc).layout()
+                val lines = book.wordPageBands(0L)
+                assertEquals(2L, lines.size)
+                assertEquals(0L, book.wordPageBands(1L).size)
+                val header = lines[0L]
+                val footer = lines[1L]
+                assertEquals("页眉", header.name)
+                assertEquals("页脚", footer.name)
+                assertTrue(header.region.contains(LayoutPoint(paper.margin, 21.0)))
+                assertFalse(header.region.contains(LayoutPoint(paper.margin, paper.top)))
+                assertFalse(footer.region.contains(LayoutPoint(-1.0, paper.height - 23.0)))
+                assertFalse(footer.region.contains(LayoutPoint(1.0, paper.height)))
+                assertTrue(footer.field.x + footer.field.width <= paper.width - paper.right - 40.0)
+                val nav = WordNavigation(studio, doc)
+                val size = Size(720.0, 420.0)
+                val start = nav.arrange(book, size, 100.0)
+                val view = nav.arrange(book, size, 100.0, Some(0L), Some(footer.field))
+                assertTrue(view.scale < 1.0)
+                assertTrue(view.viewport.offset > start.viewport.offset)
+                val at = Point(
+                    view.x + 100.0 * view.scale,
+                    view.screenTop(0L) + (paper.height - 25.0) * view.scale
+                )
+                assertEquals(Some(0L), view.pageAt(at))
+                assertTrue(footer.field.contains(view.point(at, 0L)))
+                assertTrue(footer.region.contains(view.point(at, 0L)))
+                nav.outline.close()
+            }
+    }
+
+    @Test
+    fun importedFirstAndEvenPagesKeepTheirOwnHeaders() {
+        fun paragraph(value: String, next: Boolean = false): DocxParagraph = DocxParagraph(
+            DocxParagraphStyle(pageBefore = next), [DocxRun(value)]
+        )
+        val content = [
+            DocxBlock.Paragraph(paragraph("第一张")),
+            DocxBlock.Paragraph(paragraph("第二张", true)),
+            DocxBlock.Paragraph(paragraph("第三张", true))
+        ]
+        val header = DocxBand(
+            [paragraph("普通页"), paragraph("第二行")], [paragraph("首页")], [paragraph("偶数页")]
+        )
+        val section = DocxSection(titlePage = true, header = header)
+        val doc = importDocument(DocxDocument(content, [section], evenAndOdd = true))
+        Studio()
+            .use { studio ->
+                val book = Typesetter(studio.layout, doc).layout()
+                assertEquals(3L, book.count)
+                assertTrue(book.wordPageBands(0L)[0L].problem != "")
+                assertTrue(book.wordPageBands(1L)[0L].problem != "")
+                val band = book.wordPageBands(2L)[0L]
+                assertEquals("", band.problem)
+                val draft = WordBandDraft(2L, band, doc.paper.header)
+                val actions = Actions(WordEdits(doc).editor)
+                val at = TextReplacement.CurrentSelection
+                draft
+                    .input
+                    .applyInput(TextInputBatch(None, [TextInputOperation.Preedit("xin", None, at)]))
+                draft.commit(actions)
+                assertEquals("普通页", actions.editor.doc.paper.header)
+                draft.input.applyInput(TextInputBatch(None, [TextInputOperation.Commit("新页眉", at)]))
+                draft.commit(actions)
+                val saved = importDocument(officeText(exportDocument(actions.editor.doc), "docx"))
+                assertEquals("新页眉", saved.paper.header)
+                val lines = saved.paper.decor!!.header
+                assertEquals("第二行", lines.normal[1L].text)
+                assertEquals("首页", lines.first[0L].text)
+                assertEquals("偶数页", lines.even[0L].text)
+            }
+    }
+
+    @Test
+    fun editingDoesNotTouchBodySelectionOrHistoryUntilCommitted() {
+        Studio()
+            .use { studio ->
+                val edits = WordEdits(wordExample(true))
+                val e = edits.editor
+                val actions = Actions(e)
+                e.type("保留正文")
+                e.select(Position(e.doc.length), Position(0L))
+                val selection = e.selection
+                val _ = edits.consumeChange()
+                e.saveHistory.markSaved()
+                val lines = Typesetter(studio.layout, e.doc).layout().wordPageBands(0L)
+                val header = WordBandDraft(0L, lines[0L], "")
+                header.commit(actions)
+                assertFalse(edits.consumeChange())
+                header.input.replaceAll("草稿")
+                header.input.replaceAll("观察笔记")
+                assertFalse(e.saveHistory.isDirty)
+                assertEquals("", edits.committed.paper.header)
+                header.commit(actions)
+                assertTrue(edits.consumeChange())
+                assertEquals("观察笔记", edits.committed.paper.header)
+                assertEquals("", edits.committed.paper.footer)
+                assertEquals("保留正文", edits.committed.text())
+                assertEquals(selection, e.selection)
+                e.undo()
+                assertFalse(e.saveHistory.isDirty)
+                assertEquals("", e.doc.paper.header)
+                e.redo()
+                val footer = WordBandDraft(0L, lines[1L], "")
+                footer.input.replaceAll("内部资料")
+                footer.commit(actions)
+                assertTrue(edits.consumeChange())
+                val saved = importDocument(officeText(exportDocument(edits.committed), "docx"))
+                assertEquals("观察笔记", saved.paper.header)
+                assertEquals("内部资料{PAGE}", saved.paper.footer)
+                val imported = Actions(WordEdits(saved).editor)
+                val importedLines = Typesetter(studio.layout, saved).layout().wordPageBands(0L)
+                assertEquals("", importedLines[1L].problem)
+                val next = WordBandDraft(0L, importedLines[1L], saved.paper.footer)
+                next.input.replaceAll("第 {PAGE} 页")
+                next.commit(imported)
+                val reopened = importDocument(
+                    officeText(exportDocument(imported.editor.doc), "docx")
+                )
+                assertEquals("第 {PAGE} 页", reopened.paper.footer)
+                val clear = WordBandDraft(0L, lines[0L], e.doc.paper.header)
+                clear.input.replaceAll("")
+                clear.commit(actions)
+                assertEquals("", e.doc.paper.header)
+                assertEquals("内部资料", e.doc.paper.footer)
+                assertEquals(selection, e.selection)
+                val stale = WordBandDraft(0L, lines[1L], "内部资料")
+                stale.input.replaceAll("旧草稿")
+                actions.run("页脚", 0L, "协作者已修改")
+                stale.commit(actions)
+                assertEquals("协作者已修改", e.doc.paper.footer)
+            }
+    }
+}

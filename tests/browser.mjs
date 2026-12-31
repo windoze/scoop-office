@@ -23,7 +23,7 @@ import { slidesContext } from "../app/web/tests/slides-context.mjs";
 import { wordScroll } from "../app/web/tests/word-scroll.mjs";
 import { wordNavigation } from "../app/web/tests/word-navigation.mjs";
 import { slidesRibbon, slideCompatibility } from "../app/web/tests/slides-ribbon.mjs";
-import { wordRibbon, wordInsert, wordChanges } from "../app/web/tests/word-ribbon.mjs";
+import { wordRibbon, wordPageBands, wordInsert, wordChanges } from "../app/web/tests/word-ribbon.mjs";
 import { wordProof } from "../app/web/tests/word-proof.mjs";
 import { wordDrag } from "../app/web/tests/word-drag.mjs";
 import sheetDrag from "../app/web/tests/sheet-drag.mjs";
@@ -79,7 +79,7 @@ try {
       await context.close();
     }
   }
-  for (const test of [wordRibbon, fileMenu, fileAccess, workspaceAssistant, wordInsert, wordChanges, slidesRibbon, slideCompatibility, wordNavigation, wordScroll, wordProof, sheetRibbon, sheetAnalysis, wordDrag, sheetDrag, slidesDrag, panelHistory, presentation, wordContext, sheetContext, slidesContext])
+  for (const test of [wordPageBands, wordRibbon, fileMenu, fileAccess, workspaceAssistant, wordInsert, wordChanges, slidesRibbon, slideCompatibility, wordNavigation, wordScroll, wordProof, sheetRibbon, sheetAnalysis, wordDrag, sheetDrag, slidesDrag, panelHistory, presentation, wordContext, sheetContext, slidesContext])
     await checkPage(test);
   await checkPage(async editing => {
     await checkCollaborationPanel(editing, url);

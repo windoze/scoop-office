@@ -1,6 +1,31 @@
 package scoop.office.app
 
 import scoop.json.*
+import scoop.document.editor.Book
+
+internal fun wordBandsSource(book: Book, page: Long): String = Json
+    .stringify(
+        jsonArray {
+            for (band in book.wordPageBands(page)) {
+                val r = band.region
+                val box = band.field
+                add(
+                    jsonObject {
+                        add("name", JsonValue.fromString(band.name))
+                        add("text", JsonValue.fromString(book.story.paper.bandText(band.name)))
+                        add("problem", JsonValue.fromString(band.problem))
+                        add("top", JsonValue.fromDouble(r.y))
+                        add("bottom", JsonValue.fromDouble(r.y + r.height))
+                        add("right", JsonValue.fromDouble(r.width))
+                        add("x", JsonValue.fromDouble(box.x))
+                        add("y", JsonValue.fromDouble(box.y))
+                        add("w", JsonValue.fromDouble(box.width))
+                        add("h", JsonValue.fromDouble(box.height))
+                    }
+                )
+            }
+        }
+    )
 
 internal fun wordContextSource(target: WordContext): String = Json
     .stringify(

@@ -131,6 +131,7 @@ internal class WordPane(private val bridge: OfficeBridge, initial: WordEdits) : 
     init {
         bridge.toggleNavigation = { session.navigation.toggle() }
         bridge.commitDraft = {
+            session.commitBand()
             when (session.actions.pad) {
                 case Some(val pad) -> {
                     if (!bridge.reading && pad.input.marked == None && pad.input.saveHistory.isDirty
@@ -353,6 +354,7 @@ private class WordSession(val bridge: OfficeBridge, val edits: WordEdits) {
     var clip: Story? = None
     var rerender: UiAction = {}
     var syncInput: UiAction = {}
+    var commitBand: UiAction = {}
     private fun refreshAssistant() {
         if (!closed) assistant.refresh()
     }
@@ -426,7 +428,7 @@ private class WordSession(val bridge: OfficeBridge, val edits: WordEdits) {
             doc, if (page == 0L) 1L else page + 2L,
             if (follow) Some(editor.selection.cursor) else None
         )
-    fun update(remote: Boolean = false) {
+    fun update(remote: Boolean = false, followCaret: Boolean = true) {
         if (closed || bridge.reading) return
         if (remote) scroll.preserve(editor.contributions)
         if (edits.consumeChange()) {
@@ -434,7 +436,7 @@ private class WordSession(val bridge: OfficeBridge, val edits: WordEdits) {
             bridge.changed()
         }
         revision += 1L
-        follow = !remote
+        follow = !remote && followCaret
         assistant.repaintPanel()
         // With no child metrics to collect we can start before the next frame.
         if (editor.doc.input.objects.size == 0L) {
@@ -508,7 +510,7 @@ internal fun showWordContext(
 
 private struct DeskProps(val version: Long, val session: WordSession, val binding: InlineComponents)
 
-private struct DeskLayout(val frame: Frame, val search: WordFindLayout?)
+private struct DeskLayout(val frame: Frame, val search: WordFindLayout?, val band: WordBandLayout?)
 
 private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
     Element<DeskLayout>(scope) {
@@ -527,6 +529,7 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
     private val takeButton = scope.createArea()
     private var autoFocus = true
     private var search: WordFindBar? = None
+    private val bands = WordBandField(scope) { finishBand(true) }
     private val prompting: Boolean get() = search?.prompting == Some(true)
     private val finding: Boolean get() = tabs[session.tab] == "查找" || prompting
     private fun attachSearch(): WordFindBar {
@@ -562,6 +565,35 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
         }
         scope.requestLayout()
     }
+    private fun beginBand(view: Frame, page: Long, band: WordPageBand, x: Double? = None) {
+        if (session.closed || session.bridge.reading || input !== editor) return
+        if (band.problem != "") {
+            session.bridge.notify(band.problem)
+            return
+        }
+        if (editor.marked != None) {
+            session.bridge.notify("请先完成当前输入")
+            return
+        }
+        val initial = editor.doc.paper.bandText(band.name)
+        if (view.book.story.paper.bandText(band.name) != initial) {
+            session.bridge.notify("本页正在排版，请稍后重试")
+            return
+        }
+        drag = false
+        session.follow = false
+        session.actions.message = "正在编辑" + band.name + "，回车确认，Esc 取消"
+        bands.begin(WordBandDraft(page, band, initial, x))
+        scope.requestLayout()
+    }
+    private fun finishBand(accept: Boolean) {
+        val draft = bands.end() ?: return
+        session.actions.message = ""
+        if (accept && !session.closed && !session.bridge.reading) draft.commit(session.actions)
+        area?.requestFocus()
+        session.update(followCaret = false)
+        publish()
+    }
     private fun openFind() {
         if (prompting) finishPrompt(false)
         for (i in 0L..<tabs.size)
@@ -579,8 +611,10 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
         session.refresh = { if (scope.isMounted) scope.requestLayout() }
         session.navigation.layoutChanged = session.refresh
         session.syncInput = { if (scope.isMounted) publish() }
+        session.commitBand = { if (scope.isMounted) finishBand(true) }
         session.navigation.outline.allowMoves = true
         session.navigation.outline.jump = { offset ->
+            finishBand(true)
             if (scope.isMounted &&
                 !session.closed &&
                 !session.bridge.reading &&
@@ -597,6 +631,7 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
             }
         }
         session.navigation.outline.reorder = { story, from, to, position ->
+            finishBand(true)
             val ready = scope.isMounted &&
                 !session.closed &&
                 !session.bridge.reading &&
@@ -619,6 +654,7 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
         }
         session.navigation.outline.go = { page ->
             if (scope.isMounted && !session.closed && !session.bridge.reading) {
+                finishBand(true)
                 session.follow = false
                 session.scroll.go(page)
                 scope.requestLayout()
@@ -649,13 +685,35 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
                 }
             }
         area = Some(target)
+        bands.host.area.scope.parent = Some(target.scope)
+        target.scope.captureHandler = { context, event ->
+            if (context.target ===
+                bands.host.area.scope &&
+                bands.active &&
+                !bands.draft!!.input.isComposing
+            ) {
+                val cancel = when (event) {
+                    case Keyboard(val key) ->
+                        key.state ==
+                            ElementState.Pressed &&
+                            key.logicalKey ==
+                            LogicalKey.Named(NamedKey.Escape)
+                    case TextCommand(TextEditCommand.Cancel) -> true
+                    case _ -> false
+                }
+                if (cancel) {
+                    context.consume()
+                    finishBand(false)
+                }
+            }
+        }
         scrolling = Some(WordScroll(scope, target, session.scroll) { session.follow = false })
         val _ = scope.focusTarget(target)
         syncCommands()
         drops = Some(
             WordDrops(
                 scope, target, session.bridge, editor, { frame },
-                { !prompting && assistant.canAct && input === editor },
+                { !prompting && !bands.active && assistant.canAct && input === editor },
                 { message ->
                     session.actions.message = message
                     session.update()
@@ -663,7 +721,12 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
                 }
             )
         )
-        assistant.focusEditor = { if (scope.isMounted) target.requestFocus() }
+        assistant.focusEditor = {
+            if (scope.isMounted) {
+                finishBand(true)
+                target.requestFocus()
+            }
+        }
         assistant.repaintEditor = { if (scope.isMounted) scope.requestFrame() }
         takeButton.scope.defaultAction = { ctx, event ->
             when (event) {
@@ -696,6 +759,7 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
         }
         field = Some(
             PageField(scope, target) { page ->
+                finishBand(true)
                 session.follow = false
                 session.scroll.go(page)
             }
@@ -709,6 +773,7 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
         session.refresh = {}
         session.navigation.layoutChanged = {}
         session.syncInput = {}
+        session.commitBand = {}
         assistant.focusEditor = {}
         assistant.repaintEditor = {}
         connection = None
@@ -749,6 +814,7 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
                 }
 
             case Edit(val batch) -> {
+                if (bands.active) return
                 when (batch.origin) {
                     case Some(val origin) -> if (Some(origin.connection) != connection) return
                     case None -> Unit
@@ -823,7 +889,7 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
         }
         if (answer ==
             None &&
-            "|脚注|尾注|锚定框|插入表格|裁剪图片|题注|自定编号|页眉|页脚|批注|文本框|链接|回复批注|设置作者|".contains("|" + name + "|")
+            "|脚注|尾注|锚定框|插入表格|裁剪图片|题注|自定编号|批注|文本框|链接|回复批注|设置作者|".contains("|" + name + "|")
         ) {
             if ((name == "批注" || name == "链接") && editor.range.start == editor.range.end) {
                 session.actions.message = "请先选中文字";
@@ -834,8 +900,6 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
                 case "裁剪图片" -> editor.cropText()
                 case "题注" -> editor.captionText()
                 case "设置作者" -> session.actions.editor.review.author
-                case "页眉" -> editor.doc.paper.header
-                case "页脚" -> editor.doc.paper.footer
                 else -> ""
             }
             attachSearch().openPrompt(name, initial)
@@ -962,6 +1026,15 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
         if (editor.doc.input.stamp != view.book.story.input.stamp) return false
         val number = view.pageAt(at) ?: return false
         val pt = view.point(at, number)
+        // Book.hit snaps margin clicks to the nearest body character. Leave
+        // the original selection intact on the first press of a double click.
+        if (!drag && !extend) {
+            for (band in view.book.wordPageBands(number)) {
+                if (!band.region.contains(pt)) continue
+                if (count >= 2) beginBand(view, number, band, Some(pt.x))
+                return false
+            }
+        }
         if (!drag && count >= 2) {
             for (index in view.book.layout.page(number).pieces) {
                 val piece = view.book.pieces[index]
@@ -1094,8 +1167,10 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
     private fun handle(ctx: RoutedEventContext, event: InputEvent): Boolean {
         if (session.closed || session.bridge.reading) return false
         val view = frame ?: return false
-        if (officeContextClick(event))
+        if (officeContextClick(event)) {
+            finishBand(true)
             return documentContext(event, view, ctx.localPosition ?: return false)
+        }
         when (event) {
             case Pointer(
                 InputPointerEvent.Button(val ptr, MouseButton.Left, val state, val count)
@@ -1118,6 +1193,7 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
                     return true
                 }
                 drops?.cancel()
+                finishBand(true)
                 if (finding &&
                     search?.focusAt(ctx.localPosition ?: return false, width) ==
                     Some(true)
@@ -1150,10 +1226,11 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
                 return true
             }
 
-            case TextCommand(val value) -> if (!command(view.book, value)) return false
+            case TextCommand(val value) ->
+                if (bands.active || !command(view.book, value)) return false
 
             case Keyboard(val key) -> {
-                if (key.state != ElementState.Pressed || key.synthetic) return false
+                if (bands.active || key.state != ElementState.Pressed || key.synthetic) return false
                 if (input ===
                     editor &&
                     editor.marked ==
@@ -1267,12 +1344,13 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
         val measured = doc.{input: input}
         if (!session.follow) session.scroll.flush()
         val book = session.schedule(measured)
-        val following = session.follow && !book.waiting
+        val following = session.follow && !book.waiting && !bands.active
         val active = if (following) book.locate(editor.selection.cursor) else None
-        val follow = if (following) Some(active?.page ?: session.page) else None
+        val reveal = if (bands.draft?.pendingFocus == Some(true)) bands.draft else None
+        val follow = if (following) Some(active?.page ?: session.page) else reveal?.page
         val cursor = when (active) {
             case Some(val piece) -> piece.caret(editor.selection.cursor)
-            case None -> None
+            case None -> reveal?.band?.field
         }
         val top = ribbonHeight +
             14.0 +
@@ -1310,11 +1388,13 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
                 }
             }
         val bar = if (finding) search?.measure(size.width) else None
+        val band = bands.measure()
         return LayoutResult(
             LayoutMetrics(size),
-            DeskLayout(view, bar),
+            DeskLayout(view, bar, band),
             {
                 bar?.close();
+                band?.text?.close()
                 Unit
             }
         )
@@ -1334,6 +1414,7 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
         // and proofing marks belong to the text that produced them.
         val current = layout.book.story.input.stamp == editor.doc.input.stamp
         val selection = if (current &&
+            !bands.active &&
             (
                 area!!.isFocusActive ||
                     (
@@ -1403,6 +1484,10 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
         // Only the placeholder is placed before the first delivery. Keep it
         // in window coordinates, independent of the document zoom.
         if (layout.book.waiting) context.children()
+        when (result.band) {
+            case Some(val line) -> bands.scene(context, layout, line)
+            case None -> Unit
+        }
         drops?.scene(context, layout)
         scrolling!!.scene(context, layout)
         val revision = session.revision
@@ -1428,6 +1513,7 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
             (assistant.selected || assistant.host.canTakeHere) &&
             area!!.isFocusActive &&
             !prompting &&
+            !bands.active &&
             !drag
         )
             selectionButton(context, layout)
@@ -1446,7 +1532,7 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
                         )
                     if (autoFocus) {
                         autoFocus = false
-                        if (!area!!.hasFocus) area!!.requestFocus()
+                        if (!bands.active && !area!!.hasFocus) area!!.requestFocus()
                     }
                     when (connection) {
                         case Some(val link) ->
@@ -1590,6 +1676,15 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
             b.quick("上一页", "上一页", 62.0)
         }
         b.tabs(tabs, session.tab)
+        if (bands.active) {
+            val name = bands.draft!!.band.name
+            b.tool("band.done", "完成" + name + "编辑", kind = "primary")
+            b.tool("band.cancel", "取消")
+            b.gap()
+            b.tool("页眉", "页眉", name == "页眉")
+            b.tool("页脚", "页脚", name == "页脚")
+            return b
+        }
         if (prompting) {
             b.tool("prompt.accept", "确认", kind = "primary")
             b.tool("prompt.cancel", "取消")
@@ -1657,6 +1752,10 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
     private fun choose(item: BarItem) {
         if (session.closed || session.bridge.reading) return
         val name = item.id
+        if (bands.active) {
+            finishBand(name != "band.cancel")
+            if (name.startsWith("band.")) return
+        }
         if (name == "collaboration") {
             session.toggleCollaboration()
             return
@@ -1686,6 +1785,16 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
         }
         if (name == "上一页" || name == "下一页") {
             switchPage(if (name == "上一页") -1L else 1L)
+            return
+        }
+        if (name == "页眉" || name == "页脚") {
+            val view = frame ?: return
+            for (band in view.book.wordPageBands(view.page)) {
+                if (band.name != name) continue
+                beginBand(view, view.page, band)
+                return
+            }
+            session.bridge.notify("本页正在排版，请稍后重试")
             return
         }
         if (name.startsWith("find."))
@@ -1734,7 +1843,10 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
             }
             return a
         }
-        val selected = if (range.start == range.end) 0L else index(range.end) - index(range.start)
+        val selected = if (bands.active || range.start == range.end)
+            0L
+        else
+            index(range.end) - index(range.start)
         session.navigation.footer(c, size, layout, text, selected)
     }
 }

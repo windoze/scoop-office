@@ -1,0 +1,141 @@
+package scoop.office.app
+
+import scoop.document.editor.*
+import scoop.graphics.*
+import scoop.graphics.text.textStyle
+import scoop.surface.FrameSubmission
+import scoop.ui.*
+import scoop.ui.text.*
+import scoop.window.*
+import scoop.window.accessibility.*
+
+/** Keep composition, selection and undo local until the line is accepted.
+ * A background edit must not be overwritten by an older draft. */
+internal class WordBandDraft(
+    val page: Long,
+    val band: WordPageBand,
+    private val initial: String,
+    val clickX: Double? = None
+) {
+    val input = TextEditorState(initial, Some(Utf8Selection(0L, initial.byteLength)))
+    var pendingFocus = true
+
+    fun commit(actions: Actions) {
+        val text = input.committedText
+        if (text == initial) return
+        if (actions.editor.doc.paper.bandText(band.name) != initial) {
+            actions.message = band.name + "已更改，请重新编辑"
+            return
+        }
+        actions.run(band.name, page, text)
+    }
+}
+
+internal struct WordBandLayout(val draft: WordBandDraft, val text: TextEditMeasurement)
+
+internal class WordBandField(private val scope: ComponentScope, private val submit: UiAction) {
+    private val appearance = TextEditAppearance(
+        scope.defaultFonts,
+        textStyle {
+            fontSize = 13.0
+            color = ink
+        },
+        textStyle {
+            fontSize = 13.0
+            color = faint
+        },
+        caretColor = wordBlue
+    )
+    private val options = TextEditOptions(wrap = false, tab = TextTabBehavior.Insert)
+    val host = scope.resource { TextEditHost(scope, TextEditorState(), appearance, options) }
+    private val semantic = scope.semantics(SemanticRole.TextField)
+    private var publishedRevision = -1L
+    private var editing: WordBandDraft? = None
+    val draft: WordBandDraft? get() = editing
+    val active: Boolean get() = draft?.page != None
+
+    fun begin(next: WordBandDraft) {
+        editing = Some(next)
+        host
+            .update(
+                next.input, appearance, options, placeholder = "输入" + next.band.name,
+                onSubmit = { _ -> submit() }
+            )
+        publishText(next)
+    }
+
+    private fun publishText(current: WordBandDraft) {
+        semantic.updateTextEditor(host, SemanticProperties(name = Some(current.band.name)))
+        publishedRevision = current.input.revision
+    }
+
+    fun end(): WordBandDraft? {
+        val current = draft ?: return None
+        editing = None
+        semantic.update(SemanticProperties(hidden = true))
+        return Some(current)
+    }
+
+    fun measure(): WordBandLayout? {
+        val current = draft ?: return None
+        val box = current.band.field
+        val size = Size(box.width - 8.0, box.height)
+        return Some(WordBandLayout(current, host.measure(Constraints.tight(size))))
+    }
+
+    fun scene(context: SceneContext, view: Frame, layout: WordBandLayout) {
+        val current = layout.draft
+        val box = current.band.field
+        if ((draft ?: return) !== current || !view.book.contains(current.page)) return
+        context
+            .withState { layer ->
+                layer.clipRect(Rect(0.0, view.y, layer.size.width, view.viewport.extent))
+                layer.translate(view.x, view.screenTop(current.page))
+                layer.scale(view.scale, view.scale)
+                layer.translate(box.x, box.y)
+                layer
+                    .draw { paint ->
+                        val bounds = Rect(0.0, 0.0, box.width, box.height)
+                        paint.canvas.drawRoundRect(bounds, 3.0, 3.0, Paint(Color.White))
+                        paint
+                            .canvas
+                            .drawRoundRect(
+                                bounds,
+                                3.0,
+                                3.0,
+                                Paint(wordBlue, PaintingStyle.Stroke, 1.0)
+                            )
+                    }
+                layer.semantics(semantic, Rect(0.0, 0.0, box.width, box.height))
+                layer.translate(4.0, 0.0)
+                host.scene(layer, layout.text)
+            }
+        if (current.pendingFocus || current.input.revision != publishedRevision)
+            context
+                .onFrameComplete { frame ->
+                    if (!scope.isMounted ||
+                        frame.submission !=
+                        FrameSubmission.Accepted ||
+                        !active ||
+                        draft!! !==
+                        current
+                    )
+                        return@onFrameComplete Unit
+                    if (current.pendingFocus) {
+                        when (current.clickX) {
+                            case Some(val x) -> {
+                                val pos = host
+                                    .layout
+                                    .hitTest(Point(x - box.x - 4.0, box.height / 2.0))
+                                current.input.setSelection(pos, pos)
+                            }
+
+                            case None -> Unit
+                        }
+                        current.pendingFocus = !host.requestFocus()
+                    }
+                    // Text and selection actions are tied to a specific editor revision.
+                    if (current.input.revision != publishedRevision) publishText(current)
+                }
+    }
+}

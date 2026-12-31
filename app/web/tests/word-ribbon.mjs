@@ -20,6 +20,15 @@ async function manuscript(page, url) {
     assert.equal(await control.count(), 1, "Missing command " + name);
     assert(await control.isEnabled(), "Disabled command " + name);
     await control.click();
+    if (name === "页眉" || name === "页脚") {
+      const input = page.locator(`#paper .page-band[aria-label="${name}"]:focus`);
+      await input.waitFor();
+      if (value != null) {
+        await input.fill(value);
+        await page.keyboard.press("Enter");
+      }
+      return;
+    }
     if (value != null) {
       await page.fill("#payload", value);
       await page.click('#prompt button[value="ok"]');
@@ -157,9 +166,13 @@ export async function wordRibbon(page, url) {
   await check("页脚", d => d.paper.includes("河岸页脚"), "河岸页脚");
   for (const key of ["页眉", "页脚"]) {
     await act(key);
-    await page.locator("#prompt[open]").waitFor();
-    assert.equal(await page.inputValue("#payload"), "河岸" + key);
-    await page.click('#prompt button[value="cancel"]');
+    const input = page.locator("#paper .page-band");
+    assert.equal(await input.inputValue(), "河岸" + key);
+    assert(await input.evaluate(el => el.getBoundingClientRect().top >=
+      document.getElementById("viewport").getBoundingClientRect().top &&
+      el.getBoundingClientRect().bottom <= document.getElementById("viewport").getBoundingClientRect().bottom));
+    await page.keyboard.insertText("取消这次编辑");
+    await page.keyboard.press("Escape");
     assert((await saved()).paper.includes("河岸" + key));
     await check(key, d => !d.paper.includes("河岸" + key), "");
   }
@@ -259,6 +272,72 @@ export async function wordRibbon(page, url) {
   assert.equal(source[2].length, 9);
   assert.deepEqual(source[2][2].slice(0,5), [4,"upperRoman","  %1.%2.%3  ",1,"space"]);
   console.log("Word ribbon verified formatting, named styles, list templates, layout, references and comments");
+}
+
+export async function wordPageBands(page, url) {
+  const { saved, select } = await manuscript(page, url);
+  const sheet = page.locator('#paper .sheet[data-page="0"]');
+  const input = sheet.locator(".page-band");
+  await page.focus("#ime");
+  await page.keyboard.insertText("正文不变");
+  await select();
+  const original = await saved();
+  await page.click("#whole-page");
+  const point = async y => {
+    const box = await sheet.boundingBox();
+    return { x:box.width * .3, y:box.height * y };
+  };
+  await sheet.click({position:await point(.03)});
+  assert.equal(await input.count(), 0);
+  await sheet.dblclick({position:await point(.03)});
+  await sheet.locator('.page-band[aria-label="页眉"]:focus').waitFor();
+  await page.keyboard.insertText("观察记录");
+  await page.keyboard.press("Enter");
+  await page.locator("#ime:focus").waitFor();
+  await page.locator("#selected-count").waitFor();
+  const header = await saved();
+  assert.equal(header.text, original.text);
+  assert.equal(header.paper[5], "观察记录");
+  await sheet.dblclick({position:await point(.97)});
+  await sheet.locator('.page-band[aria-label="页脚"]:focus').waitFor();
+  await page.keyboard.insertText("第 {PAGE} 页");
+  await sheet.dblclick({position:await point(.3)});
+  assert.equal(await input.count(), 0);
+  const footer = await saved();
+  assert.equal(footer.text, original.text);
+  assert.equal(footer.paper[5], "观察记录");
+  assert.equal(footer.paper[6], "第 {PAGE} 页");
+  await page.click("#panel-undo");
+  assert.deepEqual((await saved()).paper, header.paper);
+  await page.click("#panel-redo");
+  assert.deepEqual((await saved()).paper, footer.paper);
+  await sheet.dblclick({position:await point(.97)});
+  assert.equal(await input.inputValue(), "第 {PAGE} 页");
+  await input.selectText();
+  await page.keyboard.press("Backspace");
+  assert.equal(await input.inputValue(), "");
+  assert.deepEqual((await saved()).paper, header.paper);
+  await page.focus("#ime");
+  await page.keyboard.press("Control+End");
+  await page.keyboard.press("Control+Enter");
+  const second = page.locator('#paper .sheet[data-page="1"][data-raster]');
+  await second.waitFor();
+  await second.dblclick({position:await point(.03)});
+  const shared = second.locator('.page-band[aria-label="页眉"]:focus');
+  assert.equal(await shared.inputValue(), "观察记录");
+  await shared.fill("两页共用");
+  await page.keyboard.press("Enter");
+  await page.fill("#page", "1");
+  await page.press("#page", "Enter");
+  await sheet.dblclick({position:await point(.03)});
+  assert.equal(await input.inputValue(), "两页共用");
+  await page.keyboard.press("Escape");
+  await page.click("#mode");
+  for (const y of [.03, .97]) {
+    await sheet.dblclick({position:await point(y)});
+    assert.equal(await input.count(), 0);
+  }
+  console.log("Word page margins verified inline editing, selection, history, clearing and read-only mode");
 }
 
 export async function wordInsert(page, url) {

@@ -455,6 +455,7 @@ function resize() {
   pageHeight = state.height * scale;
   paper.style.setProperty("--page-width", state.width * scale + "px");
   paper.style.setProperty("--page-height", pageHeight + "px");
+  paper.style.setProperty("--page-scale", scale);
   $("thumbs").style.setProperty("--page-ratio", ratio);
   if (state.presence?.length) overlay();
   $("scale").textContent = Math.round(scale * 100) + "%";
@@ -783,7 +784,8 @@ async function paint(top) {
     }
     if (!result.pixels) throw new Error("本页绘制失败");
     present(pages[i], result);
-    bitmaps.set(i, { generation, exact, ready:true, preview:result.start > 0, bodyPage:result.bodyPage });
+    bitmaps.set(i, { generation, exact, ready:true, preview:result.start > 0, bodyPage:result.bodyPage,
+      bands:JSON.parse(result.pageBands) });
     pages[i].sheet.dataset.raster = generation + (exact ? "-final" : "-preview");
     if (i === current) {
       // A peer can move while the page is being rasterized without changing
@@ -854,7 +856,7 @@ function placeInput() {
   bind.hidden = true;
   if (!caret) return;
   const rect = caret.getBoundingClientRect();
-  if (state?.selected && !composing && !reading && !drag && !fileBusy && rect.height) {
+  if (state?.selected && !bandInput && !composing && !reading && !drag && !fileBusy && rect.height) {
     const view = viewport.getBoundingClientRect();
     if (rect.top >= view.top && rect.bottom <= view.bottom && rect.left >= view.left && rect.left <= view.right) {
       bind.style.left = clamp(rect.left, view.left + 4, view.right - 100) + "px";
@@ -867,6 +869,91 @@ function placeInput() {
 }
 let drag, latest, locating = false;
 ime.addEventListener("focus", placeInput);
+
+// Keep the field on its sheet as the viewport scrolls, resizes or zooms.
+// The page canvas, thumbnails and exports never contain the draft or its caret.
+let bandInput, bandCommit;
+function bandAt(event) {
+  const sheet = event.target.closest(".sheet");
+  if (!sheet || reading || event.target === bandInput) return;
+  const page = +sheet.dataset.page;
+  const rect = sheet.getBoundingClientRect();
+  const x = (event.clientX - rect.left) * state.width / rect.width;
+  const y = (event.clientY - rect.top) * state.height / rect.height;
+  const band = bitmaps.get(page)?.bands?.find(b => x >= 0 && x < b.right && y >= b.top && y < b.bottom);
+  if (band) return { page, name:band.name };
+}
+async function openBand(page, name, pointer) {
+  bandInput?.blur();
+  if (bandCommit) await bandCommit;
+  if (!state || reading || dropBlocked() || workspace.current !== "text" || !pages[page] || bandInput || home.visible) return;
+  const { generation, width, height } = state;
+  const raster = bitmaps.get(page);
+  let bands = raster?.generation === generation && raster.bands;
+  if (!bands) {
+    // A ribbon command may arrive before the new revision has been painted.
+    const worker = state.complete ? session.pager : session.view;
+    const result = await worker.run({kind:"hit", text:"bands", args:[page, 0, 0, generation]});
+    if (state.generation !== generation || reading || dropBlocked() || workspace.current !== "text" ||
+        !pages[page] || home.visible || bandInput) return;
+    bands = JSON.parse(result.pageBands || "[]");
+  }
+  const band = bands.find(b => b.name === name);
+  if (!band || band.problem) return notify(band?.problem || "本页正在排版，请稍后重试");
+  stopDrag();
+  cancelReveal();
+  $("find").hidden = true;
+  const field = document.createElement("input");
+  field.className = "page-band";
+  field.setAttribute("aria-label", name);
+  field.placeholder = "输入" + name;
+  field.title = "回车确认，Esc 取消";
+  field.value = field.defaultValue = band.text;
+  Object.assign(field.style, {
+    left:band.x * 100 / width + "%", top:band.y * 100 / height + "%",
+    width:band.w * 100 / width + "%", height:band.h * 100 / height + "%",
+  });
+  const finish = accept => {
+    if (field !== bandInput) return;
+    bandInput = null;
+    field.remove();
+    if (accept && field.value !== band.text && !reading) {
+      if (state.generation !== generation) notify("文档已更改，请重新编辑" + name);
+      else bandCommit = edit("command", name, [page, generation], field.value, false)
+        .finally(() => { bandCommit = null; });
+    }
+    placeInput();
+  };
+  field.onblur = () => finish(true);
+  field.onkeydown = event => {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (event.key === "Escape" || event.key === "Enter") {
+      event.preventDefault();
+      event.stopPropagation();
+      finish(event.key === "Enter");
+      focusEditor();
+    } else if ((event.ctrlKey || event.metaKey) && ["s","p","o"].includes(event.key.toLowerCase())) {
+      field.blur();
+    }
+  };
+  bandInput = field;
+  pages[page].sheet.append(field);
+  field.scrollIntoView({block:"nearest", inline:"nearest", behavior:"instant"});
+  field.focus({preventScroll:true});
+  if (pointer) {
+    const pos = document.caretPositionFromPoint?.(pointer.clientX, pointer.clientY);
+    const at = pos?.offsetNode === field ? pos.offset : field.value.length;
+    field.setSelectionRange(at, at);
+  } else field.select();
+  placeInput();
+}
+paper.ondblclick = event => {
+  const target = bandAt(event);
+  if (!target || event.button !== 0 || event.shiftKey) return;
+  event.preventDefault();
+  openBand(target.page, target.name, event).catch(error => notify(error.message));
+};
+
 async function hit(event, extend) {
   const sheet = document.elementFromPoint(event.clientX, event.clientY)?.closest(".sheet");
   if (!sheet || !bitmaps.get(+sheet.dataset.page)?.ready) return;
@@ -883,6 +970,7 @@ async function hit(event, extend) {
   locating = false;
 }
 paper.addEventListener("contextmenu", async event => {
+  if (event.target === bandInput) return;
   const sheet = event.target.closest(".sheet");
   if (!sheet) return;
   event.preventDefault();
@@ -952,8 +1040,13 @@ paper.addEventListener("contextmenu", async event => {
   }
 });
 paper.onpointerdown = event => {
-  if (event.button !== 0 || drag != null || !event.target.closest(".sheet")) return;
+  if (event.button !== 0 || drag != null || event.target === bandInput || !event.target.closest(".sheet")) return;
   if (event.ctrlKey && /Mac|iPhone|iPad/.test(navigator.platform)) return;
+  if (!event.shiftKey && bandAt(event)) {
+    // Don't snap the first press of a double click to a body paragraph.
+    bandInput?.blur();
+    return;
+  }
   if (event.pointerType === "mouse") event.preventDefault();
   drag = event.pointerId;
   paper.setPointerCapture(drag);
@@ -1112,7 +1205,7 @@ const questions = {
   插入表格:"输入行数 × 列数，例如 3 × 4",
   自定编号:"输入编号模板，如 第%1章 或 %1.%2，百分号写作 %%",
   设置作者:"输入修订和批注的作者名",批注: "输入批注内容", 回复批注: "输入回复", 文本框: "输入文本框内容", 锚定框: "输入文本",
-  页眉: "输入页眉文字", 页脚: "输入页脚文字", 脚注: "输入脚注内容", 尾注: "输入尾注内容",
+  脚注: "输入脚注内容", 尾注: "输入尾注内容",
   链接: "请输入完整网址", 公式: "例如 sqrt(x^2+1)/2", 编辑公式: "修改表达式后确认",
 };
 function ask(title, value = "") {
@@ -1120,7 +1213,7 @@ function ask(title, value = "") {
   $("promptTitle").textContent = title;
   $("hint").textContent = questions[title];
   const payload = $("payload");
-  payload.required = !["页眉", "页脚", "题注"].includes(title);
+  payload.required = title !== "题注";
   payload.type = title === "字号" ? "number" : "text";
   payload.maxLength = title === "设置作者" ? 30 : 2048;
   if (title === "字号") Object.assign(payload, { min:"1", max:"400", step:"any" });
@@ -1134,6 +1227,8 @@ function ask(title, value = "") {
 }
 async function action(name) {
   if (name === "1.5倍行距")name="1.5 倍行距";
+  if (name === "页眉" || name === "页脚")
+    return openBand(current, name).catch(error => notify(error.message));
   if (["复制", "剪切", "粘贴"].includes(name)) {
     if (!state || (reading && name !== "复制") || fileBusy) return;
     const owner = state;
@@ -1169,7 +1264,7 @@ async function action(name) {
   if (questions[name]) {
     try {
       const source = name === "插入表格" ? "3 × 3" : name === "编辑公式" ? (await call("formulaSource")).source :
-        ["页眉", "页脚", "设置作者", "裁剪图片", "题注"].includes(name) ? (await call("promptValue", name)).source : "";
+        ["设置作者", "裁剪图片", "题注"].includes(name) ? (await call("promptValue", name)).source : "";
       const answer = await ask(name, source);
       if (answer !== null) {
         if (name === "公式" || name === "编辑公式") await edit(source ? "editFormula" : "formula", answer);
@@ -1277,6 +1372,7 @@ for (const title of Object.keys(ribbons)) {
 }
 tab("开始");
 $("mode").onclick = () => {
+  bandInput?.blur();
   stopDrag();
   reading = !reading;
   if(reading){
@@ -1411,6 +1507,8 @@ function saveCurrent(as) {
 }
 async function save(kind, mode = "download") {
   if (workspace.current !== "text") return workspace.download(undefined, mode);
+  bandInput?.blur();
+  if (bandCommit) await bandCommit;
   if (!state || fileBusy) return;
   fileBusy = true;
   status();
@@ -1476,6 +1574,9 @@ $("fileMenu").onclick = event => {
   else if (kind) save(kind);
 };
 window.onbeforeunload = event => {
-  if (workspace.anyDirty()) { event.preventDefault(); event.returnValue = ""; }
+  if (workspace.anyDirty() || bandCommit || bandInput && bandInput.value !== bandInput.defaultValue) {
+    event.preventDefault();
+    event.returnValue = "";
+  }
 };
 window.addEventListener("pagehide", () => assistant.release(true));

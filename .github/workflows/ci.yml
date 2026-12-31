@@ -118,13 +118,29 @@ jobs:
         run: |
           # The compiler alone can retain about 12 GiB while linking the test
           # executable. Keep room for the linker and the hosted runner.
-          swap=$(sudo mktemp /var/tmp/office-swap.XXXXXXXX)
-          if sudo fallocate -l 8G "$swap" && sudo mkswap "$swap" && sudo swapon "$swap"; then
-            free -h
-          else
+          # Prefer the temporary volume when the image provides one. Leave
+          # room for both the native build and the extracted AppImage.
+          enabled=false
+          for directory in /mnt /var/tmp; do
+            [[ -d "$directory" ]] || continue
+            available=$(df --output=avail -BG "$directory" | tail -1 | tr -dc 0-9)
+            size=12G
+            if (( available < 24 )); then
+              [[ "$directory" == /var/tmp ]] || continue
+              size=8G
+            fi
+            swap=$(sudo mktemp "$directory/office-swap.XXXXXXXX") || continue
+            if sudo fallocate -l "$size" "$swap" && sudo mkswap "$swap" && sudo swapon "$swap"; then
+              enabled=true
+              break
+            fi
             sudo rm -f "$swap"
+          done
+          if [[ "$enabled" == false ]]; then
             echo "::warning::Additional swap unavailable. Using the runner's existing memory."
           fi
+          free -h
+          df -h . /var/tmp
       - name: Set up Linux packaging tools
         if: runner.os == 'Linux'
         shell: bash
@@ -158,9 +174,9 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then driver=sco; fi
           "$driver" install scoop:scoop-bundle:0.2.0
       - name: Test the Scoop editors and saved document history
-        run: python scripts/native.py --test --ui build/ui
+        run: ${{ runner.os == 'Linux' && 'bash .github/linux-native.sh' || '' }} python scripts/native.py --test --ui build/ui
       - name: Build native packages and test startup and conversion
-        run: python scripts/package.py --ui build/ui ${{ runner.os == 'macOS' && '--headless' || '' }}
+        run: ${{ runner.os == 'Linux' && 'bash .github/linux-native.sh' || '' }} python scripts/package.py --ui build/ui ${{ runner.os == 'macOS' && '--headless' || '' }}
       - uses: actions/upload-artifact@v7
         with:
           name: office-${{ matrix.platform }}

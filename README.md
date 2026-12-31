@@ -107,7 +107,7 @@ Word 97–2003 DOC 可以显示并另存正文中的浮动图片、文本框、�
 
 桌面版和网页版通过 `scoop.graphics.tiff` 和 `scoop.graphics.emf` 解码 TIFF、EMF 和 WMF。构建时从包仓库取得解码器，文档中保留原始图片数据。
 
-桌面版使用 `scoop.window` 0.2.0 或以上版本，另存为时可切换格式并自动更新扩展名。开发窗口库时可用 `python3 scripts/native.py --local-window --bundle` 直接编译相邻的 `../scoop-ui`。库在其他位置时加 `--ui 路径`。
+桌面版使用 `scoop.window` 0.2.1 或以上版本，另存为时可切换格式并自动更新扩展名。开发窗口库时可用 `python3 scripts/native.py --local-window --bundle` 直接编译相邻的 `../scoop-ui`。库在其他位置时加 `--ui 路径`。
 
 `--sample` 和 `--new` 接受 text、sheet、slides。`--convert` 支持同类 Office 格式互转和三种工作区导出 PDF，输出文件必须不存在。也可以从 `build/native-<target>` 直接启动程序。`--smoke` 会打开三个编辑器和只读视图，并测试第二个窗口的创建与关闭。
 

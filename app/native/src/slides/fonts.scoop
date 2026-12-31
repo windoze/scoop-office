@@ -1,0 +1,96 @@
+package scoop.office.app
+
+import scoop.collections.HashMap
+import scoop.graphics.text.FontCollection
+import scoop.office.pptx.*
+import scoop.platform.fs.*
+
+@Extern(name = "office_slide_font")
+private fun unpackFont(data: Ptr<Byte>, count: Long, out: Ptr<Byte>, capacity: Long): Int !{}
+
+internal fun slideEmbeddedFont(bytes: Array<Byte>, budget: Long): Array<Byte> {
+    if (bytes.size < 82L) return []
+    @Unsafe {
+        return bytes
+            .withDataPointer { p, count ->
+                @Unsafe {
+                    val capacity = unpackFont(p, count, p, 0L).toLong()
+                    if (capacity <= 0L || capacity > budget) return@withDataPointer []
+                    val output = MutableArray<Byte>(capacity) { _ -> 0.toByte() }
+                    val n = output
+                        .withDataPointer { q, size ->
+                            @Unsafe {
+                                return@withDataPointer unpackFont(p, count, q, size).toLong()
+                            }
+                        }
+                    return@withDataPointer if (n > 0L && n <= capacity)
+                        output.copyOfPrefix(n)
+                    else
+                        []
+                }
+            }
+    }
+}
+
+// macOS Office fonts are private to the application bundle. Register only
+// requested faces, from the same fixed list used by the document editor.
+// Embedded faces are registered only on the presentation’s private collection.
+internal fun registerSlideFonts(fonts: FontCollection, deck: PptxPresentation) {
+    var budget = 134217728L
+    var attempts = 0L
+    for (face in deck.fonts) {
+        for (file in face.files) {
+            if (attempts >= 32L || budget <= 0L) break
+            attempts += 1L
+            try {
+                val sfnt = slideEmbeddedFont(file.bytes, budget)
+                if (sfnt.size > 0L) {
+                    budget -= sfnt.size
+                    fonts.register(sfnt, face.family)
+                }
+            } catch (_: Exception) {
+                // Fall back to installed fonts for unsupported or invalid data.
+            }
+        }
+    }
+    val root = "/Applications/Microsoft PowerPoint.app/Contents/Resources/DFonts/"
+    try {
+        if (!Path.fromString(root).exists()) return
+    } catch (_: Exception) {
+        return
+    }
+    val seen = HashMap<String, Boolean>()
+    fun face(f: PptxFont) {
+        val requested = if (f.family == "方正小标宋简体") "Microsoft YaHei" else f.family
+        val file = officeFontFile(requested, f.bold, f.italic)
+        if (file == "") return
+        val family = if (requested == "微软雅黑") "Microsoft YaHei" else requested
+        val key = family + "/" + file
+        if (seen[key] != None || seen.size >= 64L) return
+        seen[key] = true
+        try {
+            val path = Path.fromString(root + file)
+            if (path.exists()) fonts.register(path.readAllBytes(), family)
+        } catch (_: Exception) {
+            // A missing or unreadable optional face still has system fallback.
+        }
+    }
+    fun visit(shapes: Array<PptxShape>) {
+        for (shape in shapes) {
+            if (shape.text != "") face(shape.font)
+            for (p in shape.paragraphs)
+                for (run in p.runs)
+                    if (run.text != "") face(run.font)
+            for (cell in shape.table?.cells ?: [])
+                for (p in cell.paragraphs)
+                    for (run in p.runs)
+                        face(run.font)
+            if (shape.kind == "smartArt") visit(pptxSmartArtShapes(shape))
+            if (shape.children.size > 0L) visit(shape.children)
+        }
+    }
+    for (page in deck.slides)
+        visit(page.shapes)
+    for (template in deck.templates)
+        visit(template.shapes)
+}

@@ -1,0 +1,156 @@
+package scoop.office.app
+
+import scoop.graphics.*
+import scoop.office.pptx.*
+import scoop.test.*
+import scoop.text.*
+
+@Test
+private class PresentationStrokeTests {
+    @Test fun editAndUndo() {
+        val doc = DeckSession(
+            PptxPresentation([PptxSlide([PptxShape(kind = "arc", stroke = "A13D21")])])
+        )
+        doc.select(0L)
+        doc.inspector.execute("lines")
+        assertTrue(doc.inspector.lineTools)
+        doc.inspector.execute("pen.lineWidth", "3")
+        doc.inspector.execute("pen.custom", "8 3 2 1")
+        doc.inspector.execute("pen.lineEnd")
+        assertEquals("triangle", pptxLineStyle(doc.shape!!).pen.end.kind)
+        doc.undo()
+        assertEquals("none", pptxLineStyle(doc.current.shapes[0L]).pen.end.kind)
+        doc.redo()
+        val back = readPptx(writePptx(doc.deck))
+        val s = pptxLineStyle(back.slides[0L].shapes[0L])
+        assertEquals(3.0, s.weight)
+        assertEquals(4L, s.pen.pattern.size)
+        assertEquals("triangle", s.pen.end.kind)
+    }
+    @Test fun scaledGradientUsesTheWholeShape() {
+        // Opposite corners of a wide box lie on the same 45-degree band.
+        val brush = pptxLineStyle(
+            pptxLineProperty(PptxShape(), "lineGradient", "45 000000 FFFFFF")
+        )
+            .ink
+        val bounds = Rect(0.0, 0.0, 160.0, 32.0)
+        RasterSurface(160, 32)
+            .use { surface ->
+                surface.draw { c -> c.drawRect(bounds, slidePaint(brush, bounds)) }
+                val data = surface.readPixels()
+                fun intensity(x: Long, y: Long): Int = data[4L * (160L * y + x)].toInt() and 255
+                assertTrue(intensity(1L, 1L) < 12 && intensity(158L, 30L) > 243)
+                for (mid in [intensity(1L, 30L), intensity(158L, 1L)])
+                    assertTrue(mid >= 118 && mid <= 138)
+            }
+    }
+    @Test fun gradientFocusTravelsFromFillToRectToTheFrameCentre() {
+        val b = PptxBrush(
+            "000000",
+            stops = [PptxStop(0.0, "000000", 1.0), PptxStop(1.0, "FFFFFF", 1.0)],
+            radial = true,
+            focus = Some(PptxCrop(right = 1.0, bottom = 1.0))
+        )
+        val box = Rect(0.0, 0.0, 96.0, 96.0)
+        RasterSurface(96, 96)
+            .use { surface ->
+                surface
+                    .draw { c ->
+                        slideInk(b, box, -1.0) { paint, shader -> c.drawRect(box, paint, shader) }
+                    }
+                val pixels = surface.readPixels()
+                fun grey(x: Long, y: Long): Int = pixels[4L * (y * 96L + x)].toInt() and 255
+                assertTrue(grey(0L, 0L) < 4)
+                assertTrue(grey(47L, 47L) >= 124 && grey(47L, 47L) <= 129)
+                assertTrue(grey(95L, 95L) > 251)
+                assertTrue(grey(95L, 0L) > 249)
+            }
+    }
+    @Test fun gradientsContinueAcrossTheTipAndParallelBordersRemainSeparate() {
+        RasterSurface(160, 88)
+            .use { surface ->
+                val grad = pptxShapeProperty(
+                    PptxShape(kind = "line", width = 140.0, height = 0.0),
+                    "lineGradient",
+                    "0 0000FF FF0000"
+                )
+                val line = pptxShapeProperty(
+                    pptxShapeProperty(grad, "lineWidth", "6"),
+                    "lineEnd",
+                    "triangle"
+                )
+                val box = pptxShapeProperty(
+                    PptxShape(kind = "rect", width = 120.0, height = 48.0, stroke = "000000"),
+                    "lineWidth",
+                    "12"
+                )
+                val border = pptxShapeProperty(
+                    pptxShapeProperty(box, "lineCompound", "dbl"),
+                    "lineAlignment",
+                    "in"
+                )
+                surface
+                    .draw { c ->
+                        c.clear(Color.White)
+                        c
+                            .withState { layer ->
+                                layer.translate(8.0, 12.0)
+                                slideGeometry(
+                                    layer,
+                                    line,
+                                    pptxAppearance(line),
+                                    Rect(0.0, 0.0, 140.0, 0.0)
+                                )
+                            }
+                        c.translate(8.0, 32.0)
+                        slideGeometry(
+                            c,
+                            border,
+                            pptxAppearance(border),
+                            Rect(0.0, 0.0, 120.0, 48.0)
+                        )
+                    }
+                val data = surface.readPixels()
+                fun channel(x: Long, y: Long, index: Long): Int = data[4L * (160L * y + x) + index]
+                    .toInt() and
+                    255
+                assertTrue(channel(140L, 12L, 0L) > 210 && channel(140L, 12L, 2L) < 60)
+                assertTrue(channel(14L, 38L, 0L) > 220)
+                assertTrue(channel(22L, 34L, 0L) < 60 && channel(22L, 42L, 0L) < 60)
+            }
+    }
+
+    @Test fun linePatternAndEndpoints() {
+        for (name in pptxPatternNames.split(' ')) {
+            val tile = pptxPatternTile(name)
+            var count = 0L
+            for (pixel in tile)
+                if (pixel) count += 1L
+            assertTrue(count > 0L && count < 256L)
+        }
+        RasterSurface(144, 112)
+            .use { surface ->
+                val rect = Rect(0.0, 0.0, 120.0, 90.0)
+                for (kind in ["arc", "curvedConnector5", "bentConnector4", "ellipse", "lineInv"]) {
+                    val a = PptxShape(kind = kind, width = 120.0, height = 90.0)
+                    val b = pptxShapeProperty(a, "linePattern", "diagCross 112233 558899")
+                    val d = pptxShapeProperty(
+                        pptxShapeProperty(b, "lineWidth", "6"),
+                        "lineEnd",
+                        "stealth med sm"
+                    )
+                    val s = pptxShapeProperty(d, "lineDash", "lgDashDot")
+                    surface
+                        .draw { c ->
+                            c.clear(Color.White)
+                            c.translate(10.0, 10.0)
+                            slideGeometry(c, s, pptxAppearance(s), rect)
+                        }
+                    var ink = 0L
+                    for (byte in surface.readPixels())
+                        if ((byte.toInt() and 255) < 240) ink += 1L
+                    assertTrue(ink > 120L)
+                }
+            }
+    }
+}

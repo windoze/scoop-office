@@ -7,8 +7,10 @@ import scoop.text.layout.*
 import scoop.text.layout.skia.*
 import scoop.collections.HashMap
 
+internal val wordFontDirectory = "/Applications/Microsoft Word.app/Contents/Resources/DFonts/"
+
 // Explicitly registered local faces are optional. No font data is stored in the document.
-private fun officeFile(family: String, bold: Boolean, italic: Boolean): String {
+internal fun officeFontFile(family: String, bold: Boolean, italic: Boolean): String {
     val suffix = if (bold && italic) "z" else if (bold) "b" else if (italic) "i" else ""
     return when (family.lowercaseAscii()) {
         case "times new roman" ->
@@ -55,7 +57,6 @@ internal fun documentFonts(
     val additional = ArrayList<FontEntry>()
     val loaded = HashMap<String, Array<Byte>>()
     val registered = HashMap<String, Boolean>()
-    val local = "/Applications/Microsoft Word.app/Contents/Resources/DFonts/"
     for (run in doc.input.runs) {
         val style = run.style
         for (family in style.font.families) {
@@ -65,13 +66,13 @@ internal fun documentFonts(
             val key = family + (if (bold) "-B" else "-R") + (if (italic) "-I" else "")
             if (seen[key] != None || seen.size >= 64L) continue
             seen[key] = true
-            val filename = officeFile(family, bold, italic)
+            val filename = officeFontFile(family, bold, italic)
             if (filename != "") {
                 // Several weights and aliases can share one large CJK collection.
                 val id = family + "/" + filename
                 if (registered[id] == Some(true)) continue
                 try {
-                    val path = Path.fromString(local + filename)
+                    val path = Path.fromString(wordFontDirectory + filename)
                     if (path.exists()) {
                         val data = loaded[filename] ?: path.readAllBytes()
                         loaded[filename] = data

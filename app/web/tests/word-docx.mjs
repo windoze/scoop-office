@@ -92,6 +92,36 @@ async function checkEditedDocx(run) {
   assert.throws(() => run("goHeading", "after", move));
   assert.deepEqual(roundTrip().paragraphs.map(p => p.style[5]), [1,2,3]);
 
+  // Generated entries are selectable body paragraphs. The tab leader must
+  // survive both file formats without adding dots to the editable text.
+  run("new");
+  run("type", "封面\n\n第一章");
+  run("command", "标题 1");
+  const at = Buffer.byteLength("封面\n");
+  run("place", "", [at,0,at,0]);
+  run("command", "目录");
+  const generated = "封面\n目录\n第一章\t1\n第一章";
+  assert.equal(manuscript().text, generated);
+  const entry = Buffer.byteLength("封面\n目录\n");
+  run("place", "", [entry,0,entry + Buffer.byteLength("第一章"),0]);
+  run("command", "加粗");
+  run("type", "改名");
+  const contents = roundTrip();
+  assert.equal(contents.text, "封面\n目录\n改名\t1\n第一章");
+  assert.deepEqual(contents.wordFields.map(f => f[2].trim().split(" ")[0]), ["TOC","PAGEREF"]);
+  assert.equal(contents.wordFields[0][0], entry);
+  assert.equal(contents.wordFields[0][3], false);
+  const target = contents.wordFields[1][2].trim().split(" ")[1];
+  assert(contents.notes.some(n => n[2] === 1 && n[3] === target));
+  assert(contents.notes.some(n => n[2] === 2 && n[3] === "#" + target));
+  assert.equal(contents.paragraphs[2].sourceStyle, "TOC1");
+  assert.equal(contents.paragraphs[2].tabs[0][2], ".");
+  assert(contents.runs.some(([start,end,style]) => start <= entry && end > entry && style[1] >= 600));
+  run("command", "更新目录");
+  assert.equal(manuscript().text, generated);
+  run("command", "撤销");
+  assert.equal(manuscript().text, contents.text);
+
   run("new");
   run("type", "原图");
   const image = await readFile(new URL("../../../packaging/icon.png", import.meta.url));

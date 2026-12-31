@@ -1,0 +1,43 @@
+package scoop.office.app
+
+import scoop.graphics.*
+import scoop.text.*
+
+/** Accept only validated absolute M/L/Q/C/Z commands from our icon builder or PPTX reader. */
+internal fun officePath(data: String, sx: Double = 1.0, sy: Double = 1.0): Path {
+    val steps = data.split(' ')
+    return path {
+        var i = 0L
+        while (i < steps.size) {
+            val op = steps[i]
+            i += 1L
+            if (op == "Z") {
+                closeContour()
+                continue
+            }
+            val a = Point(steps[i].toDoubleOrNone()!! * sx, steps[i + 1L].toDoubleOrNone()!! * sy)
+            i += 2L
+            if (op == "M")
+                moveTo(a)
+            else if (op == "L")
+                lineTo(a)
+            else {
+                val b = Point(
+                    steps[i].toDoubleOrNone()!! * sx,
+                    steps[i + 1L].toDoubleOrNone()!! * sy
+                )
+                i += 2L
+                if (op == "Q")
+                    quadraticTo(a, b)
+                else {
+                    val end = Point(
+                        steps[i].toDoubleOrNone()!! * sx,
+                        steps[i + 1L].toDoubleOrNone()!! * sy
+                    )
+                    i += 2L
+                    cubicTo(a, b, end)
+                }
+            }
+        }
+    }
+}

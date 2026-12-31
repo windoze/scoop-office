@@ -32,6 +32,10 @@ internal fun DeckViewport.contextTarget(doc: DeckSession, at: Point): SlideConte
     val target = doc.current.shapes[hit]
     if (!doc.marked(target.id)) doc.select(hit)
     if (doc.selectedIds().size > 1L) return Some(SlideContext("many"))
+    if (target.kind == "smartArt") {
+        val point = shapeMatrix(target).inverse()?.map(local(at)) ?: return None
+        doc.inspector.selectNode(target, point)
+    }
     if (target.kind == "table") {
         val point = shapeMatrix(target).inverse()?.map(local(at)) ?: return None
         doc.inspector.selectCell(target, point.x, point.y)
@@ -121,6 +125,7 @@ internal fun OfficeContextMenu.slideCommands(
             add("插入图片", "picture")
             add("插入表格", "table")
             add("插入图表", "inspect-chart")
+            add("插入 SmartArt", "inspect-smartArt")
             separator()
             add("新建幻灯片", "add")
             add("版式", "designTab")
@@ -173,6 +178,25 @@ internal fun OfficeContextMenu.slideCommands(
                         add("添加行", "addRow")
                         add("添加列", "addColumn")
                         add("表格格式", "tableTab")
+                    }
+
+                    case "smartArt" -> {
+                        if (doc.inspector.diagramNode >= 0L) {
+                            add("编辑节点文字", "property-smartArt.text")
+                            add("在前面添加", "inspect-smartArt.before")
+                            add("在后面添加", "inspect-smartArt.after")
+                            add("添加下级", "inspect-smartArt.child")
+                            add("添加助理", "inspect-smartArt.assistant")
+                            add("上移节点", "inspect-smartArt.up")
+                            add("下移节点", "inspect-smartArt.down")
+                            add("升级节点", "inspect-smartArt.promote")
+                            add("降级节点", "inspect-smartArt.demote")
+                            add("删除节点和下级", "inspect-smartArt.remove")
+                            separator()
+                        }
+                        add("编辑 SmartArt 层次", "property-smartArt.outline")
+                        add("切换 SmartArt 布局", "inspect-smartArt.layout")
+                        add("设置 SmartArt", "chartTab")
                     }
 
                     case "chart" ->

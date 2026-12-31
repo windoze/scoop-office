@@ -11,19 +11,28 @@ import scoop.graphics.text.FontCollection
 import scoop.office.*
 import scoop.text.*
 
+// Build the font set after importing the document. The platform defaults
+// alone omit the requested Office faces and change line and page breaks.
+private fun documentStudio(story: Story): Studio = Studio(
+    decodeExtra = ::officePicture,
+    platform = Some(officeFonts(Some(story)))
+)
+
 private fun convertPdf(file: OfficeFile): Array<Byte> = when (file) {
-    case Document(val doc) ->
-    // Use the same font set as a document opened from the desktop.
-    // Import, pagination and printing must agree on glyph widths.
-        Studio(decodeExtra = ::officePicture, platform = Some(officeFonts()))
-            .use { studio ->
-                val story = importDocument(doc, Some(studio.layout))
-                studio.printDocument(Typesetter(studio.layout, story).layout()).pdf()
-            }
+    case Document(val doc) -> {
+        val story = importDocument(doc)
+        documentStudio(story)
+            .use { studio -> studio.printDocument(Typesetter(studio.layout, story).layout()).pdf() }
+    }
+
     case Workbook(val book) ->
         Studio().use { studio -> officeWorkbookPrintDocument(studio, book).pdf() }
     case Presentation(val deck) ->
-        FontCollection().use { fonts -> officePresentationPrintDocument(fonts, deck).pdf() }
+        FontCollection()
+            .use { fonts ->
+                registerSlideFonts(fonts, deck)
+                officePresentationPrintDocument(fonts, deck).pdf()
+            }
 }
 
 private class SuiteProbe(private val suite: Suite) {
@@ -216,7 +225,7 @@ private fun runOffice(args: Array<String>) {
                 if (Path.fromString(prefix + ext) == source)
                     throw IllegalArgumentException(Some("preview must not replace the input file"))
         }
-        Studio(decodeExtra = ::officePicture, platform = Some(documentFonts(doc)))
+        documentStudio(doc)
             .use { studio ->
                 val book = Typesetter(studio.layout, doc).layout()
                 Path.fromString(prefix + ".layout.json").writeText(layoutReport(book))

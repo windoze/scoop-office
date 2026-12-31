@@ -1,6 +1,7 @@
 package scoop.office.app
 
 import scoop.document.editor.*
+import scoop.platform.fs.*
 import scoop.text.*
 import scoop.text.layout.*
 import scoop.text.layout.skia.*
@@ -70,6 +71,35 @@ internal fun familyLabel(name: String): String = when (name) {
     else -> name
 }
 
+// Desktop creates its immutable catalog before the first file has opened.
+// Discover the common Western families and the default CJK serif once.
+// The two family names for SimSun share a single backing collection.
+private fun addWordFaces(faces: ArrayList<FontEntry>) {
+    try {
+        if (!Path.fromString(wordFontDirectory).exists()) return
+    } catch (_: Exception) {
+        return
+    }
+    fun add(family: String, bold: Boolean, italic: Boolean) {
+        val file = officeFontFile(family, bold, italic)
+        if (file == "") return
+        try {
+            val path = Path.fromString(wordFontDirectory + file)
+            if (!path.exists()) return
+            val bytes = path.readAllBytes()
+            faces.add(FontEntry(family, bytes))
+            if (family == "SimSun") faces.add(FontEntry("宋体", bytes))
+        } catch (_: Exception) {
+            // A missing or unreadable optional face keeps system fallback.
+        }
+    }
+    for (name in officeLatin)
+        for (bold in [false, true])
+            for (italic in [false, true])
+                add(name, bold, italic)
+    add("SimSun", false, false)
+}
+
 internal fun officeFonts(doc: Story? = None): SkiaFonts {
     val requests = ArrayList<PlatformFontRequest>()
     for (base in fontRequests())
@@ -98,6 +128,9 @@ internal fun officeFonts(doc: Story? = None): SkiaFonts {
 
         case None -> Unit
     }
+    // When this window starts on the home screen, there is no document
+    // to inspect yet. The editor and background pager will reuse these faces.
+    if (other.size == 0L) addWordFaces(other)
     try {
         return openPlatformFonts(
             requests.toArray(),

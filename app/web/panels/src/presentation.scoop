@@ -274,11 +274,21 @@ private fun presentationPlan(
         }
         return slideData(next, projection = true)
     }
+    if (command == "lineFill") {
+        val ink = pptxLineProperty(PptxShape(kind = "line"), mode, value)
+        return slideStrokeData(pptxAppearance(ink))
+    }
+    if (command == "diagramNew")
+        return slideData(deck.{slides: [PptxSlide([pptxNewSmartArt()])]}, projection = true)[
+            "slides"
+        ]!![0L]["shapes"]!![0L]
     if (command == "chartNew")
         return slideData(deck.{slides: [PptxSlide([pptxNewChart()])]}, projection = true)[
             "slides"
         ]!![0L]["shapes"]!![0L]
     if (command ==
+        "diagram" ||
+        command ==
         "cell" ||
         command ==
         "table" ||
@@ -298,6 +308,7 @@ private fun presentationPlan(
                 )
             case "table" -> pptxResizeTable(item, data.number("rows"), data.number("columns"))
             case "chart" -> pptxEditChart(item, data.string("title"), value, data.string("kind"))
+            case "diagram" -> pptxEditSmartArt(item, mode, value, data.number("node"))
             case "label" -> pptxEditLabel(item, value)
             else ->
                 pptxGroupMember(item, member) { child ->
@@ -365,6 +376,16 @@ internal fun presentationEdit(data: JsonValue): JsonValue {
                     jsonObject {
                         for (kind in officeSlideLayouts)
                             add(kind, stringValue(officeSlideLayoutName(kind)))
+                    }
+                )
+                add(
+                    "diagramLayouts",
+                    listing(pptxSmartArtLayouts()) { key, _ ->
+                        jsonObject {
+                            add("key", stringValue(key))
+                            add("name", stringValue(pptxSmartArtLayoutName(key)))
+                            add("category", stringValue(pptxSmartArtLayoutCategory(key)))
+                        }
                     }
                 )
                 add(

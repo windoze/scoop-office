@@ -30,7 +30,7 @@ export const defaultTransition = () => ({
   advance: -1,
   click: true,
 });
-export const { styles, layouts, layoutSlots } = panelEdit("presentation", {action:"styles"});
+export const { styles, layouts, layoutSlots, diagramLayouts } = panelEdit("presentation", {action:"styles"});
 export const coverDeck = () => panelEdit("presentation", {action:"cover"});
 
 // Media, imported object indexes and DOM identity stay with the host. Only
@@ -44,7 +44,7 @@ function projection(doc, page) {
   return {
     width: doc.width, height: doc.height, theme: doc.theme, templates:page ? [] : doc.templates, firstNumber:doc.firstNumber,
     slides: (page ? [page] : doc.slides).map(({ shapes, ...slide }) => ({
-      ...slide, shapes: shapes.map(({ image, insertedImage, media, label, sourceSlide, ...shape }) => shape),
+      ...slide, shapes: shapes.map(({ image, insertedImage, media, label, sourceSlide, paths, insets, ...shape }) => shape),
     })),
   };
 }
@@ -77,7 +77,8 @@ export function prepareDeck(doc) {
       props.notesPage = withImportedMedia([props.notesPage],[page.notesPage])[0];
     Object.assign(page, props);
     for (const [j, item] of page.shapes.entries()) {
-      const { children, ...attributes } = shapes[j];
+      const { children, visuals, ...attributes } = shapes[j];
+      if (visuals && !item.visuals) item.visuals=visuals;
       Object.assign(item, attributes);
       if (children) item.children = withImportedMedia(children,item.children);
     }
@@ -131,6 +132,10 @@ const editable = [
   "color",
   "fill",
   "stroke",
+  "lineStyle",
+  "diagramLayout",
+  "diagramColor",
+  "diagramReverse",
   "align",
   "placeholder",
   "placeholderIndex",
@@ -150,11 +155,12 @@ const editable = [
 // Check wire types and browser-only import restrictions here. PresentationEdits
 // validates colors, section continuity, timing and references on the final deck.
 const timing = n => Number.isInteger(n) && n >= 0 && n <= 600000;
-const publicKinds = ["text","shape","rectangle","ellipse","line","table","roundRect","rect","group","chart"];
-const importFields = ["image","insertedImage","media","label","sourceMember","sourceSlide","sourceTemplate","backgroundMedia","id"];
+const publicKinds = ["text","shape","rectangle","ellipse","line","table","roundRect","rect","group","chart","smartArt"];
+const importFields = ["pen","anchor","caps","adjustment","fillOpacity","visuals","image","insertedImage","media","label","sourceMember","sourceSlide","sourceTemplate","backgroundMedia","backgroundOpacity","paths","insets","id"];
 const sameImport = (k, next, before) => importFields.includes(k) && before && same(next[k],before[k]);
 function validShape(s, before, depth = 0) {
   if (!s || depth > 64 || !Number.isSafeInteger(s.uid) || s.uid < 2 || s.uid > 0xfffffffe ||
+    (s.kind==="smartArt" && (!s.diagramLayout || typeof s.text!=="string")) ||
     !(publicKinds.includes(s.kind) || s.kind && s.kind === before?.kind) ||
     (s.kind === "group" && !(s.viewport && Array.isArray(s.children))) ||
     (s.kind === "chart" && !s.chart && before?.kind !== "chart") ||
@@ -172,6 +178,14 @@ function validTemplate(t, before) {
 }
 function wellFormed(key, v, before, depth = 0) {
   switch (key) {
+    case "diagramReverse": return typeof v==="boolean";
+    case "diagramLayout": return diagramLayouts.some(item=>item.key===v);
+    case "diagramColor": return v==="" || typeof v==="string" && /^[0-9a-fA-F]{6}$/.test(v);
+    case "lineStyle":
+      return !!v && Number.isFinite(v.width) && v.width>=0 && v.width<=1584 &&
+        (!v.pattern || (Array.isArray(v.pattern) && v.pattern.length<=256 && v.pattern.every(n=>Number.isFinite(n)&&n>=0))) &&
+        (!v.stops || (Array.isArray(v.stops) && v.stops.length<=256 && v.stops.every(s=>s && Number.isFinite(s.position)&&typeof s.color==="string"))) &&
+        (!v.tile || (typeof v.tile==="string" && /^[0-9MhZv \-]+$/.test(v.tile) && v.tile.length<=6000));
     case "templates": case "children": {
       if (!Array.isArray(v)) return false;
       const byId = new Map((before || []).map(t => [t.uid,t]));
@@ -381,7 +395,7 @@ function applyDerived(doc, committed, ops) {
         for (const k of ["x","y","width","height","rotation","flipX","flipY"]) s[k] = value[k];
       if (!edits.some(e=>e.shape === s.uid || e.field === "slide")) continue;
       if (value.children) s.children = withImportedMedia(value.children,s.children);
-      for (const k of ["chartText","paragraphs","table"])
+      for (const k of ["chartText","paragraphs","table","visuals"])
         if (value[k]) s[k] = value[k];
     }
   }
@@ -414,6 +428,8 @@ function adopt(doc, merged, previous, detached) {
       if (!item) return detached.get(id);
       const prefix = key + "shape/" + shape.uid + "/";
       sync(item, shape, prefix, editable);
+      if (item.kind==="smartArt" && shape.visuals && ["text","diagramLayout","diagramColor","diagramReverse"].some(k=>keys.has(prefix+k)))
+        item.visuals=shape.visuals;
       if (keys.has(prefix+"children")) item.children = copy(keys.get(prefix+"children").before);
       return item;
     });
@@ -735,9 +751,9 @@ export class SlideSources {
           return fail("InvalidRange");
         request.mismatch = !!mismatch;
         request.model = candidate;
-        request.echo = ops.some(op => ["shape","slide","templates","children","layoutId","chart","table","paragraphs"].includes(op.field) ||
+        request.echo = ops.some(op => ["shape","slide","templates","children","layoutId","chart","table","paragraphs","diagramLayout","diagramColor","diagramReverse"].includes(op.field) ||
           op.field === "text" && model.slides.find(p=>p.uid===op.slide)?.shapes.some(s=>
-            s.uid===op.shape && (s.paragraphs || s.kind==="table")));
+            s.uid===op.shape && (s.paragraphs || s.kind==="table" || s.kind==="smartArt")));
       }
       let result;
       try {

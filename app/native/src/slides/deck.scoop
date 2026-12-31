@@ -693,7 +693,7 @@ internal class DeckSession(initial: PptxPresentation, private val changed: UiAct
         when (target) {
             case "stroke" -> {
                 val s = shape ?: return;
-                updateShape(s.{stroke: hex})
+                updateShape(pptxShapeProperty(s, "stroke", hex))
             }
 
             case "fill" -> fill(hex)

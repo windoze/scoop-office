@@ -1,0 +1,34 @@
+package scoop.office.app
+
+import scoop.document.editor.*
+import scoop.office.docx.*
+import scoop.test.*
+import scoop.text.*
+
+@Test
+private class DesktopDocumentFonts {
+    @Test
+    fun openingFromHomeKeepsTheDocumentLineBreaks() {
+        // Cambria's advance and the platform fallback differ enough for the
+        // same paragraph to occupy either two or three lines on macOS.
+        val text = StringBuilder()
+        for (i in 0L..<26L) {
+            if (i > 0L) text.append(" ")
+            text.append("visual")
+        }
+        val font = DocxFont("Cambria", "宋体", 12.0)
+        val style = DocxParagraphStyle(font = font, line = 1.5)
+        val paragraph = DocxParagraph(style, [DocxRun(text.toString(), font)])
+        val source = DocxDocument(
+            Array<DocxBlock>(11L) { _ -> DocxBlock.Paragraph(paragraph) },
+            [DocxSection(left = 90.0, right = 90.0)]
+        )
+        val story = importDocument(source)
+        fun inspect(initial: Story): String = Studio(platform = Some(officeFonts(Some(initial))))
+            .use { studio ->
+                val opened = importDocument(source, Some(studio.layout))
+                layoutReport(Typesetter(studio.layout, opened).layout())
+            }
+        assertEquals(inspect(story), inspect(wordExample(true)))
+    }
+}

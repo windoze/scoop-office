@@ -337,6 +337,48 @@ export async function checkFormats(run, base) {
   }
   // Separate from the legacy payload above, exercise the full authored deck.
   const { prepareDeck, styles } = await import(new URL("presentation.mjs", base));
+  const { slideLineStyle, slideArc } = await import(new URL("slides.mjs",base));
+  const arc = {kind:"arc",stroke:"127063",x:12,y:15,width:320,height:170};
+  arc.lineStyle = slideLineStyle(arc, {
+    width:4,join:"miter",miter:8,compound:"tri",cap:"rnd",opacity:.45,
+    pattern:[1,3,5,7],dash:"custom",
+    start:{kind:"stealth",w:"lg",len:"med"},end:{kind:"oval",w:"sm",len:"lg"}
+  });
+  const lineDeck = {width:960,height:540,slides:[{shapes:[arc]}]};
+  const savedArc = prepareDeck(open(save(lineDeck,"pptx"),"pptx")).slides[0].shapes[0];
+  assert.equal(savedArc.pen.width,4);
+  assert.equal(savedArc.pen.opacity,.45);
+  assert.deepEqual(savedArc.pen.pattern,[1,3,5,7]);
+  assert.equal(savedArc.pen.start.width,20);
+  assert.equal(savedArc.pen.end.length,20);
+  assert.equal(savedArc.pen.compound,"tri");
+  assert.match(slideArc(320,170,270,0),/ A160,85 0 0 1 /);
+  // Rendered SmartArt primitives stay separate from the editable outline.
+  const diagram = {
+    kind: "smartArt", diagramLayout: "hierarchy", text: "总办\n\t人事\n\t研发",
+    x: 20, y: 30, width: 480, height: 270
+  };
+  const chartDeck = {width: 960, height: 540, slides: [{shapes: [diagram]}]};
+  const importedDiagram = prepareDeck(open(save(chartDeck, "pptx"), "pptx"));
+  const org = importedDiagram.slides[0].shapes[0];
+  assert.equal(org.kind, "smartArt");
+  assert.equal(org.diagramLayout, "hierarchy");
+  assert.equal(org.text, diagram.text);
+  assert.ok(org.visuals.some(shape => shape.text === "研发"));
+  org.text += "\n\t\t工程组";
+  const changed = open(save(importedDiagram, "pptx"), "pptx").slides[0].shapes;
+  assert.equal(changed.length, 1);
+  assert.equal(changed[0].text, org.text);
+  assert.ok(changed[0].visuals.some(shape => shape.text === "工程组"));
+  // Hanging indents, a leading tab and the actual spaces survive save/reopen.
+  const layout = {left:24,right:1,indent:-22,firstTab:12,hangingPunct:true,line:{value:1.45,relative:true},before:{value:14.35}};
+  const label = {kind:"text",text:"\t甲  乙",width:200,height:60,x:10,y:10,
+    paragraphs:[{layout,runs:[{text:"\t甲  乙",style:{font:"微软雅黑",size:14,spacing:0.9}}]}]};
+  const spaced = {width:960,height:540,slides:[{shapes:[label]}]};
+  const [projected] = prepareDeck(open(save(spaced,"pptx"),"pptx")).slides[0].shapes;
+  assert.deepEqual(projected.paragraphs[0].layout,layout);
+  assert.equal(projected.paragraphs[0].runs[0].style.spacing,0.9);
+  assert.equal(projected.text,label.text);
   const authored = prepareDeck(slideExample());
   authored.theme = styles[1];
   for (const [i, p] of authored.slides.entries()) {

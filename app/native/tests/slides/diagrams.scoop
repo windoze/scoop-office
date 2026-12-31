@@ -1,0 +1,90 @@
+package scoop.office.app
+
+import scoop.graphics.*
+import scoop.graphics.text.FontCollection
+import scoop.office.pptx.*
+import scoop.test.*
+
+@Test private class PresentationDiagramTests {
+    @Test fun gallerySelectionAndReopeningKeepTheDesign() {
+        val doc = DeckSession(PptxPresentation([PptxSlide([])]))
+        doc.inspector.execute("smartArt")
+        doc.inspector.execute("smartArt.gallery")
+        doc.inspector.execute("smartArt.section")
+        doc.inspector.execute("smartArt.pick-BulletTimeline")
+        assertEquals("BulletTimeline", pptxSmartArtLayout(doc.shape!!))
+        assertTrue(pptxSmartArtShapes(doc.shape!!).size >= 3L)
+        val reopened = readPptx(writePptx(doc.deck)).slides[0L].shapes[0L]
+        assertEquals("BulletTimeline", pptxSmartArtLayout(reopened))
+        assertEquals(doc.shape!!.text, reopened.text)
+        doc.undo()
+        assertEquals("process", pptxSmartArtLayout(doc.current.shapes[0L]))
+    }
+
+    @Test fun editDiagramAsOneHistoryEntry() {
+        val doc = DeckSession(PptxPresentation([PptxSlide([])]))
+        doc.inspector.execute("smartArt")
+        assertEquals("smartArt", doc.shape!!.kind)
+        val first = doc.shape!!.text
+        doc.inspector.selectNode(doc.shape!!, Point(50.0, 135.0))
+        assertEquals(0L, doc.inspector.diagramNode)
+        doc.inspector.execute("smartArt.child")
+        assertEquals("开始\n\t新节点\n处理\n完成", doc.shape!!.text)
+        doc.undo()
+        doc.select(0L)
+        doc.inspector.execute("smartArt.outline", "总办\n\t人事\n\t研发")
+        assertEquals("总办\n\t人事\n\t研发", doc.inspector.begin("smartArt.outline"))
+        doc.undo()
+        assertEquals(first, doc.current.shapes[0L].text)
+        doc.redo()
+        doc.select(0L)
+        doc.inspector.execute("smartArt.layout")
+        assertEquals("list", pptxSmartArtLayout(doc.shape!!))
+        doc.inspector.execute("smartArt.color", "CC5511")
+        assertEquals("CC5511", pptxSmartArtColor(doc.shape!!))
+        doc.undo()
+        assertEquals("", pptxSmartArtColor(doc.current.shapes[0L]))
+        val deck = readPptx(writePptx(doc.deck))
+        FontCollection()
+            .use { f -> assertTrue(officePresentationPrintDocument(f, deck).pdf().size > 500L) }
+    }
+    @Test fun cropUsesTheFullPictureCoordinateSpace() {
+        val rect = Rect(0.0, 0.0, 120.0, 80.0)
+        assertEquals(
+            Rect(-60.0, 0.0, 240.0, 80.0),
+            slideImageRect(rect, PptxCrop(left = 0.25, right = 0.25), PptxCrop())!!
+        )
+        assertEquals(
+            Rect(30.0, 0.0, 90.0, 80.0),
+            slideImageRect(rect, PptxCrop(), PptxCrop(left = 0.25))!!
+        )
+        assertTrue(slideImageRect(rect, PptxCrop(left = 1.0), PptxCrop()).isNone)
+        assertEquals(0L, slideEmbeddedFont(Array<Byte>(128L) { _ -> 0.toByte() }, 1024L).size)
+    }
+
+    @Test fun luminanceAndDuotoneDoNotColorTransparentPixels() {
+        RasterSurface(16, 8)
+            .use { surface ->
+                surface
+                    .draw { canvas ->
+                        canvas.clear(Color.Transparent)
+                        canvas.drawRect(Rect(0.0, 0.0, 8.0, 8.0), Paint(Color.Black))
+                    }
+                val shape = PptxShape(image = surface.snapshot().use { image -> image.encodePng() })
+                surface
+                    .draw { canvas ->
+                        canvas.clear(Color.White)
+                        assertTrue(
+                            artImage(
+                                canvas, shape, Rect(0.0, 0.0, 16.0, 8.0),
+                                tone = Some(PptxPictureEffect(0.5, 0.0, "000000", "00FF00"))
+                            )
+                        )
+                    }
+                val data = surface.readPixels()
+                val green = data[4L * (16L * 3L + 3L) + 1L].toInt() and 255
+                assertTrue(green >= 126 && green <= 129)
+                assertEquals(255, data[4L * (16L * 3L + 12L) + 1L].toInt() and 255)
+            }
+    }
+}

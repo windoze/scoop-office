@@ -6,6 +6,134 @@ import scoop.office.pptx.*
 import scoop.test.*
 
 @Test private class PresentationPrintTests {
+    @Test fun hangingPunctuationOnlyAllowsTheFinalStop() {
+        FontCollection()
+            .use { fonts ->
+                fun widths(text: String, hang: Boolean, width: Double): ArrayList<Double> {
+                    val p = PptxParagraph(
+                        [PptxRun(text, PptxFont(12.0))],
+                        layout = PptxParagraphLayout(hangingPunct = Some(hang))
+                    )
+                    val measured = ArrayList<Double>()
+                    layoutSlideText(
+                        fonts, PptxShape(text, paragraphs = [p]), width, 300.0,
+                        { layout, _, _ -> measured.add(layout.maxIntrinsicWidth) }, { _, _, _, _ ->
+                            Unit
+                        }
+                    )
+                    return measured
+                }
+                val text = "甲乙丙丁；"
+                val width = widths(text, false, 500.0)[0L] - 2.0
+                assertEquals(1L, widths(text, true, width).size)
+                assertEquals(2L, widths(text, false, width).size)
+                assertTrue(widths("甲乙丙丁戊己", true, width).size > 1L)
+                assertTrue(widths("甲乙\n丙丁；", true, width).size > 1L)
+            }
+    }
+
+    @Test fun reflectedGroupsKeepTextUprightAndReflectChildGeometry() {
+        val outer = PptxShape(
+            kind = "group", width = 300.0, height = 180.0, flipX = true,
+            viewport = PptxViewport(10.0, 20.0, 600.0, 360.0)
+        )
+        val inner = PptxShape(
+            kind = "group", x = 50.0, y = 30.0, width = 260.0, height = 150.0,
+            flipX = true, rotation = 22.0, viewport = PptxViewport(0.0, 0.0, 130.0, 75.0)
+        )
+        val box = slideGroupChild(outer, inner)
+        assertEquals(150.0, box.x)
+        assertEquals(5.0, box.y)
+        assertEquals(-22.0, box.rotation)
+        assertTrue(!box.flipX)
+        val label = PptxShape("副标题", 5.0, 6.0, 60.0, 20.0, align = "right", rotation = 8.0)
+        val text = slideGroupChild(box, label)
+        assertEquals(5.0, text.x)
+        assertEquals("right", text.align)
+        assertEquals(8.0, text.rotation)
+        val both = slideGroupChild(box.{flipX: true, flipY: true}, label)
+        assertEquals(65.0, both.x)
+        assertEquals(49.0, both.y)
+        assertEquals(8.0, both.rotation)
+    }
+
+    @Test fun wrapsMixedRunsAtUtf8BoundariesAndRestoresTheLeftMargin() {
+        val runs = [
+            PptxRun("\t甲乙丙丁戊己庚辛", PptxFont(12.0, spacing = 0.6)),
+            PptxRun("壬癸一二三四五六七八九十", PptxFont(11.0, bold = true))
+        ]
+        val style = PptxParagraphLayout(
+            left = Some(12.0), indent = -10.0, firstTab = Some(8.0), line = PptxSpacing(16.0)
+        )
+        val p = [PptxParagraph(runs, layout = style)]
+        val item = PptxShape(pptxText(p), paragraphs = p)
+        val lengths = ArrayList<Long>()
+        FontCollection()
+            .use { fonts ->
+                val height = layoutSlideText(
+                    fonts, item, 56.0, 400.0,
+                    { layout, i, origin ->
+                        val range = layout.lines[i].range
+                        assertEquals(if (lengths.size == 0L) 8.0 else 12.0, origin.x)
+                        lengths.add(range.end - range.start)
+                    },
+                    { _, _, _, _ -> Unit }
+                )
+                assertEquals(16.0 * lengths.size.toDouble(), height)
+            }
+        assertTrue(lengths.size > 1L)
+        var bytes = 0L
+        for (length in lengths)
+            bytes += length
+        assertEquals(item.text.byteLength - 1L, bytes)
+    }
+
+    @Test fun positionsHangingTextAndSpacedNumberAfterAnEmptyParagraph() {
+        val f = PptxFont(10.0, underline = true)
+        val paragraphs = [
+            PptxParagraph(
+                [PptxRun("", PptxFont(1.0))],
+                layout = PptxParagraphLayout(line = PptxSpacing(1.0))
+            ),
+            PptxParagraph(
+                [PptxRun("\t", f), PptxRun("甲\n乙", f)],
+                layout = PptxParagraphLayout(
+                    left = Some(18.0), indent = -16.0, firstTab = Some(10.0),
+                    line = PptxSpacing(1.5, true), before = PptxSpacing(4.0), after = PptxSpacing(
+                        2.0
+                    )
+                )
+            ),
+            PptxParagraph(
+                [PptxRun("3", f)], "right",
+                layout = PptxParagraphLayout(line = PptxSpacing(12.0), before = PptxSpacing(14.0))
+            )
+        ]
+        val item = PptxShape(pptxText(paragraphs), paragraphs = paragraphs)
+        val lines = ArrayList<Point>()
+        val underlines = ArrayList<Long>()
+        FontCollection()
+            .use { fonts ->
+                val height = layoutSlideText(
+                    fonts, item, 120.0, 100.0,
+                    { layout, i, origin ->
+                        val line = layout.lines[i]
+                        if (line.range.end > 0L)
+                            lines.add(Point(origin.x, origin.y + line.rect.height * 0.5))
+                    },
+                    { _, range, _, _ -> underlines.add(range.end - range.start) }
+                )
+                assertEquals(69.0, height)
+            }
+        assertEquals(3L, lines.size)
+        assertEquals(Point(10.0, 14.0), lines[0L])
+        assertEquals(Point(18.0, 32.0), lines[1L])
+        assertEquals(63.0, lines[2L].y)
+        assertEquals(3L, underlines.size)
+        assertEquals(3L, underlines[1L])
+        assertEquals(1L, underlines[2L])
+    }
+
     @Test fun printsVisibleSlidesAtTheirOriginalSize() {
         val title = PptxShape("你好，Office", fill = "F4D95F", rotation = 12.0)
         val table = PptxShape("名称\t数量\n计划\t2", kind = "table", width = 200.0, height = 90.0)

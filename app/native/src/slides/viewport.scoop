@@ -330,18 +330,23 @@ internal class DeckViewport(
             }
 
             case 8L -> {
-                val n = doc.selectedIds().size
-                band.tool("selectAll", "全选对象")
-                band.tool("flipX", "水平翻转", enabled = selected);
-                band.tool("flipY", "垂直翻转", enabled = selected)
-                band.tool("stroke", "轮廓颜色", enabled = selected);
-                band.tool("noStroke", "无轮廓", enabled = selected)
-                band.tool("bullets", "项目符号", enabled = text);
-                band.gap()
-                band.tool("distributeX", "横向分布", enabled = n >= 3L);
-                band.tool("distributeY", "纵向分布", enabled = n >= 3L)
-                band.tool("sameWidth", "等宽", enabled = n >= 2L);
-                band.tool("sameHeight", "等高", enabled = n >= 2L)
+                if (doc.inspector.lineTools && selected)
+                    doc.inspector.tools(band, tab)
+                else {
+                    val n = doc.selectedIds().size
+                    band.tool("inspect-lines", "线条样式", enabled = selected)
+                    band.tool("selectAll", "全选对象")
+                    band.tool("flipX", "水平翻转", enabled = selected);
+                    band.tool("flipY", "垂直翻转", enabled = selected)
+                    band.tool("stroke", "轮廓颜色", enabled = selected);
+                    band.tool("noStroke", "无轮廓", enabled = selected)
+                    band.tool("bullets", "项目符号", enabled = text);
+                    band.gap()
+                    band.tool("distributeX", "横向分布", enabled = n >= 3L);
+                    band.tool("distributeY", "纵向分布", enabled = n >= 3L)
+                    band.tool("sameWidth", "等宽", enabled = n >= 2L);
+                    band.tool("sameHeight", "等高", enabled = n >= 2L)
+                }
             }
 
             case 9L -> {
@@ -622,19 +627,24 @@ internal class DeckViewport(
 
         case "shape" -> {
             val item = doc.shape ?: PptxShape()
-            val width = deckClamp((item.width - 10.0) * scale, 50.0, extent(stage.width - 18.0))
+            val pad = slideTextInsets(item)
+            val width = deckClamp(
+                (item.width - pad[0L] - pad[2L]) * scale,
+                50.0,
+                extent(stage.width - 18.0)
+            )
             val height = deckClamp(
-                (item.height - 6.0) * scale,
+                (item.height - pad[1L] - pad[3L]) * scale,
                 24.0,
                 extent(stage.height - 12.0)
             )
             val left = deckClamp(
-                page.x + (item.x + 5.0) * scale,
+                page.x + (item.x + pad[0L]) * scale,
                 stage.x + 4.0,
                 stage.x + stage.width - width - 4.0
             )
             val up = deckClamp(
-                page.y + (item.y + 3.0) * scale,
+                page.y + (item.y + pad[1L]) * scale,
                 stage.y + 4.0,
                 stage.y + stage.height - height - 4.0
             )

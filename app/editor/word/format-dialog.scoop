@@ -2,6 +2,9 @@ package scoop.office.app
 
 import scoop.document.editor.*
 import scoop.json.*
+import scoop.graphics.*
+import scoop.surface.*
+import scoop.window.*
 import scoop.ui.*
 import scoop.ui.component.*
 import scoop.ui.component.select as wordSelect
@@ -70,12 +73,14 @@ internal class WordFormatDialog(
         confirmDefault = false
         generation = editor.documentVersion
         target = editor.selection
+        editor.viewOptions.localMillis = workbookLocalMillis()
         current = Some(OpenWordForm(wordForm(editor, name)))
         warning = ""
         opened.value = true
     }
     fun close() {
         opened.value = false
+        editor.viewOptions.comparison = None
     }
     private fun submit(action: String) {
         val draft = current ?: return
@@ -85,7 +90,14 @@ internal class WordFormatDialog(
             return
         }
         try {
-            applyWordForm(editor, form.title, form.selected, action, draft.values())
+            applyWordForm(
+                editor,
+                form.title,
+                form.selected,
+                action,
+                draft.values(),
+                Some(studio.layout)
+            )
             close()
             changed()
         } catch (error: Exception) {
@@ -100,21 +112,45 @@ internal class WordFormatDialog(
             { Some(form.selected) },
             { next ->
                 if (next != None && next!! != form.selected) {
-                    model.current = Some(OpenWordForm(wordForm(editor, form.title, next!!)))
+                    val fresh = OpenWordForm(wordForm(editor, form.title, next!!))
+                    if (form.title == "艺术字")
+                        for (key in ["title", "size"]) {
+                            val _ = fresh.field(key).text.replaceAll(draft.field(key).value)
+                        }
+                    model.current = Some(fresh)
                     model.warning = ""
                 }
             }
         )
         return wordColumn {
             this.spacing = 9.0
-            this
-                .add(
-                    wordSelector(
-                        form.choices,
-                        selected,
-                        if (form.title == "管理样式") "样式列表" else "编号级别"
+            if (form.title == "文本效果" || form.title == "艺术字") {
+                val props = WordGallery(model.studio, selected)
+                this.add(element(props, { p, scope -> WordGalleryView(p, scope) }))
+            }
+            if (form.choices.size > 0L)
+                this
+                    .add(
+                        wordSelector(
+                            form.choices,
+                            selected,
+                            if (form.title == "管理样式")
+                                "样式列表"
+                            else if (form.title == "编号模板") "编号级别" else form.title
+                        )
                     )
-                )
+            if (form.title ==
+                "文本效果" ||
+                form.title ==
+                "艺术字" ||
+                form.title ==
+                "样式库" ||
+                form.title ==
+                "字体修饰"
+            ) {
+                val preview = WordDesign(model.studio, model.editor, form, draft.values())
+                this.add(element(preview, { props, scope -> WordDesignSample(props, scope) }))
+            }
             for (item in draft.inputs) {
                 val field = item.field
                 if (field.choices.size > 0L)
@@ -200,7 +236,9 @@ internal class WordFormatDialog(
                         .button(
                             if (paragraph)
                                 "确定"
-                            else if (form.title == "管理样式") "保存并应用" else "应用到所选段落",
+                            else if (form.title == "管理样式")
+                                "保存并应用"
+                            else if (form.title == "编号模板") "应用到所选段落" else "确定",
                             { model.submit("both") }
                         ) { this.theme = Some(officeTheme) }
                 }
@@ -227,4 +265,100 @@ internal class WordFormatDialog(
 internal fun withWordDialog(view: View, dialog: WordFormatDialog): View = stack {
     this.add(view)
     this.add(dialog.panel())
+}
+
+private class WordDesign(
+    val studio: Studio,
+    val editor: Editor,
+    val form: WordForm,
+    val values: JsonValue
+)
+
+private class WordDesignSample(private val props: Props<WordDesign>, scope: ComponentScope) :
+    Element<Unit>(scope) {
+    public override fun measure(context: MeasureContext, constraints: Constraints): LayoutResult<
+        Unit
+    > = LayoutResult(
+        LayoutMetrics(constraints.constrain(Size(constraints.maxWidth ?: 480.0, 75.0))),
+        Unit
+    )
+    public override fun scene(context: SceneContext, layout: Unit) {
+        val p = props.value
+        context
+            .draw { frame ->
+                val c = frame.canvas
+                val rect = Rect(0.0, 0.0, frame.size.width, frame.size.height)
+                c.drawRoundRect(rect, 5.0, 5.0, Paint(Color.White))
+                c.drawRoundRect(rect, 5.0, 5.0, Paint(rule, PaintingStyle.Stroke, 1.0))
+                try {
+                    p.studio.drawWordSample(p.editor, p.form, p.values, c, rect)
+                } catch (error: Exception) {
+                    boxLabel(c, p.studio, rect, error.message ?: "请检查文字设置", 13.0, faint)
+                }
+            }
+    }
+}
+
+private class WordGallery(val studio: Studio, val selected: Binding<String?>)
+
+private class WordGalleryView(private val props: Props<WordGallery>, scope: ComponentScope) :
+    Element<Unit>(scope) {
+    private var cellWidth = 0.0
+    private val area = scope
+        .createArea { ctx, event ->
+            if (ctx.phase == RoutedPhase.Target && cellWidth > 0.0)
+                when (event) {
+                    case Pointer(
+                        InputPointerEvent.Button(_, MouseButton.Left, ElementState.Pressed, _)
+                    ) -> {
+                        val at = ctx.localPosition
+                        if (at != None) {
+                            val i = (at!!.x / cellWidth).toLong() +
+                                5L *
+                                (at!!.y / 43.0).toLong() +
+                                1L
+                            if (i in 1L..15L) {
+                                props.value.selected.value = Some(i.toString())
+                                ctx.consume()
+                            }
+                        }
+                    }
+
+                    else -> Unit
+                }
+        }
+    public override fun measure(context: MeasureContext, constraints: Constraints): LayoutResult<
+        Unit
+    > = LayoutResult(
+        LayoutMetrics(constraints.constrain(Size(constraints.maxWidth ?: 460.0, 129.0))),
+        Unit
+    )
+    public override fun scene(context: SceneContext, layout: Unit) {
+        cellWidth = context.size.width / 5.0
+        context.place(area, Rect(0.0, 0.0, context.size.width, context.size.height))
+        val cell = cellWidth
+        val p = props.value
+        val active = p.selected.value
+        context
+            .draw { frame ->
+                val c = frame.canvas
+                for (i in 0L..<15L) {
+                    val box = Rect(
+                        (i % 5L).toDouble() * cell + 2.0,
+                        (i / 5L).toDouble() * 43.0,
+                        cell - 4.0,
+                        42.0
+                    )
+                    if (box.width <= 0.0) continue
+                    c
+                        .drawRoundRect(
+                            box,
+                            6.0,
+                            6.0,
+                            Paint(if (active == Some((i + 1L).toString())) wash else Color.White)
+                        )
+                    p.studio.drawEffectPreset(i + 1L, c, box)
+                }
+            }
+    }
 }

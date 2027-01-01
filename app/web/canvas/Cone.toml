@@ -3,7 +3,7 @@ schema = 1
 [cone]
 group = "scoop"
 name = "office-canvas"
-version = "0.8.1"
+version = "0.9.0"
 kind = "executable"
 supported-targets = ["wasm32-unknown-wasmgc"]
 
@@ -14,18 +14,18 @@ unhandled-throw = "error"
 # Avoid copying the full ZIP on each partial read in Wasm GC.
 "scoop:scoop.archive" = "0.2.0"
 "scoop:scoop.office.format" = { path = "../scoop.office.format", version = "0.2.1" }
-"scoop:scoop.document.editor" = { path = "../scoop.document.editor", version = "0.2.2" }
+"scoop:scoop.document.editor" = { path = "../scoop.document.editor", version = "0.2.3" }
 "scoop:scoop.office.opc" = { path = "../scoop.office.opc", version = "0.2.0" }
 "scoop:scoop.math" = "0.2.0"
 "scoop:scoop.office" = { path = "../scoop.office", version = "0.2.1" }
-"scoop:scoop.office.docx" = { path = "../scoop.office.docx", version = "0.2.2" }
+"scoop:scoop.office.docx" = { path = "../scoop.office.docx", version = "0.2.3" }
 "scoop:scoop.office.objects" = { path = "../scoop.office.objects", version = "0.2.0" }
 "scoop:scoop.office.editing" = { path = "../scoop.office.editing", version = "0.2.3" }
 "scoop:scoop.office.xlsx" = { path = "../scoop.office.xlsx", version = "0.2.0" }
 "scoop:scoop.office.pptx" = { path = "../scoop.office.pptx", version = "0.2.2" }
 "scoop:scoop.document.editing" = { path = "../scoop.document.editing", version = "0.2.0" }
 "scoop:scoop.document.view" = { path = "../scoop.document.view", version = "0.2.1" }
-"scoop:scoop.document.layout" = { path = "../scoop.document.layout", version = "0.2.2" }
+"scoop:scoop.document.layout" = { path = "../scoop.document.layout", version = "0.2.3" }
 "scoop:scoop.json" = "0.2.0"
 "scoop:scoop.core" = "0.1.0"
 "scoop:scoop.std" = "0.2.0"
@@ -39,7 +39,7 @@ unhandled-throw = "error"
 "scoop:scoop.window" = "0.2.1"
 "scoop:scoop.text" = "0.2.0"
 "scoop:scoop.text.layout" = { path = "../scoop.text.layout", version = "0.2.0" }
-"scoop:scoop.text.layout.skia" = "0.2.0"
+"scoop:scoop.text.layout.skia" = { path = "../scoop.text.layout.skia", version = "0.2.1" }
 "scoop:scoop.text.layout.ui" = "0.2.0"
 
 "scoop:scoop.ui.style" = "0.2.0"
@@ -63,3 +63,4 @@ default = "https://registry.scoop-lang.org/"
 
 [overrides]
 "scoop:scoop.text.layout" = { path = "../scoop.text.layout" }
+"scoop:scoop.text.layout.skia" = { path = "../scoop.text.layout.skia" }

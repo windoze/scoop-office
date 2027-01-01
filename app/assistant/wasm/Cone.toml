@@ -3,7 +3,7 @@ schema = 1
 [cone]
 group = "scoop"
 name = "office-assistant"
-version = "0.8.1"
+version = "0.9.0"
 kind = "executable"
 supported-targets = ["wasm32-unknown-wasmgc"]
 

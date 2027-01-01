@@ -1,7 +1,7 @@
 package scoop.office.app
 
 import scoop.json.*
-import scoop.document.editor.Book
+import scoop.document.editor.*
 
 internal fun wordBandsSource(book: Book, page: Long): String = Json
     .stringify(

@@ -340,6 +340,48 @@ internal class Suite(
         link.saveWorkingCopy = { save(false, true) }
         link.canDrop = { tab?.id == Some(link.documentId) && canDrop }
         link.openDrop = { path -> link.canDrop() && openDrop(path) }
+        link.captureScreen = { done: PictureReceiver ->
+            when (tab) {
+                case Some(val current) ->
+                    if (current.id == link.documentId && !link.reading) {
+                        if (browserCapture)
+                            askDialog(None, ["scoopcapture"]) { p -> loadPicture(current, p, done) }
+                        else
+                            loadAsset(
+                                current,
+                                { captureImage() },
+                                done,
+                                "未能取得截图，请检查系统截图工具或选择已保存的图片"
+                            )
+                    }
+                case None -> Unit
+            }
+        }
+        link.pickAttachment = { done: AttachmentReceiver ->
+            when (tab) {
+                case Some(val current) ->
+                    if (current.id == link.documentId && !link.reading) {
+                        askDialog(None, wordAttachmentTypes) { p ->
+                            val name = p.fileName?.decodeUtf8Lossy() ?: ""
+                            loadAsset(
+                                current,
+                                { officeRead(p, 8388608L) },
+                                { bytes -> done(name, bytes) },
+                                "附件读取失败，请选择 8 MiB 以内的文件"
+                            )
+                        }
+                    }
+                case None -> Unit
+            }
+        }
+        link.compareDocument = { done: CompareReceiver ->
+            when (tab) {
+                case Some(val current) ->
+                    if (!link.reading && current.id == link.documentId)
+                        compareDocument(current, done)
+                case None -> Unit
+            }
+        }
         link.loadDropImage = { path, done: PictureReceiver ->
             when (tab) {
                 case Some(val current) ->
@@ -674,12 +716,61 @@ internal class Suite(
             }
         }
     }
+    private fun compareDocument(current: OfficeTab, done: CompareReceiver) {
+        val point = current.pane.history.currentPoint
+        val at = current.pane.position
+        val faces = desktop.studio.faces
+        askDialog(None, ["docx", "doc", "odt", "wps"]) { path ->
+            job = Some(
+                OfficeIO(
+                    { result ->
+                        when (result) {
+                            case Opened(_, val edits) -> {
+                                if (!edits.isSome)
+                                    announce("请选择文字文档")
+                                else if (tab?.id !=
+                                    Some(current.id) ||
+                                    current.bridge.reading ||
+                                    current.pane.history.currentPoint !==
+                                    point ||
+                                    current.pane.position !=
+                                    at ||
+                                    playing ||
+                                    current.previewing ||
+                                    prompt !=
+                                    ""
+                                )
+                                    announce("编辑位置已变化，请重新比较")
+                                else
+                                    done(edits!!.committed)
+                            }
+
+                            case _ -> announce(result.problem("无法读取要比较的文字文档"))
+                        }
+                    },
+                    { openOfficeDocument(path, officeSuffix(path), faces) },
+                    desktop.wake
+                )
+            )
+        }
+    }
     private fun chooseImage(done: PictureReceiver) {
         val current = tab ?: return
         if (current.bridge.reading) return
         askDialog(None, ["jpg", "jpeg", "png", "webp"]) { path -> loadPicture(current, path, done) }
     }
     private fun loadPicture(current: OfficeTab, path: Path, done: PictureReceiver) {
+        loadAsset(
+            current, { officeDropImage(officeRead(path, 16777216L)) }, done,
+            "图片读取失败，支持 16 MiB 以内的 PNG、JPEG 或 WebP"
+        )
+    }
+    private fun loadAsset(
+        current: OfficeTab,
+        read: () -> Array<Byte> !UiEffects,
+        done: PictureReceiver,
+        message: String
+    ) {
         val point = current.pane.history.currentPoint
         val at = current.pane.position
         job = Some(
@@ -701,13 +792,13 @@ internal class Suite(
                             )
                                 done(bytes)
                             else
-                                announce("编辑位置已变化，请重新插入图片")
+                                announce("编辑位置已变化，请重新插入")
                         }
 
-                        case _ -> announce("图片读取失败，支持 16 MiB 以内的 PNG、JPEG 或 WebP")
+                        case _ -> announce(message)
                     }
                 },
-                { OfficeResult.Picture(officeDropImage(officeRead(path, 16777216L))) },
+                { OfficeResult.Picture(read()) },
                 desktop.wake
             )
         )

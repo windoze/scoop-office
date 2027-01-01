@@ -26,7 +26,8 @@ internal fun Studio.screen(
     page: Long,
     top: Int = 0,
     limit: Int = 0,
-    marks: Array<scoop.document.editing.SourceMark> = []
+    marks: Array<scoop.document.editing.SourceMark> = [],
+    options: WordViewOptions? = None
 ) {
     val p = book.canvasPaper
     // Keep very large custom paper sizes within a bounded frame budget.
@@ -39,7 +40,7 @@ internal fun Studio.screen(
             surface
                 .draw { c ->
                     if (top != 0) c.translate(0.0, -top.toDouble())
-                    sheet(c, book, page, None, None, true, marks)
+                    sheet(c, book, page, None, None, true, marks, options = options)
                 }
             @Unsafe {
                 val buffer = pixelBuffer(w * h * 4) ?:

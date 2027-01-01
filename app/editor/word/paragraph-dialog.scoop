@@ -5,8 +5,6 @@ import scoop.graphics.*
 import scoop.surface.*
 import scoop.text.*
 import scoop.text.layout.*
-import scoop.text.layout.skia.*
-import scoop.text.layout.Alignment as TextAlign
 import scoop.ui.*
 import scoop.ui.component.*
 import scoop.ui.component.column as wordColumn
@@ -24,15 +22,7 @@ private fun OpenWordForm.pick(item: SettingValue): Binding<String?> = binding(
         item.option.value = value
         if (item.field.key == "lineRule" && old != next) {
             val line = field("line").text
-            val preset = when (next) {
-                case "single" -> "1"
-                case "oneHalf" -> "1.5"
-                case "double" -> "2"
-                case "multiple" ->
-                    if (old == "exact" || old == "atLeast" || old == "") "1.5" else line.text
-                case "" -> ""
-                else -> if (old == "exact" || old == "atLeast") line.text else "18"
-            }
+            val preset = paragraphLineValue(old, next, line.text)
             val _ = line.replaceAll(preset)
         }
     }
@@ -41,29 +31,8 @@ private fun OpenWordForm.pick(item: SettingValue): Binding<String?> = binding(
 private fun OpenWordForm.step(key: String, increase: Boolean) {
     val target = field(key).text
     val raw = target.text.trim()
-    val indent = key == "by" || key == "left" || key == "right"
-    val distance = try {
-        if (indent)
-            paragraphIndent(if (raw == "") "0" else raw)
-        else
-            ParagraphIndent(false, raw.toDoubleOrNone() ?: 0.0)
-    } catch (_: Exception) {
-        return
-    }
-    val multiple = key == "line" && read("lineRule") == "multiple"
-    val step = if (multiple) 0.1 else if (distance.chars) 0.5 else 1.0
-    val n = distance.value + (if (increase) step else -step)
-    if (!n.isFinite() ||
-        n >
-        1584.0 ||
-        n <
-        -1584.0 ||
-        (n < 0.0 && key != "left" && key != "right") ||
-        (key == "line" && n <= 0.0)
-    )
-        return
-    val suffix = if (!indent) "" else if (distance.chars) " 字符" else " 磅"
-    val _ = target.replaceAll(paragraphNumber(n) + suffix)
+    val next = stepParagraphValue(key, raw, increase, read("lineRule")) ?: return
+    val _ = target.replaceAll(next)
 }
 
 private fun OpenWordForm.control(key: String): View {
@@ -296,69 +265,10 @@ private class ParagraphPreview(private val props: Props<PreviewSettings>, scope:
                 canvas.drawRoundRect(rect, 5.0, 5.0, Paint(Color.White))
                 canvas.drawRoundRect(rect, 5.0, 5.0, Paint(rule, PaintingStyle.Stroke, 1.0))
                 try {
-                    drawSample(settings, canvas, rect)
+                    settings.studio.drawParagraphSample(settings.form, settings.draft, canvas, rect)
                 } catch (error: Exception) {
                     boxLabel(canvas, settings.studio, rect, error.message ?: "请检查段落设置", 13.0, faint)
                 }
             }
     }
-}
-
-private fun drawSample(settings: PreviewSettings, c: Canvas, box: Rect) {
-    val s = settings.draft.update(settings.form.paragraph!!)
-    val studio = settings.studio
-    val scale = if (s.font.size > 0.0) 13.0 / s.font.size else 1.0
-    val left = (s.leftChars ?: (s.left * scale / 13.0)) * 13.0
-    val right = (s.rightChars ?: (s.right * scale / 13.0)) * 13.0
-    val by = (s.firstLineChars ?: (s.firstLine * scale / 13.0)) * 13.0
-    val start = if (by < 0.0) -by else 0.0
-    val width = box.width - 48.0 - left - right + start
-    if (width < 25.0 + start + by || width <= start || width > 4096.0)
-        throw IllegalArgumentException(Some("缩进超出预览区域"))
-    val align = when (s.alignment) {
-        case "center" -> TextAlign.Center
-        case "right" -> TextAlign.End
-        case "both" -> TextAlign.Justify
-        case "distribute" -> TextAlign.Distribute
-        else -> TextAlign.Start
-    }
-    val height = when (s.lineRule) {
-        case "exact" -> LineHeight.Exact(s.line * scale)
-        case "atLeast" -> LineHeight.AtLeast(s.line * scale)
-        else -> LineHeight.Multiple(s.line)
-    }
-    val format = ParagraphFormat(
-        alignment = align, lastAlignment = if (align == TextAlign.Justify)
-            TextAlign.Start
-        else
-            align,
-        startIndent = start, firstLineDelta = by, lineHeight = height,
-        hanLatinSpacing = if (s.autoSpaceDE) 3.25 else 0.0, hanDigitSpacing = Some(
-            if (s.autoSpaceDN) 3.25 else 0.0
-        )
-    )
-    val sample = plainParagraph(
-        SourceStamp(0L, 0L),
-        settings.form.sample,
-        body.{font: face.{size: 13.0}},
-        format
-    )
-    val fragment = studio.layout.prepare(sample).layout(width).fragment
-    val before = if (s.contextual) 0.0 else s.before * scale
-    val after = if (s.contextual) 0.0 else s.after * scale
-    c
-        .withState { layer ->
-            layer.clipRect(Rect(6.0, 5.0, box.width - 12.0, box.height - 10.0))
-            studio.label(layer, "上一段正文。可在这里预览段落之间的距离。", 24.0, 6.0, 12.0, Color(0.61, 0.66, 0.72))
-            studio.drawControlText(layer, fragment, 24.0 + left - start, 23.0 + before)
-            studio
-                .label(
-                    layer,
-                    "下一段正文。",
-                    24.0,
-                    23.0 + before + fragment.usedBlock + after,
-                    12.0,
-                    Color(0.61, 0.66, 0.72)
-                )
-        }
 }

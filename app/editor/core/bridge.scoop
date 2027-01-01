@@ -26,6 +26,10 @@ internal interface OfficePane {
 
 internal typealias PictureReceiver = (Array<Byte>) -> Unit !UiEffects
 
+internal typealias AttachmentReceiver = (String, Array<Byte>) -> Unit !UiEffects
+
+internal typealias CompareReceiver = (Story) -> Unit !UiEffects
+
 internal typealias PathReceiver = (Path) -> Unit !UiEffects
 
 internal class OfficeBridge(
@@ -65,6 +69,9 @@ internal class OfficeBridge(
     var canDrop: () -> Boolean !UiEffects = { false }
     var canDropAt: (Point) -> Boolean !UiEffects = { _ -> true }
     var openDrop: (Path) -> Boolean !UiEffects = { _ -> false }
+    var pickAttachment: (AttachmentReceiver) -> Unit !UiEffects = { _ -> Unit }
+    var captureScreen: (PictureReceiver) -> Unit !UiEffects = { _ -> Unit }
+    var compareDocument: (CompareReceiver) -> Unit !UiEffects = { _ -> Unit }
     var loadDropImage: (Path, PictureReceiver) -> Unit !UiEffects = { _, _ -> Unit }
     var dropText: (Point, String) -> Boolean !UiEffects = { _, _ -> false }
     var dropImage: (Point, Array<Byte>) -> Boolean !UiEffects = { _, _ -> false }

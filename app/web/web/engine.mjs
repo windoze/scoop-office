@@ -3,7 +3,7 @@ import mount from "./engine.web/app.mjs";
 
 const commands = ["state", "open", "export", "render", "hit", "move", "type", "erase",
   "command", "find", "size", "image", "formula", "example", "new", "load", "save", "formulaSource", "editFormula",
-  "paginate", "geometry", "place", "anchor", "restore", "panelOpen", "panelSave", "prepareView", "ink", "family", "sheetCalc", "author", "diagnose", "pdf", "collaboration", "panelHistory", "drop", "color", "promptValue", "headings", "goHeading", "inspect"];
+  "paginate", "geometry", "place", "anchor", "restore", "panelOpen", "panelSave", "prepareView", "ink", "family", "sheetCalc", "author", "diagnose", "pdf", "collaboration", "panelHistory", "drop", "color", "promptValue", "headings", "goHeading", "inspect", "compare", "attach", "extract"];
 const encoder = new TextEncoder();
 
 export async function startEngine(progress = () => {}) {

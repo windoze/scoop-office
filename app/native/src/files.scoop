@@ -6,6 +6,29 @@ import scoop.office.format.*
 import scoop.platform.io.readFully
 import scoop.platform.memory.NativeByteBuffer
 
+internal val browserCapture = false
+
+@Extern(name = "office_capture_png")
+private fun capturePng(bytes: Ptr<Byte>, capacity: Int): Int !{}
+
+private fun capturedBytes(bytes: Array<Byte>): Int {
+    @Unsafe {
+        return bytes
+            .withDataPointer { p, _ ->
+                @Unsafe {
+                    return@withDataPointer capturePng(p, 16777216)
+                }
+            }
+    }
+}
+
+internal fun captureImage(): Array<Byte> {
+    val bytes = Array<Byte>(16777216L) { _ -> 0.toByte() }
+    val count = capturedBytes(bytes)
+    if (count < 1 || count > 16777216) throw IllegalArgumentException(Some("未获取截图"))
+    return officeDropImage(Array<Byte>(count.toLong()) { i -> bytes[i] })
+}
+
 internal fun officeRead(path: Path, limit: Long): Array<Byte> {
     // Reject devices and pipes before opening. Allocate from the opened
     // file's size, so an appending writer cannot bypass the input budget.

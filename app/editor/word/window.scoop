@@ -861,11 +861,29 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
     }
 
     private fun action(name: String, answer: String? = None) {
+        if (name == "比较文档") {
+            val state = session
+            state
+                .bridge
+                .compareDocument { other ->
+                    if (!state.closed && !state.bridge.reading) {
+                        state.editor.viewOptions.comparison = Some(other)
+                        try {
+                            state.formatDialog.open("比较文本")
+                        } catch (error: Exception) {
+                            state.editor.viewOptions.comparison = None
+                            state.bridge.notify(error.message ?: "无法比较文档")
+                        }
+                    }
+                }
+            return
+        }
         if (isWordForm(name)) {
+            if (name == "比较文本") editor.viewOptions.comparison = None
             try {
                 session.formatDialog.open(name)
             } catch (error: Exception) {
-                session.bridge.notify(error.message ?: "无法打开段落设置")
+                session.bridge.notify(error.message ?: "无法打开" + name)
             }
             return
         }
@@ -886,22 +904,61 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
             session.bridge.home();
             return
         }
-        if (name == "图片") {
+        if (name == "嵌入对象") {
             val state = session
             state
                 .bridge
-                .pickImage { bytes ->
+                .pickAttachment { file, bytes ->
                     if (!state.closed && !state.bridge.reading) {
                         try {
-                            insertPicture(state.editor, bytes)
-                            state.actions.message = "已插入图片"
+                            state.editor.attachFile(file, bytes)
                             state.update()
                             state.syncInput()
-                        } catch (_: Exception) {
-                            state.bridge.notify("无法插入此图片，请检查图片格式和大小")
+                            state.bridge.notify("已嵌入文件副本，请保存为 DOCX 或协作稿以保留附件")
+                        } catch (error: Exception) {
+                            state.bridge.notify(error.message ?: "无法嵌入对象")
                         }
                     }
                 }
+            return
+        }
+        if (name == "提取附件") {
+            val state = session
+            try {
+                val item = editor.selectedAttachment()
+                state
+                    .bridge
+                    .exportFile(item.name, item.extension) { path ->
+                        try {
+                            writeOfficeTarget(item.bytes, path, true)
+                            state.bridge.notify("已提取附件")
+                        } catch (error: Exception) {
+                            state.bridge.notify(operationProblem(error, "无法保存附件"))
+                        }
+                    }
+            } catch (error: Exception) {
+                state.bridge.notify(error.message ?: "无法提取附件")
+            }
+            return
+        }
+        if (name == "图片" || name == "屏幕截图") {
+            val state = session
+            val receive: PictureReceiver = { bytes ->
+                if (!state.closed && !state.bridge.reading) {
+                    try {
+                        insertPicture(state.editor, bytes)
+                        state.actions.message = "已插入图片"
+                        state.update()
+                        state.syncInput()
+                    } catch (_: Exception) {
+                        state.bridge.notify("无法插入此图片，请检查图片格式和大小")
+                    }
+                }
+            }
+            if (name == "屏幕截图")
+                state.bridge.captureScreen(receive)
+            else
+                state.bridge.pickImage(receive)
             return
         }
         if (name == "导出 RTF" || name == "导出本页") {
@@ -1491,7 +1548,8 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
                                                     selection,
                                                     mark,
                                                     false,
-                                                    marks
+                                                    marks,
+                                                    options = Some(editor.viewOptions)
                                                 )
                                             studio
                                                 .drawContributors(
@@ -1719,11 +1777,13 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
             return b
         }
         if (session.tab != 0L) {
-            // The forms belong to the Office host. Keep the editor's own
-            // command indices intact when inserting their launch buttons.
             val styles = tabs[session.tab] == "样式"
             if (tabs[session.tab] == "段落") b.tool("段落设置", "段落设置")
+            if (tabs[session.tab] == "插入")
+                for (item in ["屏幕截图", "嵌入对象", "提取附件"])
+                    b.tool(item, item)
             if (styles) b.tool("管理样式", "管理样式")
+            if (tabs[session.tab] == "审阅") b.tool("比较文档", "比较文档")
             for (i in 0L..<tools[session.tab].size) {
                 val name = tools[session.tab][i]
                 if (styles && name == "多级编号") b.tool("编号模板", "编号模板")
@@ -1769,7 +1829,26 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
                 b.tool(name, name, highlights(name))
             b.gap()
             b.tool("段落设置", "段落设置")
-            for (name in ["正文样式", "标题 1", "标题 2", "清除格式", "全选", "上标", "下标", "标题", "正文"])
+            for (
+                name in [
+                    "正文样式",
+                    "标题 1",
+                    "标题 2",
+                    "清除格式",
+                    "全选",
+                    "上标",
+                    "下标",
+                    "标题",
+                    "正文",
+                    "文本效果",
+                    "字体修饰",
+                    "中文字号",
+                    "更改大小写",
+                    "样式库",
+                    "显示编辑标记",
+                    "边框和底纹"
+                ]
+            )
                 b.tool(name, name)
             if (w < 745.0) {
                 b.tool("上一页", "上一页")
@@ -1846,7 +1925,7 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
 
                 case "size" -> applyWordSize(editor, item.value.toDoubleOrNone() ?: return)
                 case "color" -> applyWordColor(editor, item.value)
-                case "清除格式" -> editor.format { _ -> body }
+                case "清除格式" -> editor.clearCharacterFormat()
                 case _ -> action(name)
             }
         session.update()
@@ -1879,14 +1958,4 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
             index(range.end) - index(range.start)
         session.navigation.footer(c, size, layout, text, selected)
     }
-}
-
-internal fun applyWordFamily(editor: Editor, name: String) {
-    editor
-        .format { style ->
-            // DOCX has separate Latin and East Asian font slots. Assign both
-            // when a user explicitly chooses one family for a mixed selection.
-            val names = if (name == "sans-serif") ["sans-serif"] else [name, name, "sans-serif"]
-            style.{font: style.font.{families: names}}
-        }
 }

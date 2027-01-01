@@ -1,3 +1,4 @@
+import { checkWordTools } from "./tests/word-authoring.mjs";
 // Run the linked Wasm GC editor, the native Skia renderer and the actual DOCX
 // package using precisely the module paths that the public entry point loads.
 import assert from "node:assert/strict";
@@ -76,6 +77,7 @@ try {
   assert.equal(select().selected, combined);
 
   checkInk(run, paginate);
+  checkWordTools(run);
 
   // The sample has a table after multibyte text. Typing immediately
   // before its first divider must leave the divider intact.

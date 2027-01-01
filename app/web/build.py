@@ -122,7 +122,7 @@ def notices(work, bundle, sdk, dependencies):
                     name == "scoop"
                     or rel.parts[0].lower() == "licenses"
                     or path.name.lower().startswith(
-                        ("license", "licence", "notice", "copying", "copyright")
+                        ("license", "licence", "notice", "copying", "copyright", "unicode-license")
                     )
                 ):
                     add(f"{name}/{rel.as_posix()}", path)
@@ -145,6 +145,7 @@ def office_members():
         if d in (
             "src/scoop.office", "src/scoop.document.editing", "src/scoop.document.view",
             "src/scoop.document.layout", "src/scoop.document.editor", "src/scoop.text.layout",
+            "src/scoop.text.layout.skia",
         )
         or d.startswith("src/scoop.office.")
     ]
@@ -158,13 +159,20 @@ def prepare_project(project):
         folder = project.parent / member
         source = ROOT / "src" / member
         shutil.copytree(source / "src", folder / "src", dirs_exist_ok=True)
+        if member == "scoop.text.layout.skia":
+            shutil.copytree(source / "native", folder / "native", dirs_exist_ok=True)
+            shutil.copyfile(source / "UNICODE-LICENSE.txt", folder / "UNICODE-LICENSE.txt")
         for file in ("Cone.toml", "README.md"):
             shutil.copyfile(source / file, folder / file)
     # Use the editor history from this checkout with the same registry text
     # dependency as the Wasm layout engine. Stage only the manifest in the build tree.
     for name in members:
         manifest = project.parent / name / "Cone.toml"
-        source = manifest.read_text().partition("[test-dependencies]")[0]
+        dependencies, _, tests = manifest.read_text().partition("[test-dependencies]")
+        # The Skia adapter also declares its target-specific native bridge.
+        source = dependencies
+        if "[native]" in tests:
+            source += "[native]" + tests.partition("[native]")[2]
         for dep in tomllib.loads(source)["dependencies"].values():
             if isinstance(dep, dict) and "path" in dep and Path(dep["path"]).name not in members:
                 source = source.replace(
@@ -192,6 +200,22 @@ def prepare_canvas(project):
     shutil.copyfile(HERE.parent / "native/platform/slide_font.c", project / "slide_font.c")
 
 
+def stage_sdk(work, sdk, graphics):
+    # Local Skia adapters use the same headers as the resolved graphics archive.
+    includes = tomllib.loads((graphics / "Cone.toml").read_text())["native"]["include"]
+    (headers,) = (
+        entry["path"]
+        for entry in includes
+        if isinstance(entry, dict)
+        and entry.get("when", {}).get("env") == "wasmgc"
+        and Path(entry["path"]).parent == Path("native/headers/skia")
+    )
+    staged = work / "sdk"
+    shutil.copytree(sdk, staged)
+    shutil.copytree(graphics / headers, staged / "lib" / TARGET / "include/skia")
+    return staged
+
+
 def compile_office(work, bundle, offline):
     sdk = toolchain()
     project = work / "project"
@@ -205,6 +229,8 @@ def compile_office(work, bundle, offline):
     for command in ("resolve", "fetch"):
         subprocess.run(["scoop", "pm", command, project, *pm_flags], check=True)
     dependencies = packages(project, cache)
+    sdk = stage_sdk(work, sdk, dependencies["scoop.graphics"])
+    flags = ["--target", TARGET, "--sysroot", sdk]
     subprocess.run(
         [
             "scoop",

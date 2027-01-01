@@ -12,7 +12,7 @@ export async function showWordForm(title, load, commit) {
   const heading = element("h2", title);
   heading.id = "word-form-title";
   const form = element("form"), hint = element("p"), selector = element("select");
-  selector.setAttribute("aria-label", title === "管理样式" ? "样式列表" : "编号级别");
+  selector.setAttribute("aria-label", title === "管理样式" ? "样式列表" : title === "编号模板" ? "编号级别" : title);
   const fields = element("section"), error = element("output"), footer = element("footer");
   error.setAttribute("role", "alert");
   form.append(heading, selector, hint, fields, error, footer);
@@ -152,11 +152,33 @@ export async function showWordForm(title, load, commit) {
     footer.inert = true;
     const next = await load(id);
     if (serial !== ticket) return;
+    const art = model && title === "艺术字" ? new FormData(form) : null;
     model = next;
     error.textContent = "";
     hint.textContent = model.hint;
+    selector.hidden = !model.choices.length;
+    form.classList.toggle("single-target", selector.hidden);
     populate(selector, model.choices, model.selected);
     fields.replaceChildren();
+    if (model.presets) {
+      const gallery = element("div");
+      gallery.className = "effect-presets";
+      for (const [id, name, color, edge, flags] of model.presets) {
+        const button = element("button", "A");
+        button.type = "button";
+        button.title = name;
+        button.setAttribute("aria-label", name);
+        button.setAttribute("aria-pressed", model.selected === id);
+        button.style.color = "#" + color;
+        if (flags & 1) button.style.webkitTextStroke = "1px #" + edge;
+        if (flags & 2) button.style.textShadow = "1px 2px 2px #0005";
+        if (flags & 4) button.classList.add("reflected");
+        if (flags & 8) button.style.textShadow = "0 0 4px #" + edge;
+        button.onclick = () => display(id).catch(e => { error.textContent = e.message; });
+        gallery.append(button);
+      }
+      fields.append(gallery);
+    }
     if (title === "段落设置") paragraph = paragraphControls();
     else for (const field of model.fields) {
       const label = element("label", field.label);
@@ -164,7 +186,7 @@ export async function showWordForm(title, load, commit) {
       control.name = field.key;
       if (field.choices.length) populate(control, field.choices, field.value);
       else {
-        control.value = field.value;
+        control.value = art?.get(field.key) ?? field.value;
         if (title === "管理样式" && field.key !== "name") control.placeholder = "继承";
         if (field.key === "name") control.maxLength = 255;
         if (field.key === "color") control.placeholder = "225599";
@@ -186,7 +208,7 @@ export async function showWordForm(title, load, commit) {
       action("both", "保存并应用", true);
     } else {
       action("cancel", "取消");
-      action("both", "应用到所选段落", true);
+      action("both", title === "编号模板" ? "应用到所选段落" : "确定", true);
     }
     footer.inert = false;
   }
@@ -212,4 +234,32 @@ export async function showWordForm(title, load, commit) {
   dialog.showModal();
   await new Promise(resolve => { dialog.onclose = resolve; });
   dialog.remove();
+}
+
+// A single frame from the surface explicitly selected by the user.
+// No sound is requested. Release the track before passing PNG bytes to Wasm.
+export async function captureFrame() {
+  if (!navigator.mediaDevices?.getDisplayMedia)
+    throw Error("当前浏览器无法截屏，请使用系统截图工具后插入图片");
+  const stream = await navigator.mediaDevices.getDisplayMedia({video:true, audio:false});
+  const video = document.createElement("video");
+  let canvas;
+  try {
+    video.muted = true;
+    video.srcObject = stream;
+    await video.play();
+    const w = video.videoWidth, h = video.videoHeight;
+    if (!w || !h || w*h > 32*1024*1024) throw Error("请选择较小的窗口");
+    canvas = document.createElement("canvas");
+    const ratio = Math.min(1, 4096 / Math.max(w,h));
+    canvas.width = Math.max(1, Math.round(w*ratio));
+    canvas.height = Math.max(1, Math.round(h*ratio));
+    canvas.getContext("2d").drawImage(video,0,0,canvas.width,canvas.height);
+  } finally {
+    for (const track of stream.getTracks()) track.stop();
+    video.srcObject = null;
+  }
+  const blob = await new Promise(resolve => canvas.toBlob(resolve,"image/png"));
+  if (!blob || blob.size > 16*1024*1024) throw Error("截图过大，请选择较小的窗口");
+  return new File([blob], "Screenshot.png", {type:"image/png"});
 }

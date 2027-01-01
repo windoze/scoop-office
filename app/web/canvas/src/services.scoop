@@ -88,6 +88,10 @@ internal class OfficePicker(window: Window) {
     }
 }
 
+internal val browserCapture = true
+
+internal fun captureImage(): Array<Byte> = throw IllegalStateException()
+
 internal fun officeRead(path: Path, limit: Long): Array<Byte> = receive(0, limit)
 
 internal fun writeOfficeTarget(bytes: Array<Byte>, path: Path, replace: Boolean) {

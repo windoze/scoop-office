@@ -1,6 +1,8 @@
 "use client";
 
-import { createElement, forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { createElement, forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
+
+const useHostLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 
 // Load the actual browser release next to its own Wasm and font resources.
 // Resolving this path at runtime keeps SSR and the React bundle free of Wasm.
@@ -30,12 +32,14 @@ export const ScoopOfficeEditor = forwardRef(function ScoopOfficeEditor({
   const [session, setSession] = useState(null);
   useImperativeHandle(ref, () => session?.editor ?? null, [session]);
 
-  useEffect(() => {
+  useHostLayoutEffect(() => {
     latest.current = { initialKind, source, readOnly, onReady, onChange, onError, onTitle,
       onClose, onSave, onPrint, pick, label };
   });
 
-  useEffect(() => {
+  // Retire the window before React detaches the host. A resize between DOM
+  // removal and passive cleanup would measure a canvas with no computed style.
+  useHostLayoutEffect(() => {
     const host = container.current;
     const canvas = host.ownerDocument.createElement("canvas");
     canvas.tabIndex = 0;

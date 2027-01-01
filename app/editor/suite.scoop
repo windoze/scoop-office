@@ -754,13 +754,7 @@ internal class Suite(
                             protectOpen(k, path) {
                                 val model = source.model
                                 val name = path.fileName?.decodeUtf8Lossy() ?: officeNames[k]
-                                val partial = when (model) {
-                                    case Document(val doc) ->
-                                        (format == "doc" || format == "wps") &&
-                                            hasDrawingPlaceholder(doc)
-                                    case _ -> false
-                                }
-                                val copy = format != suffix || partial
+                                val copy = format != suffix || source.copyNotice != ""
                                 val title = if (copy) officeCopyName(name, format) else name
                                 install(
                                     k,
@@ -790,8 +784,8 @@ internal class Suite(
                                         }
                                     }
                                 }
-                                if (partial)
-                                    announce("部分旧版图形只能显示占位符，已作为副本打开，请保留原文件。")
+                                if (source.copyNotice != "")
+                                    announce(source.copyNotice)
                                 else if (source.copyFormat != "")
                                     announce("文件内容为 " + format.uppercaseAscii() + "，已作为副本打开")
                             }

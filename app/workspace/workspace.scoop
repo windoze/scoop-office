@@ -10,7 +10,8 @@ internal struct WorkspaceFile(
     val model: OfficeFile,
     val position: OfficePosition? = None,
     val archive: WorkspaceHistory? = None,
-    val copyFormat: String = ""
+    val copyFormat: String = "",
+    val copyNotice: String = ""
 )
 
 internal class WorkspaceHistory(val line: SnapshotHistory<WorkspaceFrame>, var name: String)

@@ -1449,7 +1449,7 @@ async function replaceDocument(kind, file, ext = "", handle, data = "") {
     if (next.source === "partial") {
       handle = undefined;
       if (!$("name").value.endsWith(" - 副本")) $("name").value += " - 副本";
-      notify("部分旧版图形只能显示占位符，已作为副本打开，请保留原文件。");
+      notify("部分图形或嵌入对象只能显示占位符，已作为副本打开，请保留原文件。");
     }
     workspace.bindWordFile(fileTarget(handle, file, ext));
     apply(next, true);
@@ -1470,12 +1470,14 @@ async function openFile(file, handle) {
   const dot = file.name.lastIndexOf(".");
   const hint = dot < 0 ? "" : file.name.slice(dot + 1).toLowerCase();
   // Determine the destination before asking to replace any unsaved editor.
-  let data, ext;
+  let data, ext, notice;
   fileBusy = true;
   status();
   try {
     data = new Uint8Array(await file.arrayBuffer());
-    ext = (await call("inspect", hint, [], data)).source;
+    const info = await call("inspect", hint, [], data);
+    ext = info.source;
+    notice = info.message;
     if (!familyOf(ext)) throw new Error("unknown format");
   } catch {
     notify("无法确定文件的实际格式。请检查文件是否完整，或用原应用另存为支持的格式。");
@@ -1485,7 +1487,7 @@ async function openFile(file, handle) {
     status();
   }
   const family = familyOf(ext);
-  const copy = ext !== hint && !(hint === "json" && ext === "wordlite");
+  const copy = !!notice || (ext !== hint && !(hint === "json" && ext === "wordlite"));
   if (copy) {
     const base = dot > 0 ? file.name.slice(0, dot) : file.name;
     file = { name: base + (documentFormat(ext) === ext ? " - 副本." : ".") + ext, size: file.size };
@@ -1495,7 +1497,7 @@ async function openFile(file, handle) {
   const opened = family === "text"
     ? await replaceDocument(ext === "wordlite" ? "load" : "open", file, ext, handle, data)
     : await workspace.open(family, file, ext, handle, data);
-  if (opened && copy) notify("文件内容为 " + ext.toUpperCase() + "，已作为副本打开");
+  if (opened && copy) notify(notice || "文件内容为 " + ext.toUpperCase() + "，已作为副本打开");
   return opened;
 }
 function saveCurrent(as) {

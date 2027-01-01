@@ -86,6 +86,9 @@ export async function canvasEditor(page, home, runtime) {
   await page.evaluate(() => left.print());
   await page.waitForFunction(() => window.preview, null, {timeout:10000});
   assert.equal(await page.evaluate(() => new TextDecoder().decode(preview)), "%PDF");
+  const embedded = await readFile(new URL("../../native/tests/word/fixtures/embedded.odt", import.meta.url));
+  assert.equal(await page.evaluate(async bytes =>
+    (await right.open("object.odt", new Uint8Array(bytes))).name, Array.from(embedded)), "object - 副本.odt");
   for (const [kind, ext] of [["word","docx"], ["sheet","xlsx"], ["slides","pptx"]]) {
     const verified = await page.evaluate(async ({kind,ext}) => {
       left.switchTo(kind);

@@ -168,12 +168,13 @@ internal class WebEditor {
                 val ext = if (text == "") "docx" else text
                 val doc = officeText(officePayload(incoming(0)), ext)
                 open(importDocument(doc, Some(studio.layout)))
-                if ((ext == "doc" || ext == "wps") && hasDrawingPlaceholder(doc))
-                    reply(3, "partial")
+                if (hasLossyObjects(doc, ext)) reply(3, "partial")
             }
 
             case 40 -> {
-                reply(3, inspectOfficeInput(incoming(0), text).format)
+                val input = inspectOfficeInput(incoming(0), text)
+                reply(3, input.format)
+                if (input.macros) reply(0, macroNotice)
                 return
             }
 

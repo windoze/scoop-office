@@ -26,9 +26,24 @@ export async function wordContext(page, url) {
     return [b.x + b.width * .33, b.y + b.height / 2];
   });
   const inside = () => center(root.locator(".selection"));
+  const switchMode = async reading => {
+    await page.click("#mode");
+    assert.equal(await page.getAttribute("#mode","aria-pressed"), String(reading));
+    // Resizing the viewport can replace the selection overlay and send
+    // a scroll event that dismisses a pending menu. Recheck after layout.
+    await page.waitForFunction(async () => {
+      const selection = document.querySelector("#paper .selection");
+      const rect = selection?.getBoundingClientRect();
+      if (!rect?.width || !rect.height) return false;
+      await new Promise(requestAnimationFrame);
+      const next = selection.getBoundingClientRect();
+      return selection.isConnected && rect.x === next.x && rect.y === next.y &&
+        rect.width === next.width && rect.height === next.height;
+    }, null, {timeout:30000});
+  };
   const openAt = async ([x,y]) => {
     await page.mouse.click(x,y,{button:"right"});
-    await menu.waitFor();
+    await menu.waitFor({timeout:30000});
   };
   const prompt = async text => {
     await page.fill("#payload", text);
@@ -99,8 +114,7 @@ export async function wordContext(page, url) {
   await openAt(await inside());
   await invoke("复制链接地址");
   await page.waitForFunction(async value => await navigator.clipboard.readText() === value, address);
-  await page.click("#mode");
-  await root.locator(".selection").first().waitFor();
+  await switchMode(true);
   const original = await generation();
   await openAt(await inside());
   for (const label of ["剪切","粘贴","撤销","回复批注","移除链接"])
@@ -109,7 +123,7 @@ export async function wordContext(page, url) {
   await invoke("复制");
   await page.waitForFunction(async value => await navigator.clipboard.readText() === value, text);
   assert.equal(await generation(), original);
-  await page.click("#mode");
+  await switchMode(false);
   await openAt(await inside());
   await edit(() => invoke("移除链接"));
   assert(!(await save()).notes.some(n => n[3] === address));

@@ -21,6 +21,116 @@ private fun indexImage(
     return index
 }
 
+private fun slideEnd(end: PptxLineEnd): JsonValue = jsonObject {
+    add("kind", stringValue(end.kind))
+    add("w", stringValue(end.w))
+    add("len", stringValue(end.len))
+    add("length", measure(end.length))
+    add("width", measure(end.width))
+}
+
+internal fun slideStrokeData(style: PptxAppearance): JsonValue = jsonObject {
+    val pen = style.pen
+    add("width", measure(style.lineWidth))
+    add("dash", stringValue(if (style.dash == "") "solid" else style.dash))
+    add("compound", stringValue(pen.compound))
+    add("alignment", stringValue(pen.alignment))
+    add("miter", measure(pen.miter))
+    if (style.line.stops.size > 0L) {
+        add("angle", measure(style.line.angle))
+        add("scaled", boolean(style.line.scaled))
+        add("radial", boolean(style.line.radial))
+        add(
+            "stops",
+            listing(style.line.stops) { s, _ ->
+                jsonObject {
+                    add("position", measure(s.offset))
+                    add("opacity", measure(s.opacity))
+                    add("color", stringValue(s.color))
+                }
+            }
+        )
+    }
+    when (style.line.hatch) {
+        case Some(val h) -> {
+            add("hatch", stringValue(h.preset))
+            add("background", stringValue(h.background))
+            add("backgroundOpacity", measure(h.opacity))
+            val tile = pptxPatternTile(h.preset)
+            val data = StringBuilder()
+            for (n in 0L..<tile.size)
+                if (tile[n])
+                    data
+                        .append(
+                            "M" + (n % 16L).toString() + " " + (n / 16L).toString() + "h1v1h-1Z"
+                        )
+            add("tile", stringValue(data.toString()))
+        }
+
+        case None -> Unit
+    }
+    add("cap", stringValue(pen.cap))
+    add("join", stringValue(pen.join))
+    add("opacity", measure(style.line.opacity))
+    add("pattern", listing(pen.pattern) { x, _ -> measure(x) })
+    if (pen.start.kind != "none") add("start", slideEnd(pen.start))
+    if (pen.end.kind != "none") add("end", slideEnd(pen.end))
+    if (style.geometry == "arc") {
+        add("from", measure(style.start))
+        add("to", measure(style.end))
+    }
+}
+
+private fun applyLineEdit(s: PptxShape, data: JsonValue): PptxShape {
+    val line = data["lineStyle"] ?: return s
+    fun end(key: String): PptxLineEnd {
+        val part = line[key] ?: return PptxLineEnd()
+        return PptxLineEnd(
+            part.string("kind", "none"),
+            w = part.string("w", "med"),
+            len = part.string("len", "med")
+        )
+    }
+    val pattern = line.list("pattern")
+    val colors = line.list("stops")
+    if (pattern.size > 256L || colors.size > 256L) throw IllegalArgumentException(Some("线条参数过多"))
+    val pen = PptxStroke(
+        Array<Double>(pattern.size) { i -> pattern[i].asDouble() }, line.string("cap", "flat"),
+        line.string("join", "round"), line.decimal("miter", 4.0), end("start"), end("end"), line
+            .string("compound", "sng"), line.string("alignment", "ctr")
+    )
+    val stops = Array<PptxStop>(colors.size) { i ->
+        val stop = colors[i]
+        PptxStop(stop.decimal("position"), stop.string("color"), stop.decimal("opacity", 1.0))
+    }
+    val hatch = if (line.string("hatch") == "")
+        None
+    else
+        Some(
+            PptxHatch(
+                line.string("hatch"),
+                line.string("background"),
+                line.decimal("backgroundOpacity", 1.0)
+            )
+        )
+    val ink = if (s.stroke == "")
+        PptxBrush()
+    else
+        PptxBrush(
+            s.stroke,
+            line.decimal("opacity", 1.0),
+            stops,
+            line.decimal("angle"),
+            line.flag("scaled"),
+            line.flag("radial"),
+            hatch
+        )
+    return pptxWithLineStyle(
+        s,
+        PptxLineStyle(ink, line.decimal("width", 1.0), line.string("dash", "solid"), pen)
+    )
+}
+
 private fun shapeData(
     items: Array<PptxShape>,
     i: Long,
@@ -50,6 +160,43 @@ private fun shapeData(
         add("flipY", boolean(a.flipY))
         if (a.paragraphs.size > 0L) add("bullet", stringValue(a.paragraphs[0L].bullet))
         if (a.paragraphs.size > 0L) add("paragraphs", slideRuns(a.paragraphs))
+        if (a.lineStyle.isSome) add("lineStyle", slideStrokeData(pptxAppearance(a)))
+        if (!projection || (i < 0L && a.source.isSome)) {
+            val appearance = pptxAppearance(a)
+            if (a.stroke !=
+                "" ||
+                a.kind ==
+                "arc" ||
+                a.kind ==
+                "line" ||
+                a.kind ==
+                "lineInv" ||
+                a.kind ==
+                "straightConnector1"
+            )
+                add("pen", slideStrokeData(appearance))
+            if (appearance.anchor != "t") add("anchor", stringValue(appearance.anchor))
+            if (appearance.caps) add("caps", boolean(true))
+            if (appearance.fill.opacity < 1.0) add("fillOpacity", measure(appearance.fill.opacity))
+            if (appearance.adjustment.isSome) add("adjustment", measure(appearance.adjustment!!))
+            val insets = pptxTextInsets(a)
+            if (insets.size == 4L) add("insets", listing(insets) { n, _ -> measure(n) })
+            val paths = pptxShapePaths(a)
+            if (paths.size > 0L)
+                add(
+                    "paths",
+                    listing(paths) { part, _ ->
+                        jsonObject {
+                            add("width", measure(part.width))
+                            add("height", measure(part.height))
+                            add("data", stringValue(part.data))
+                            add("fill", boolean(part.fill))
+                            add("stroke", boolean(part.stroke))
+                            add("opacity", measure(part.opacity))
+                        }
+                    }
+                )
+        }
         if (a.hidden) add("hidden", boolean(true))
         if (a.inherited) add("inherited", boolean(true))
         if (a.kind == "table") add("table", slideGridData(a))
@@ -57,8 +204,14 @@ private fun shapeData(
             add("chart", chartData(a.chart!!))
             add("chartText", stringValue(pptxChartData(a)))
         }
-        if (a.kind == "group") {
-            add("children", shapeData(a.children, -1L, projection, media, emit))
+        if (a.kind == "group" || a.kind == "smartArt") {
+            if (a.kind == "smartArt") {
+                add("diagramLayout", stringValue(pptxSmartArtLayout(a)))
+                add("diagramReverse", boolean(a.diagram?.model?.reversed == Some(true)))
+                add("diagramColor", stringValue(pptxSmartArtColor(a)))
+                add("visuals", shapeData(pptxSmartArtShapes(a), -1L, projection, media, emit))
+            } else
+                add("children", shapeData(a.children, -1L, projection, media, emit))
             val frame = a.viewport
             add(
                 "viewport",
@@ -112,6 +265,7 @@ private fun templateData(
     add("showMaster", boolean(t.showMaster))
     add("showNumber", boolean(t.showNumber))
     add("shapes", shapeData(t.shapes, -1L, projection, media, emit))
+    if (t.picture.opacity != 1.0) add("backgroundOpacity", measure(t.picture.opacity))
     if (t.picture.bytes.size > 0L)
         add("backgroundMedia", integer(indexImage(media, t.picture.bytes, emit)))
 }
@@ -154,6 +308,7 @@ internal fun slideData(
                 add("layoutId", integer(s.layoutId))
                 add("showMaster", boolean(s.showMaster))
                 add("inheritBackground", boolean(s.inheritBackground))
+                if (s.picture.opacity != 1.0) add("backgroundOpacity", measure(s.picture.opacity))
                 if (s.picture.bytes.size > 0L)
                     add("backgroundMedia", integer(indexImage(media, s.picture.bytes, emit)))
                 if (s.notesPage?.id != None)
@@ -214,6 +369,8 @@ private fun saveShapes(
         if (!top)
             for (item in source)
                 if (item.id == a.number("sourceMember", a.number("uid"))) old = item
+        if (a.string("kind") == "smartArt" && old.diagram.isNone)
+            old = pptxNewSmartArt(a.string("text"), a.string("diagramLayout", "process"))
         val prior = old
         val font = prior
             .font.{
@@ -289,40 +446,60 @@ private fun saveShapes(
         val frame = a["viewport"] ?: jsonObject {}
         val t = a["table"]
         val chart = a["chart"]
-        val shape = prior.{
-            hidden: a.flag("hidden"),
-            inherited: a.flag("inherited"),
-            children: saveShapes(deck, prior.children, a, projection, false, "children"),
-            viewport: PptxViewport(
-                frame.decimal("x"),
-                frame.decimal("y"),
-                frame.decimal("width"),
-                frame.decimal("height")
-            ),
-            table: if (t?.size != None) Some(slideGrid(t!!)) else prior.table,
-            chart: if (chart?.size != None) Some(chartOf(chart!!)) else prior.chart,
-            id: a.number("uid", prior.id),
-            name: a.string("name", prior.name),
-            placeholder: a.string("placeholder", prior.placeholder),
-            placeholderIndex: a.number("placeholderIndex", prior.placeholderIndex),
-            kind: a.string("kind", "text"),
-            text: text,
-            x: a.decimal("x"),
-            y: a.decimal("y"),
-            width: a.decimal("width", 300.0),
-            height: a.decimal("height", 54.0),
-            rotation: a.decimal("rotation"),
-            flipX: a.flag("flipX"),
-            flipY: a.flag("flipY"),
-            font: font,
-            fill: a.string("fill"),
-            stroke: a.string("stroke"),
-            align: a.string("align", "left"),
-            image: bytes,
-            mime: mime,
-            paragraphs: paras
-        }
-        if (shape.kind == "table" && (text != prior.text || projection))
+        val shape = applyLineEdit(
+            prior.{
+                hidden: a.flag("hidden"),
+                inherited: a.flag("inherited"),
+                children: saveShapes(deck, prior.children, a, projection, false, "children"),
+                viewport: PptxViewport(
+                    frame.decimal("x"),
+                    frame.decimal("y"),
+                    frame.decimal("width"),
+                    frame.decimal("height")
+                ),
+                table: if (t?.size != None) Some(slideGrid(t!!)) else prior.table,
+                chart: if (chart?.size != None) Some(chartOf(chart!!)) else prior.chart,
+                id: a.number("uid", prior.id),
+                name: a.string("name", prior.name),
+                placeholder: a.string("placeholder", prior.placeholder),
+                placeholderIndex: a.number("placeholderIndex", prior.placeholderIndex),
+                kind: a.string("kind", "text"),
+                text: text,
+                x: a.decimal("x"),
+                y: a.decimal("y"),
+                width: a.decimal("width", 300.0),
+                height: a.decimal("height", 54.0),
+                rotation: a.decimal("rotation"),
+                flipX: a.flag("flipX"),
+                flipY: a.flag("flipY"),
+                font: font,
+                fill: a.string("fill"),
+                stroke: a.string("stroke"),
+                align: a.string("align", "left"),
+                image: bytes,
+                mime: mime,
+                paragraphs: paras
+            },
+            a
+        )
+        if (shape.kind == "smartArt") {
+            var diagram = if (text != prior.text)
+                pptxEditSmartArt(shape, "outline", text)
+            else
+                shape
+            val layout = a.string("diagramLayout", pptxSmartArtLayout(diagram))
+            if (layout != pptxSmartArtLayout(diagram))
+                diagram = pptxEditSmartArt(diagram, "layout", layout)
+            if (a["diagramReverse"].isSome &&
+                diagram.diagram?.model?.reversed !=
+                Some(a.flag("diagramReverse"))
+            )
+                diagram = pptxEditSmartArt(diagram, "reverse")
+            val color = a.string("diagramColor", pptxSmartArtColor(diagram))
+            if (color != pptxSmartArtColor(diagram))
+                diagram = pptxEditSmartArt(diagram, "color", color)
+            diagram
+        } else if (shape.kind == "table" && (text != prior.text || projection))
             pptxEditTableText(shape, text)
         else
             shape
@@ -428,7 +605,7 @@ internal fun saveDeck(
             )
         },
         deck.notesWidth, deck.notesHeight, deck.tableStyles, v
-            .number("firstNumber", deck.firstNumber)
+            .number("firstNumber", deck.firstNumber), deck.fonts
     )
     return if (projection) value else identifyPresentation(value)
 }

@@ -62,7 +62,7 @@ private fun pointValue(s: XlsxSeries, i: Long): Double? {
     return if (n?.isFinite() == Some(true)) n else None
 }
 
-private fun drawWedge(
+internal fun drawWedge(
     c: Canvas,
     x: Double,
     y: Double,
@@ -70,7 +70,8 @@ private fun drawWedge(
     inner: Double,
     start: Double,
     end: Double,
-    tint: Color
+    tint: Color,
+    border: Boolean = true
 ) {
     val steps = ((end - start) * 20.0).toLong() + 2L
     val arc = path {
@@ -88,7 +89,7 @@ private fun drawWedge(
     }
     try {
         c.drawPath(arc, Paint(tint))
-        c.drawPath(arc, Paint(Color.White, PaintingStyle.Stroke, 1.2))
+        if (border) c.drawPath(arc, Paint(Color.White, PaintingStyle.Stroke, 1.2))
     } finally {
         arc.close()
     }

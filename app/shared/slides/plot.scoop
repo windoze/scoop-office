@@ -1,0 +1,335 @@
+package scoop.office.app
+
+import scoop.graphics.*
+import scoop.graphics.text.*
+import scoop.math.*
+import scoop.office.pptx.*
+import scoop.office.xlsx.*
+import scoop.text.*
+
+private fun plotText(
+    c: Canvas,
+    fonts: FontCollection,
+    x: Double,
+    y: Double,
+    text: String,
+    font: PptxFont,
+    right: Boolean = false
+) {
+    if (text == "") return
+    val w = max(32.0, font.size * (text.charLength.toDouble() + 1.0))
+    c
+        .withState { layer ->
+            layer.translate(x - w * (if (right) 1.0 else 0.5), y - font.size * 0.61)
+            artText(
+                layer,
+                fonts,
+                PptxShape(text, align = if (right) "right" else "center", font = font),
+                w,
+                font.size * 2.0
+            )
+        }
+}
+
+private fun plotValue(series: XlsxSeries, i: Long): Double {
+    if (i >= series.values.size) return 0.0
+    val v = series.values[i].toDoubleOrNone() ?: return 0.0
+    return if (v.isFinite()) v else 0.0
+}
+
+private fun plotSlices(
+    c: Canvas,
+    fonts: FontCollection,
+    chart: XlsxChart,
+    style: PptxChartStyle,
+    w: Double,
+    h: Double
+) {
+    val series = chart.series[0L]
+    var total = 0.0
+    val count = min(series.values.size, 4096L)
+    for (i in 0L..<count)
+        total += abs(plotValue(series, i))
+    if (total == 0.0 || !total.isFinite()) return
+    val r = max(0.1, min(w, h) * 0.5 - 11.0)
+    val cx = w * 0.5
+    val cy = h * 0.5
+    val inner = if (chart.kind == "doughnut") r * deckClamp(style.hole, 0.1, 0.9) else 0.0
+    var fontTotal = 0.0
+    var manualCount = 0.0
+    for (label in style.labels)
+        if (label.manual && !label.hidden) {
+            fontTotal += label.font.size
+            manualCount += 1.0
+        }
+    val reference = fontTotal / max(1.0, manualCount)
+    val origin = (style.angle - 90.0) * 0.017453292519943295
+    for (pass in 0..1) {
+        var start = origin
+        for (i in 0L..<count) {
+            val fraction = abs(plotValue(series, i)) / total
+            val end = start + fraction * 6.283185307179586
+            if (pass == 0 && end > start)
+                drawWedge(c, cx, cy, r, inner, start, end, deckColor(style.points[i]), false)
+            if (pass == 1 && count <= 80L) {
+                val label = style.labels[i]
+                val mid = (start + end) * 0.5
+                val text = if (label.text != "")
+                    label.text
+                else if (style.percent)
+                    xlsxFormatNumber(fraction.toString(), "0%")
+                else if (chart.dataLabels) series.values[i] else ""
+                if (!label.hidden && text != "") {
+                    // Factor offsets are relative to the full chart frame.
+                    // Fit the unshifted label into that frame before moving it.
+                    val best = label.manual && label.position == "bestFit"
+                    val size = label.font.size
+                    val half = min(w * 0.5, 3.0 + size * text.charLength.toDouble() * 0.365)
+                    val rise = min(h * 0.5, 1.5 + size * 0.61)
+                    val radius = when (label.position) {
+                        case "outEnd" -> r + rise
+                        case "inEnd" -> max(inner, r - rise)
+                        case "inBase" -> min(r, inner + rise)
+                        else -> if (best) r else (r + inner) * 0.5
+                    }
+                    val anchorX = cx + cos(mid) * radius
+                    val anchorY = cy + sin(mid) * radius
+                    val x = if (label.xMode == "edge")
+                        half
+                    else if (!best)
+                        anchorX
+                    else
+                        deckClamp(anchorX - reference, half, max(half, w - half - size * 0.55))
+                    val y = if (label.yMode == "edge")
+                        rise
+                    else if (!best)
+                        anchorY
+                    else
+                        deckClamp(
+                            anchorY - reference / 3.0,
+                            max(rise, reference * 0.75),
+                            max(rise, h - 2.0 * rise)
+                        )
+                    plotText(
+                        c,
+                        fonts,
+                        x + w * label.dx,
+                        y + h * label.dy + size * 0.1,
+                        text,
+                        label.font
+                    )
+                }
+            }
+            start = end
+        }
+    }
+}
+
+/** Unadorned imported charts use the slide theme, source plot margins,
+ * axis visibility and gaps. Other charts retain the workbook renderer. */
+internal fun slidePlot(
+    c: Canvas,
+    fonts: FontCollection,
+    chart: XlsxChart,
+    style: PptxChartStyle,
+    bounds: Rect
+): Boolean {
+    val horizontal = chart.kind == "bar"
+    val line = chart.kind == "line"
+    val pie = chart.kind == "pie" || chart.kind == "doughnut"
+    if (chart.series.size ==
+        0L ||
+        chart.title !=
+        "" ||
+        chart.xTitle !=
+        "" ||
+        chart.yTitle !=
+        "" ||
+        (!pie && !line && !horizontal && chart.kind != "column") ||
+        (pie && (chart.legend || chart.series.size != 1L)) ||
+        (
+            !pie &&
+                (
+                    chart.dataLabels ||
+                        chart.grouping ==
+                        "stacked" ||
+                        (chart.legend && chart.legendPosition != "b")
+                )
+        )
+    )
+        return false
+    val w = bounds.width
+    val h = bounds.height
+    val data = chart.series
+    val percent = chart.grouping == "percentStacked"
+    val first = data[0L]
+    val count = first.values.size
+    if (count == 0L || count > 4096L || count * data.size > 50000L) return false
+    var high = 0.0
+    for (s in data) {
+        if (s.secondary || s.values.size != count || s.trendline != "") return false
+        for (i in 0L..<count) {
+            val v = plotValue(s, i)
+            if (v < 0.0 || v > 1.0e100 || (!pie && s.values[i] == "")) return false
+            high = max(v, high)
+        }
+    }
+    if (high <= 0.0) return false
+    val fs = style.category.size
+    val vs = style.value.size
+    var step = 1.0
+    if (high < 1.0e-10) high = 1.0e-10
+    while (step * 10.0 < high)
+        step *= 10.0
+    while (step * 2.0 > high)
+        step *= 0.1
+    if (high / step > 10.0) step *= 2.0
+    if (high / step < 5.0) step *= 0.5
+    val ticks = if (percent) 5L else ceil(high * 1.08 / step).toLong()
+    val limit = if (percent) 1.0 else step * ticks.toDouble()
+    // A single digit value axis occupies significantly less space than
+    // a percentage or a decimal tick. Measure the actual formatted labels.
+    val tickFormat = if (percent) "0%" else "0.##"
+    var tickWidth = 0.0
+    if (style.values && line)
+        for (j in 0L..ticks) {
+            val text = xlsxFormatNumber(
+                (j.toDouble() / ticks.toDouble() * limit).toString(),
+                tickFormat
+            )
+            val measured = Paragraph(fonts, text, deckTextStyle(style.value))
+                .use { p -> p.layoutUnwrapped().use { layout -> layout.maxIntrinsicWidth } }
+            tickWidth = max(tickWidth, measured)
+        }
+    val left = if (horizontal)
+        11.0 + (if (style.categories) fs * 3.25 else 0.0)
+    else
+        11.0 + (if (!style.values) 0.0 else if (line) tickWidth + vs * 0.34 else vs * 1.9)
+    val top = 11.0
+    val right = w - 11.0
+    val bottom = h -
+        11.0 -
+        (if (!horizontal && style.categories) fs * (if (line) 2.0 else 1.8) else 0.0) -
+        (if (chart.legend) fs * 2.0 else 0.0)
+    if (!pie && (right <= left || bottom <= top)) return false
+    c.clipRect(bounds)
+    if (style.fill != "") c.drawRect(bounds, Paint(deckColor(style.fill)))
+    if (pie) {
+        plotSlices(c, fonts, chart, style, w, h)
+        return true
+    }
+    val width = right - left
+    val height = bottom - top
+    val band = (if (horizontal) height else width) / count.toDouble()
+    val gap = deckClamp(style.gap, 0.0, 5.0)
+    val distance = 1.0 - deckClamp(style.overlap, -1.0, 1.0)
+    val thickness = band /
+        (1.0 + gap + (if (percent) 0.0 else (data.size - 1L).toDouble() * distance))
+    val rule = Paint(Color(0.86, 0.86, 0.86), PaintingStyle.Stroke, 0.75)
+    for (j in 0L..ticks) {
+        val k = j.toDouble() / ticks.toDouble()
+        val y = bottom - height * k
+        val x = left + width * k
+        if (style.grid || (j == 0L && style.categories)) {
+            if (horizontal)
+                c.drawLine(Point(x, top), Point(x, bottom), rule)
+            else
+                c.drawLine(Point(left, y), Point(right, y), rule)
+        }
+        if (style.values) {
+            val text = xlsxFormatNumber((k * limit).toString(), tickFormat)
+            plotText(
+                c,
+                fonts,
+                if (horizontal) x else left - vs * 0.9,
+                if (horizontal) bottom + vs else y - vs * (if (line) 0.0 else 0.24),
+                text,
+                style.value, right = !horizontal
+            )
+        }
+    }
+    for (i in 0L..<count) {
+        val pos = (i.toDouble() + 0.5) * band
+        if (style.categories && i % max(1L, count / 24L) == 0L) {
+            val label = if (i < first.labels.size) first.labels[i] else (i + 1L).toString()
+            plotText(
+                c,
+                fonts,
+                if (horizontal) left - fs * 2.35 else left + pos,
+                if (horizontal) bottom - pos else bottom + fs * (if (line) 1.69 else 1.2),
+                label,
+                style.category
+            )
+        }
+        var sum = 0.0
+        if (percent)
+            for (s in data)
+                sum += plotValue(s, i)
+        var previous = 0.0
+        for (j in 0L..<data.size) {
+            val s = data[j]
+            val v = plotValue(s, i)
+            val color = deckColor(style.colors[j])
+            if (line) {
+                val y = bottom - height * v / limit
+                if (i > 0L)
+                    c
+                        .drawLine(
+                            Point(
+                                left + pos - band,
+                                bottom - height * plotValue(s, i - 1L) / limit
+                            ),
+                            Point(left + pos, y), Paint(
+                                color,
+                                PaintingStyle.Stroke,
+                                deckClamp(style.stroke, 0.1, 24.0)
+                            )
+                        )
+                if (style.markers)
+                    c
+                        .drawRoundRect(
+                            Rect(left + pos - 2.0, y - 2.0, 4.0, 4.0),
+                            2.0,
+                            2.0,
+                            Paint(color)
+                        )
+            } else {
+                val extent = if (percent) (if (sum > 0.0) v / sum else 0.0) else v / limit
+                val offset = if (percent)
+                    0.0
+                else
+                    (j.toDouble() - (data.size - 1L).toDouble() * 0.5) * distance * thickness
+                val bar = if (horizontal)
+                    Rect(
+                        left + width * previous,
+                        bottom - pos - offset - thickness * 0.5,
+                        width * extent,
+                        thickness
+                    )
+                else
+                    Rect(
+                        left + pos + offset - thickness * 0.5,
+                        bottom - height * (previous + extent),
+                        thickness,
+                        height * extent
+                    )
+                c.drawRect(bar, Paint(color))
+                if (percent) previous += extent
+            }
+        }
+    }
+    if (chart.legend) {
+        val slot = min(w / data.size.toDouble(), fs * 4.45)
+        for (j in 0L..<data.size) {
+            val x = w * 0.5 + slot * (j.toDouble() - (data.size - 1L).toDouble() * 0.5)
+            val y = h - fs * 1.6
+            c
+                .drawRect(
+                    Rect(x - slot * 0.48, y - fs * 0.3, fs * 0.6, fs * 0.6),
+                    Paint(deckColor(style.colors[j]))
+                )
+            plotText(c, fonts, x + fs * 0.6, y, data[j].name, style.category)
+        }
+    }
+    return true
+}

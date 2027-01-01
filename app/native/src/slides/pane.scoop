@@ -93,8 +93,19 @@ internal class SlidesPane(val bridge: OfficeBridge, initial: PptxPresentation) :
     )
     public override val position: OfficePosition get() = OfficePosition(doc.page)
     public override fun snapshot(): OfficeFile = OfficeFile.Presentation(doc.deck)
+    private var faces: FontCollection? = None
+    fun slideFonts(defaults: FontCollection): FontCollection {
+        when (faces) {
+            case Some(val current) -> return current
+            case None -> Unit
+        }
+        val local = defaults.copy()
+        faces = Some(local)
+        registerSlideFonts(local, doc.deck)
+        return local
+    }
     public override fun printDocument(fonts: FontCollection): PrintDocument =
-        officePresentationPrintDocument(fonts, doc.deck)
+        officePresentationPrintDocument(slideFonts(fonts), doc.deck)
     public override fun modeChanged() {
         if (bridge.reading) doc.revoke()
         doc.reading = bridge.reading
@@ -108,6 +119,8 @@ internal class SlidesPane(val bridge: OfficeBridge, initial: PptxPresentation) :
         bridge.refresh()
     }
     public override fun close() {
+        faces?.close()
+        faces = None
         doc.present(false)
         doc.disconnect()
         doc.onRevision = None
@@ -145,7 +158,7 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
     private val pane: SlidesPane get() = props.value
     private val bridge: OfficeBridge get() = pane.bridge
     private val doc: DeckSession get() = pane.doc
-    private val art = scope.resource { SlideArtwork(scope.defaultFonts) }
+    private val art = scope.resource { SlideArtwork(pane.slideFonts(scope.defaultFonts)) }
     private var owner = pane
     private var delivery = pane.delivery
     private var inputPage = -1L
@@ -272,6 +285,7 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
             if (owner !== pane) {
                 detachPane()
                 owner = pane
+                art.fonts = pane.slideFonts(scope.defaultFonts)
                 bindPane()
             }
             art.clear()
@@ -422,7 +436,7 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
         if (field == "shape") {
             val item = doc.shape ?: return
             if (value == item.text) return
-            val next = fitLabel(scope.defaultFonts, pptxEditLabel(item, value), originalSize)
+            val next = fitLabel(art.fonts, pptxEditLabel(item, value), originalSize)
             doc.updateShape(next)
             if (next.font.size != item.font.size) refreshStyle = true
         }
@@ -434,7 +448,7 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
         val single = field == "property" || field == "size" || field == "hex" || field == "section"
         val scale = viewport?.scale ?: 1.0
         val appearance = TextEditAppearance(
-            scope.defaultFonts,
+            if (shape) art.fonts else scope.defaultFonts,
             if (shape)
                 deckTextStyle(item.font, scale)
             else
@@ -563,7 +577,12 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
                 inspectorAction(command)
             else {
                 doc.inspector.command = command
-                begin(if (command == "chart.data") "data" else "property")
+                begin(
+                    if (command == "chart.data" || command == "smartArt.outline")
+                        "data"
+                    else
+                        "property"
+                )
             }
             repaint()
             return
@@ -847,6 +866,8 @@ private class SlidesCanvas(private val props: Props<SlidesPane>, scope: Componen
                     } else if (times >= 2 && !resize) {
                         if (shape.kind == "chart" && shape.chart?.kind != None)
                             action("property-chart.data")
+                        else if (shape.kind == "smartArt")
+                            action("property-smartArt.outline")
                         else
                             begin("shape")
                     } else

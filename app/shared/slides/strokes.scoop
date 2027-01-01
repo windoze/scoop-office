@@ -1,0 +1,448 @@
+package scoop.office.app
+
+import scoop.graphics.*
+import scoop.math.*
+import scoop.office.pptx.*
+
+private fun patternShader(brush: PptxBrush, h: PptxHatch): Shader {
+    val tile = pptxPatternTile(h.preset)
+    val fg = Paint(deckColor(brush.color).withAlpha(brush.opacity))
+    val bg = Paint(deckColor(h.background).withAlpha(h.opacity))
+    val image = RasterSurface(16, 16)
+        .use { surface ->
+            surface
+                .draw { c ->
+                    for (i in 0L..<tile.size)
+                        c
+                            .drawRect(
+                                Rect((i % 16L).toDouble(), (i / 16L).toDouble(), 1.0, 1.0),
+                                if (tile[i]) fg else bg
+                            )
+                }
+            surface.snapshot()
+        }
+    return image
+        .use { img ->
+            img
+                .toShader(ImageSampling.Nearest)
+                .use { input ->
+                    ShaderProgram
+                        .compile(
+                            "uniform shader tile; half4 main(float2 p){return tile.eval(mod(p * 1.33333333, float2(16.0)));}"
+                        )
+                        .use { program -> program.makeShader { setChild("tile", input) } }
+                }
+        }
+}
+
+// The DrawingML circle runs from the centre of fillToRect to the
+// circumscribed circle of the shape. Solve |p - t*v| = t*R using
+// the rationalised root so the corner focus (|v| = R) also works.
+private fun circleShader(b: PptxBrush, r: Rect): Shader {
+    val f = b.focus!!
+    val vx = (f.right - f.left) * r.width * 0.5
+    val vy = (f.bottom - f.top) * r.height * 0.5
+    val q = (r.width * r.width + r.height * r.height) * 0.25 - vx * vx - vy * vy
+    val a = b.stops[0L]
+    val z = b.stops[1L]
+    fun components(stop: PptxStop): Array<Float> {
+        val c = deckColor(stop.color)
+        return [c.red.toFloat(), c.green.toFloat(), c.blue.toFloat(), stop.opacity.toFloat()]
+    }
+    return ShaderProgram
+        .compile(
+            """
+        uniform float2 origin, delta, offsets;
+        uniform float residual;
+        uniform float4 firstColor, lastColor;
+        half4 main(float2 xy) {
+            float2 p = xy - origin;
+            float d = dot(p, delta);
+            float n = dot(p, p);
+            float t = n / max(0.000001, d + sqrt(max(0.0,d*d+residual*n)));
+            float z = clamp((t-offsets.x)/(offsets.y-offsets.x),0.0,1.0);
+            float4 c = mix(firstColor, lastColor, z);
+            return half4(c.rgb * c.a, c.a);
+        }
+    """
+        )
+        .use { program ->
+            program
+                .makeShader {
+                    setFloats(
+                        "origin",
+                        [
+                            (r.x + r.width * 0.5 - vx).toFloat(),
+                            (r.y + r.height * 0.5 - vy).toFloat()
+                        ]
+                    )
+                    setFloats("delta", [vx.toFloat(), vy.toFloat()])
+                    setFloat("residual", q.toFloat())
+                    setFloats("offsets", [a.offset.toFloat(), z.offset.toFloat()])
+                    setFloats("firstColor", components(a))
+                    setFloats("lastColor", components(z))
+                }
+        }
+}
+
+internal fun slideInk(b: PptxBrush, r: Rect, width: Double, draw: (Paint, Shader?) -> Unit) {
+    val pattern = b.hatch
+    if (pattern.isSome)
+        patternShader(b, pattern!!).use { shader -> draw(Paint(Color.White), Some(shader)) }
+    else if (b.focus.isSome && b.stops.size == 2L && b.stops[0L].offset < b.stops[1L].offset)
+        circleShader(b, r).use { shader -> draw(Paint(Color.White), Some(shader)) }
+    else
+        draw(slidePaint(b, r, width, officeRamp = width < 0.0), None)
+}
+
+private fun PptxStroke.paint(base: Paint, weight: Double): Paint = Paint(
+    base.color, PaintingStyle.Stroke, weight,
+    cap = when (cap) {
+        case "rnd" -> StrokeCap.Round
+        case "sq" -> StrokeCap.Square
+        else -> StrokeCap.Butt
+    },
+    join = when (join) {
+        case "bevel" -> StrokeJoin.Bevel
+        case "miter" -> StrokeJoin.Miter
+        else -> StrokeJoin.Round
+    },
+    miterLimit = deckClamp(miter, 1.0, 10000.0), gradient = base.gradient
+)
+
+private fun trimEnd(end: PptxLineEnd): Double = when (end.kind) {
+    case "triangle" -> end.length * 0.96
+    case "stealth" -> end.length * 0.61
+    case "oval" -> end.length * 0.45
+    case "diamond" -> end.length * 0.45
+    else -> 0.0
+}
+
+/** Open and closed line endings use the local tangent, before the host
+ * transform (including rotations and reflections) is applied. */
+private fun marker(
+    c: Canvas,
+    m: PathMeasure,
+    end: PptxLineEnd,
+    first: Boolean,
+    base: Paint,
+    weight: Double,
+    shader: Shader?
+) {
+    if (end.kind == "none" || end.length <= 0.0 || end.width <= 0.0) return
+    val contact = m.sample(if (first) 0.0 else m.length) ?: return
+    val back = min(end.length, m.length)
+    val stem = m.sample(if (first) back else m.length - back) ?: return
+    val p = contact.position
+    val dx = p.x - stem.position.x
+    val dy = p.y - stem.position.y
+    val theta = if (dx == 0.0 && dy == 0.0)
+        atan2(contact.tangent.y, contact.tangent.x) + (if (first) 3.141592653589793 else 0.0)
+    else
+        atan2(dy, dx)
+    val len = end.length
+    val half = end.width * 0.5
+    // Keep the original shader coordinate system through the tip. Transform
+    // path coordinates only, so a gradient doesn't restart at each marker.
+    val ux = cos(theta)
+    val uy = sin(theta)
+    fun at(x: Double, y: Double): Point = Point(p.x + x * ux - y * uy, p.y + x * uy + y * ux)
+    path {
+        if (end.kind == "oval") {
+            val a = len * 0.5
+            val k = 0.5522847498307936
+            moveTo(at(a, 0.0))
+            cubicTo(at(a, k * half), at(k * a, half), at(0.0, half))
+            cubicTo(at(-k * a, half), at(-a, k * half), at(-a, 0.0))
+            cubicTo(at(-a, -k * half), at(-k * a, -half), at(0.0, -half))
+            cubicTo(at(k * a, -half), at(a, -k * half), at(a, 0.0))
+        } else if (end.kind == "diamond") {
+            moveTo(at(len * 0.5, 0.0))
+            lineTo(at(0.0, half))
+            lineTo(at(-len * 0.5, 0.0))
+            lineTo(at(0.0, -half))
+        } else {
+            moveTo(at(-len, -half))
+            lineTo(p)
+            lineTo(at(-len, half))
+            if (end.kind == "stealth") lineTo(at(-len * 0.63, 0.0))
+        }
+        if (end.kind != "arrow") closeContour()
+    }
+        .use { outline ->
+            val pen = if (end.kind == "arrow")
+                Paint(
+                    base.color, PaintingStyle.Stroke, weight, cap = StrokeCap.Round,
+                    join = StrokeJoin.Round, gradient = base.gradient
+                )
+            else
+                Paint(base.color, gradient = base.gradient)
+            c.drawPath(outline, pen, shader)
+        }
+}
+
+/** Advance in arc length so that even non-circular and cubic paths keep
+ * the requested cadence. A discontinuity between contours starts a new path. */
+private fun PathBuilder.trace(
+    m: PathMeasure,
+    start: Double,
+    end: Double,
+    offset: Double,
+    step: Double
+) {
+    val first = m.sample(start) ?: return
+    fun point(v: PathSample): Point = Point(
+        v.position.x - offset * v.tangent.y,
+        v.position.y + offset * v.tangent.x
+    )
+    var previous = point(first)
+    moveTo(previous)
+    val count = max(1.0, ceil((end - start) / step)).toLong()
+    for (i in 1L..count) {
+        val at = if (i == count) end else start + (end - start) * i.toDouble() / count.toDouble()
+        val next = point(m.sample(at) ?: continue)
+        val limit = step * 1.1 + abs(offset) * 2.0
+        if (abs(previous.x - next.x) > limit || abs(previous.y - next.y) > limit)
+            moveTo(next)
+        else
+            lineTo(next)
+        previous = next
+    }
+}
+
+/** Collapse collinear samples before offsetting. A vertex belongs to
+ * both adjacent edges. Intersect the parallel edges at that vertex, including
+ * the closing seam, or the individual tracks cross at the corners. */
+private fun PathBuilder.parallel(m: PathMeasure, offset: Double, step: Double) {
+    val n = max(2L, ceil(m.length / step).toLong())
+    val samples = ArrayList<Point>()
+    fun flush() {
+        val last = samples.size - 1L
+        if (last < 1L) return
+        val a = samples[0L]
+        val b = samples[last]
+        val loop = last > 2L && abs(a.x - b.x) + abs(a.y - b.y) < 0.0001
+        fun tangent(i: Long, j: Long): Point {
+            val x = samples[j].x - samples[i].x
+            val y = samples[j].y - samples[i].y
+            val length = max(0.000001, sqrt(x * x + y * y))
+            return Point(x / length, y / length)
+        }
+        for (i in 0L..last) {
+            if (loop && i == last) break
+            val point = samples[i]
+            val left = if (i > 0L)
+                tangent(i - 1L, i)
+            else if (loop) tangent(last - 1L, last) else tangent(0L, 1L)
+            val right = if (i == last) left else tangent(i, i + 1L)
+            val factor = offset / max(0.125, 1.0 + left.x * right.x + left.y * right.y)
+            val next = Point(
+                point.x - factor * (left.y + right.y),
+                point.y + factor * (left.x + right.x)
+            )
+            if (i == 0L) moveTo(next) else lineTo(next)
+        }
+        if (loop) closeContour()
+    }
+    for (i in 0L..n) {
+        val p = m.sample(min(m.length, i.toDouble() * m.length / n.toDouble()))?.position ?:
+            continue
+        val last = samples.size - 1L
+        if (last >= 0L) {
+            val prev = samples[last]
+            val u = p.x - prev.x
+            val v = p.y - prev.y
+            if (abs(u) + abs(v) < 0.000001) continue
+            if (abs(u) > step * 1.1 || abs(v) > step * 1.1) {
+                flush()
+                samples.clear()
+            } else if (last > 0L) {
+                val dx = prev.x - samples[last - 1L].x
+                val dy = prev.y - samples[last - 1L].y
+                if (abs(dx * v - dy * u) < 0.0001 && dx * u + dy * v > 0.0) {
+                    samples[last] = p
+                    continue
+                }
+                // A sample straddling a sharp corner has a short diagonal.
+                // Intersect the incoming and outgoing tangents on the original
+                // curve in lieu of retaining this artificial third edge.
+                if (u * u + v * v < 0.999 * step * step) {
+                    val here = m.sample(i.toDouble() * m.length / n.toDouble())
+                    val next = here?.tangent ?: continue
+                    val cross = dx * next.y - dy * next.x
+                    if (abs(cross) > 0.001 && abs(dx * v - dy * u) > 0.0001) {
+                        val ratio = (u * next.y - v * next.x) / cross
+                        if (ratio >= 0.0 && abs(ratio) * (abs(dx) + abs(dy)) <= 2.0 * step)
+                            samples[last] = Point(prev.x + ratio * dx, prev.y + ratio * dy)
+                    }
+                }
+            }
+        }
+        samples.add(p)
+    }
+    flush()
+}
+
+private fun strokeTrack(
+    c: Canvas,
+    m: PathMeasure,
+    pen: PptxStroke,
+    base: Paint,
+    width: Double,
+    offset: Double,
+    factor: Double,
+    start: Double,
+    end: Double,
+    shader: Shader?
+) {
+    if (end <= start) return
+    val pattern = pen.pattern
+    val step = max(0.85, m.length / 24000.0)
+    val unit = max(width, m.length / 16000.0)
+    if (offset != 0.0 && start == 0.0 && end == m.length) {
+        path { parallel(m, offset, step) }
+            .use { rail ->
+                if (pattern.size == 0L)
+                    c.drawPath(rail, pen.paint(base, width * factor), shader)
+                else
+                    rail
+                        .measure()
+                        .use { part ->
+                            strokeTrack(
+                                c,
+                                part,
+                                pen,
+                                base,
+                                width,
+                                0.0,
+                                factor,
+                                0.0,
+                                part.length,
+                                shader
+                            )
+                        }
+            }
+        return
+    }
+    path {
+        if (pattern.size == 0L)
+            trace(m, start, end, offset, step)
+        else {
+            var cursor = start
+            var index = 0L
+            var segments = 0L
+            while (cursor < end && segments < 16000L) {
+                val dash = max(0.0001, pattern[index] * unit)
+                val stop = min(end, cursor + dash)
+                val trim = if (pen.cap == "flat") 0.0 else min((stop - cursor) * 0.499, width * 0.5)
+                trace(m, cursor + trim, stop - trim, offset, step)
+                cursor += dash + max(0.0, pattern[index + 1L] * unit)
+                index = (index + 2L) % pattern.size
+                segments += 1L
+            }
+        }
+    }
+        .use { shaft -> c.drawPath(shaft, pen.paint(base, width * factor), shader) }
+}
+
+internal fun slideStroke(
+    c: Canvas,
+    outline: Path,
+    a: PptxAppearance,
+    r: Rect,
+    closed: Boolean = false
+) {
+    if (a.line.color == "" || a.lineWidth <= 0.0) return
+    slideInk(a.line, r, a.lineWidth) { base, shader ->
+        if (closed && a.pen.alignment == "in")
+            c
+                .withState { layer ->
+                    layer.clipPath(outline)
+                    drawStroke(layer, outline, a, base, shader, true)
+                }
+        else
+            drawStroke(c, outline, a, base, shader, false)
+    }
+}
+
+private fun drawStroke(
+    c: Canvas,
+    outline: Path,
+    a: PptxAppearance,
+    base: Paint,
+    shader: Shader?,
+    inset: Boolean
+) {
+    if (a.lineWidth <= 0.0) return
+    val width = deckClamp(a.lineWidth, 0.001, 10000.0)
+    val pen = a.pen
+    if (pen.pattern.size ==
+        0L &&
+        pen.start.kind ==
+        "none" &&
+        pen.end.kind ==
+        "none" &&
+        pen.compound ==
+        "sng"
+    ) {
+        c.drawPath(outline, pen.paint(base, if (inset) width * 2.0 else width), shader)
+        return
+    }
+    outline
+        .measure()
+        .use { m ->
+            if (m.length <= 0.0 || !m.length.isFinite()) return@use
+            val from = min(m.length, trimEnd(pen.start))
+            val to = max(0.0, m.length - trimEnd(pen.end))
+            var area = 0.0
+            if (inset) {
+                var prev = m.sample(0.0)!!.position
+                for (i in 1L..64L) {
+                    val pos = m.sample(m.length * i.toDouble() / 64.0)!!.position
+                    area += prev.x * pos.y - prev.y * pos.x
+                    prev = pos
+                }
+            }
+            val center = if (!inset) 0.0 else if (area >= 0.0) 0.5 else -0.5
+            fun track(offset: Double, weight: Double) {
+                strokeTrack(
+                    c,
+                    m,
+                    pen,
+                    base,
+                    width,
+                    (center + offset) * width,
+                    weight,
+                    from,
+                    to,
+                    shader
+                )
+            }
+            when (pen.compound) {
+                case "dbl" -> {
+                    track(-1.0 / 3.0, 1.0 / 3.0);
+                    track(1.0 / 3.0, 1.0 / 3.0)
+                }
+
+                case "thickThin" -> {
+                    track(-0.25, 0.5);
+                    track(0.375, 0.25)
+                }
+
+                case "thinThick" -> {
+                    track(-0.375, 0.25);
+                    track(0.25, 0.5)
+                }
+
+                case "tri" -> {
+                    track(-5.0 / 12.0, 1.0 / 6.0);
+                    track(0.0, 1.0 / 3.0);
+                    track(5.0 / 12.0, 1.0 / 6.0)
+                }
+
+                else -> track(0.0, 1.0)
+            }
+            marker(c, m, pen.start, true, base, width, shader)
+            marker(c, m, pen.end, false, base, width, shader)
+        }
+}

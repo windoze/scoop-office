@@ -1,9 +1,11 @@
 package scoop.office.app
 
 import scoop.collections.*
+import scoop.graphics.Point
 import scoop.office.pptx.*
 import scoop.office.editing.pptxCanEditLabel
 import scoop.text.*
+import scoop.platform.fs.*
 
 private fun members(items: Array<PptxShape>, out: ArrayList<PptxShape>) {
     for (s in items) {
@@ -23,10 +25,83 @@ internal class SlideInspector(private val doc: DeckSession) {
     private var templateId = 0L
     private var templateMember = 0L
     private var member = 0L
+    private var nodeIndex = -1L
+    val diagramNode: Long get() = nodeIndex
     private var cellShape = 0L
     private var row = 0L
     private var col = 0L
     private var masterNumber = false
+    private var gallery = false
+    private var section = ""
+    private var start = 0L
+    private val batch = 6L
+    private fun galleryKeys(): Array<String> {
+        val layouts = pptxSmartArtLayouts()
+        val keys = ArrayList<String>()
+        for (key in layouts)
+            if (pptxSmartArtLayoutCategory(key) == section) keys.add(key)
+        return keys.toArray()
+    }
+    private fun browse(item: PptxShape, action: String) {
+        if (action == "gallery") {
+            gallery = !gallery
+            val current = pptxSmartArtLayout(item)
+            section = pptxSmartArtLayoutCategory(current)
+            if (section == "自定义") section = pptxSmartArtLayoutCategory("process")
+            val keys = galleryKeys()
+            start = 0L
+            for (j in 0L..<keys.size)
+                if (keys[j] == current) start = j / batch * batch
+        } else if (action == "section") {
+            val groups = ArrayList<String>()
+            val seen = HashMap<String, Boolean>()
+            for (k in pptxSmartArtLayouts()) {
+                val group = pptxSmartArtLayoutCategory(k)
+                if (seen[group].isSome) continue
+                seen[group] = true
+                groups.add(group)
+            }
+            for (j in 0L..<groups.size)
+                if (groups[j] == section) {
+                    section = groups[(j + 1L) % groups.size]
+                    break
+                }
+            start = 0L
+        } else {
+            val size = galleryKeys().size
+            if (size == 0L) return
+            if (action == "nextPage")
+                start = if (start + batch >= size) 0L else start + batch
+            else
+                start = if (start == 0L) (size - 1L) / batch * batch else start - batch
+        }
+    }
+
+    private fun applyLayout(item: PptxShape, key: String): PptxShape {
+        if (key == pptxSmartArtLayout(item)) return item
+        return galleryLayout(item, key)
+    }
+
+    private fun galleryLayout(item: PptxShape, key: String): PptxShape {
+        // Only shipped catalog entries can address a local template. Imported
+        // documents always use their own part and cannot choose a file path.
+        val file = pptxSmartArtLayoutFile(key)
+        if (file != "") {
+            val root =
+                "/Applications/Microsoft PowerPoint.app/Contents/Frameworks/SmartArt.framework/Resources/lo/"
+            try {
+                val p = Path.fromString(root + file)
+                if (p.exists()) {
+                    val next = pptxWithSmartArtLayout(item, p.readAllBytes())
+                    if (pptxSmartArtLayout(next) == key) return next
+                }
+            } catch (_: Exception) {
+                // Use the built-in design if no compatible gallery is installed.
+            }
+        }
+        return pptxEditSmartArt(item, "layout", key)
+    }
+    var lineTools = false
     var command = ""
     var hint = ""
     private val templates: Array<PptxTemplate>
@@ -73,6 +148,30 @@ internal class SlideInspector(private val doc: DeckSession) {
 
     fun selectSlot(id: Long) {
         templateMember = id
+    }
+
+    fun selectNode(s: PptxShape, at: Point) {
+        nodeIndex = -1L
+        if (s.kind != "smartArt" || s.width <= 0.0 || s.height <= 0.0) return
+        val x = if (s.flipX) s.width - at.x else at.x
+        val y = if (s.flipY) s.height - at.y else at.y
+        val frame = s.viewport
+        val p = Point(frame.x + x * frame.width / s.width, frame.y + y * frame.height / s.height)
+        val visuals = pptxSmartArtShapes(s)
+        var i = visuals.size
+        while (i > 0L) {
+            i -= 1L
+            val visual = visuals[i]
+            if (visual.hidden || visual.kind == "line") continue
+            val local = shapeMatrix(visual).inverse()?.map(p) ?: continue
+            if (local.x < 0.0 || local.y < 0.0 || local.x > visual.width || local.y > visual.height)
+                continue
+            val index = pptxSmartArtNode(s, visual)
+            if (index >= 0L) {
+                nodeIndex = index
+                return
+            }
+        }
     }
 
     fun selectCell(s: PptxShape, x: Double, y: Double) {
@@ -128,6 +227,31 @@ internal class SlideInspector(private val doc: DeckSession) {
             }
         }
         when (tab) {
+            case 8L -> {
+                button("lines", "返回对象")
+                val shape = chart ?: return
+                if (doc.shape?.kind == Some("group")) button("nextMember", shortLabel(shape.name))
+                val a = pptxLineStyle(shape)
+                val p = a.pen
+                field("pen.stroke", "颜色")
+                button("pen.clear", "无线条")
+                field("pen.lineWidth", "粗细")
+                button("pen.lineDash", lineOption("lineDash", a.dash, false))
+                field("pen.custom", "自定义虚线")
+                button("pen.lineStart", "起点·" + lineOption("lineStart", p.start.kind, false))
+                button("pen.lineEnd", "终点·" + lineOption("lineEnd", p.end.kind, false))
+                field("pen.startSize", "起点尺寸")
+                field("pen.endSize", "终点尺寸")
+                button("pen.lineCap", lineOption("lineCap", p.cap, false))
+                button("pen.lineJoin", lineOption("lineJoin", p.join, false))
+                if (p.join == "miter") field("pen.lineMiter", "斜接限制")
+                button("pen.lineCompound", lineOption("lineCompound", p.compound, false))
+                button("pen.lineAlignment", if (p.alignment == "in") "内沿" else "居中")
+                field("pen.lineOpacity", "不透明度")
+                field("pen.lineGradient", "渐变")
+                field("pen.linePattern", "图案")
+            }
+
             case 9L -> {
                 val s = doc.shape ?: return
                 if (s.kind != "table") return
@@ -190,7 +314,26 @@ internal class SlideInspector(private val doc: DeckSession) {
             }
 
             case 11L -> {
+                if (gallery && chart?.kind == Some("smartArt")) {
+                    val current = pptxSmartArtLayout(chart!!)
+                    val keys = galleryKeys()
+                    button("smartArt.gallery", "返回图表")
+                    button("smartArt.section", section + " ›")
+                    if (keys.size > batch) button("smartArt.prevPage", "上一页")
+                    for (j in start..<keys.size) {
+                        if (j >= start + batch) break
+                        val key = keys[j]
+                        button(
+                            "smartArt.pick-" + key,
+                            shortLabel(pptxSmartArtLayoutName(key)),
+                            key == current
+                        )
+                    }
+                    if (keys.size > batch) button("smartArt.nextPage", "下一页")
+                    return
+                }
                 button("chart", "插入图表")
+                button("smartArt", "插入 SmartArt")
                 if (doc.shape?.kind == Some("group")) {
                     val item = child ?: return
                     button(
@@ -200,6 +343,16 @@ internal class SlideInspector(private val doc: DeckSession) {
                     geometry("child.", item)
                 }
                 val target = chart ?: return
+                if (target.kind == "smartArt") {
+                    field("smartArt.outline", "编辑层次")
+                    button(
+                        "smartArt.gallery",
+                        "布局 · " + shortLabel(pptxSmartArtLayoutName(pptxSmartArtLayout(target)))
+                    )
+                    button("smartArt.layout", "下一布局")
+                    button("smartArt.reverse", "反向")
+                    field("smartArt.color", "配色 RGB")
+                }
                 if (target.chart?.kind != None) {
                     field("chart.title", "图表标题")
                     field("chart.data", "编辑图表数据")
@@ -226,9 +379,72 @@ internal class SlideInspector(private val doc: DeckSession) {
             else -> Unit
         }
     }
+    private fun lineOption(name: String, current: String, advance: Boolean): String {
+        val source = when (name) {
+            case "lineDash" ->
+                "solid=实线 sysDash=短划线 sysDot=短点线 sysDashDot=短划点线 sysDashDotDot=短划双点线 dot=点线 dash=虚线 lgDash=长虚线 dashDot=划点线 lgDashDot=长划点线 lgDashDotDot=长划双点线"
+            case "lineJoin" -> "round=圆角连接 bevel=斜角连接 miter=尖角连接"
+            case "lineCap" -> "flat=平头 rnd=圆头 sq=方头"
+            case "lineCompound" -> "sng=单线 dbl=双线 thickThin=粗细线 thinThick=细粗线 tri=三线"
+            case "lineAlignment" -> "ctr=居中 in=内沿"
+            else -> "none=无 triangle=三角形 stealth=燕尾形 arrow=开放箭头 diamond=菱形 oval=椭圆形"
+        }
+        val entries = source.split(' ')
+        for (i in 0L..<entries.size)
+            if (entries[i].substringBefore('=') == current)
+                return if (advance)
+                    entries[(i + 1L) % entries.size].substringBefore('=')
+                else
+                    entries[i].substringAfter('=')
+        return if (advance) entries[0L].substringBefore('=') else "自定义线型"
+    }
+
+    private fun editPen(attr: String, value: String) {
+        val s = chart ?: return
+        val outer = doc.shape ?: return
+        val a = pptxLineStyle(s)
+        val p = a.pen
+        val setting = when (attr) {
+            case "lineCap" -> lineOption(attr, p.cap, true)
+            case "lineJoin" -> lineOption(attr, p.join, true)
+            case "lineStart" -> lineOption(attr, p.start.kind, true)
+            case "lineEnd" -> lineOption(attr, p.end.kind, true)
+            case "lineCompound" -> lineOption(attr, p.compound, true)
+            case "lineAlignment" -> lineOption(attr, p.alignment, true)
+            case "lineDash" -> lineOption(attr, a.dash, true)
+            case "custom" -> "custom:" + value
+            case "startSize" ->
+                (if (p.start.kind == "none") "triangle" else p.start.kind) + " " + value
+            case "endSize" -> (if (p.end.kind == "none") "triangle" else p.end.kind) + " " + value
+            case "clear" -> ""
+            else -> value
+        }
+        val key = when (attr) {
+            case "custom" -> "lineDash"
+            case "clear" -> "stroke"
+            case "startSize" -> "lineStart"
+            case "endSize" -> "lineEnd"
+            else -> attr
+        }
+        val next = pptxShapeProperty(s, key, setting)
+        doc
+            .updateShape(
+                if (outer.kind == "group") pptxGroupMember(outer, s.id) { _ -> next } else next
+            )
+    }
+
     fun begin(key: String): String {
         command = key
         hint = when (key) {
+            case "pen.lineWidth" -> "输入线宽，单位为磅"
+            case "pen.lineOpacity" -> "0 为全透明，1 为不透明"
+            case "pen.custom" -> "按线宽倍数填写线段和间隔，例如 8 3 1 3"
+            case "pen.linePattern" -> "图案 前景色 背景色，例如 diagCross 0088CC FFFFFF"
+            case "pen.lineGradient" -> "角度或 radial，后跟至少两个色值，例如 45 FF0000 FFD400"
+            case "pen.startSize" -> "起点宽度和长度，可选 sm、med、lg，例如 sm lg"
+            case "pen.endSize" -> "终点宽度和长度，可选 sm、med、lg，例如 lg med"
+            case "smartArt.outline" -> "每行一个节点，Tab 缩进，⌘/Ctrl + Enter 确认"
+            case "smartArt.color" -> "六位 RGB 色值，留空恢复默认"
             case "chart.data" -> "首行系列名，首列类别，Tab 分列，⌘/Ctrl + Enter 确认"
             case "cell.merge" -> "输入行数 × 列数，例如 2x3，按回车确认"
             else ->
@@ -241,6 +457,48 @@ internal class SlideInspector(private val doc: DeckSession) {
                 else
                     "按回车确认，Esc 取消"
         }
+        if (key.startsWith("pen.")) {
+            val a = pptxLineStyle(chart ?: return "")
+            val p = a.pen
+            return when (key.substringAfter('.')) {
+                case "stroke" -> a.ink.color
+                case "lineWidth" -> a.weight.toString()
+                case "lineOpacity" -> a.ink.opacity.toString()
+                case "lineMiter" -> p.miter.toString()
+                case "startSize" -> p.start.w + " " + p.start.len
+                case "endSize" -> p.end.w + " " + p.end.len
+
+                case "custom" -> {
+                    var result = ""
+                    for (v in p.pattern)
+                        result += (if (result == "") "" else " ") + v.toString()
+                    result
+                }
+
+                case "linePattern" -> {
+                    val h = a.ink.hatch ?: return ""
+                    h.preset + " " + a.ink.color + " " + h.background
+                }
+
+                case "lineGradient" -> {
+                    if (a.ink.stops.size == 0L) return ""
+                    var result = if (a.ink.radial) "radial" else a.ink.angle.toString()
+                    for (v in a.ink.stops)
+                        result += " " +
+                            v.color +
+                            "/" +
+                            v.offset.toString() +
+                            "/" +
+                            v.opacity.toString()
+                    result
+                }
+
+                else -> ""
+            }
+        }
+        if (key == "smartArt.text") return pptxSmartArtLabel(chart ?: return "", diagramNode)
+        if (key == "smartArt.outline") return chart?.text ?: ""
+        if (key == "smartArt.color") return pptxSmartArtColor(chart ?: return "")
         if (key == "chart.data") return pptxChartData(chart ?: return "")
         if (key == "chart.title") {
             val target = chart ?: return ""
@@ -298,7 +556,23 @@ internal class SlideInspector(private val doc: DeckSession) {
     fun execute(key: String, value: String = "") {
         if (!doc.editable || doc.count == 0L) return
         val attr = key.substringAfter('.')
+        if (key.startsWith("pen.")) {
+            editPen(attr, value)
+            return
+        }
         when (key) {
+            case "lines" -> lineTools = !lineTools
+            case "smartArt" ->
+                doc
+                    .add(
+                        pptxPlaceShape(
+                            doc.deck,
+                            galleryLayout(pptxNewSmartArt(), "process"),
+                            doc.deck.width / 2.0,
+                            doc.deck.height / 2.0
+                        ),
+                        "插入 SmartArt"
+                    )
             case "chart" ->
                 doc
                     .add(
@@ -347,6 +621,52 @@ internal class SlideInspector(private val doc: DeckSession) {
                         else -> value
                     }
                     doc.updateShape(pptxTableCommand(s, row, col, attr, setting, rows, columns))
+                } else if (key.startsWith("smartArt.")) {
+                    val item = chart ?: return
+                    val outer = doc.shape ?: return
+                    var setting = value
+                    if (attr ==
+                        "gallery" ||
+                        attr ==
+                        "section" ||
+                        attr ==
+                        "prevPage" ||
+                        attr ==
+                        "nextPage"
+                    ) {
+                        browse(item, attr)
+                        return
+                    }
+                    if (attr == "layout") {
+                        val layouts = pptxSmartArtLayouts()
+                        setting = layouts[0L]
+                        for (i in 0L..<layouts.size)
+                            if (layouts[i] == pptxSmartArtLayout(item))
+                                setting = layouts[(i + 1L) % layouts.size]
+                    }
+                    if (attr ==
+                        "after" ||
+                        attr ==
+                        "before" ||
+                        attr ==
+                        "child" ||
+                        attr ==
+                        "assistant"
+                    )
+                        setting = if (attr == "assistant") "助理" else "新节点"
+                    val next = if (attr == "layout")
+                        applyLayout(item, setting)
+                    else if (attr.startsWith("pick-"))
+                        applyLayout(item, attr.substringAfter("pick-"))
+                    else
+                        pptxEditSmartArt(item, attr, setting, diagramNode)
+                    doc
+                        .updateShape(
+                            if (outer.kind == "group")
+                                pptxGroupMember(outer, item.id) { _ -> next }
+                            else
+                                next
+                        )
                 } else if (key.startsWith("chart.")) {
                     val shape = chart ?: return
                     val data = shape.chart ?: return

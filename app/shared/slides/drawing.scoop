@@ -1,0 +1,364 @@
+package scoop.office.app
+
+import scoop.graphics.*
+import scoop.math.*
+import scoop.office.pptx.*
+import scoop.text.*
+
+private val degree = 0.017453292519943295
+
+internal fun slidePaint(
+    b: PptxBrush,
+    r: Rect,
+    stroke: Double = -1.0,
+    officeRamp: Boolean = false
+): Paint {
+    val mode = if (stroke >= 0.0) PaintingStyle.Stroke else PaintingStyle.Fill
+    val weight = if (stroke >= 0.0) stroke else 1.0
+    if (b.stops.size < 2L) return Paint(deckColor(b.color).withAlpha(b.opacity), mode, weight)
+    val stops = ArrayList<GradientStop>()
+    // Office's two-colour full-span ramp eases out of its first colour.
+    // Approximate it with short linear segments. Explicit intermediate
+    // positions, transparent stops and pen gradients keep their own ramp.
+    if (officeRamp && b.stops.size == 2L && !b.radial && stroke < 0.0) {
+        val start = b.stops[0L]
+        val end = b.stops[1L]
+        if (start.offset == 0.0 && end.offset == 1.0 && start.opacity == 1.0 && end.opacity == 1.0
+        ) {
+            val left = start.color.toIntOrNone(16) ?: 0
+            val right = end.color.toIntOrNone(16) ?: 0
+            fun channel(div: Int, t: Double): Double {
+                val a = ((left / div) and 255).toDouble()
+                val z = ((right / div) and 255).toDouble()
+                return (a + (z - a) * t) / 255.0
+            }
+            for (i in 0L..<12L) {
+                val pos = i.toDouble() / 12.0
+                val t = pos * pos * (1.1 - 0.1 * pos)
+                val rgb = Color(channel(65536, t), channel(256, t), channel(1, t))
+                stops.add(GradientStop(pos, rgb))
+            }
+        }
+    }
+    for (i in 0L..<b.stops.size) {
+        if (i == 0L && stops.size > 0L) continue
+        val s = b.stops[i]
+        // Avoid a coloured fringe from interpolating an invisible endpoint.
+        val rgb = if (s.opacity > 0.0)
+            s.color
+        else if (i == 0L)
+            b.stops[1L].color
+        else if (i + 1L == b.stops.size) b.stops[i - 1L].color else s.color
+        stops.add(GradientStop(s.offset, deckColor(rgb).withAlpha(s.opacity)))
+    }
+    val x = r.x + r.width * 0.5
+    val y = r.y + r.height * 0.5
+    // A scaled gradient is defined in the unit square. Its colour ramp is
+    // normal to the bands, so use the inverse scale, up to a common factor.
+    // A straight horizontal or vertical line has no second axis to scale.
+    val scaled = b.scaled && r.width > 0.000001 && r.height > 0.000001
+    val dx = cos(b.angle * degree) * (if (scaled) r.height else 1.0)
+    val dy = sin(b.angle * degree) * (if (scaled) r.width else 1.0)
+    val k = max(0.001, abs(dx) * r.width + abs(dy) * r.height) * 0.5 / (dx * dx + dy * dy)
+    val g = if (b.radial)
+        Gradient.radial(Point(x, y), max(r.width, r.height) * 0.5, stops)
+    else
+        Gradient.linear(Point(x - dx * k, y - dy * k), Point(x + dx * k, y + dy * k), stops)
+    return Paint(Color.White, mode, weight, gradient = Some(g))
+}
+
+private fun slideOutline(a: PptxAppearance, rect: Rect): Path {
+    val w = rect.width
+    val h = rect.height
+    val side = min(w, h)
+    val adjust = deckClamp((a.adjustment ?: 16667.0) * 0.00001, 0.0, 0.5)
+    val radius = side * adjust
+    val corner = Size(radius, radius)
+    val tip = if (a.geometry == "trapezoid" || a.geometry == "chevron" || a.geometry == "homePlate")
+        deckClamp(
+            side * (a.adjustment ?: if (a.geometry == "trapezoid") 25000.0 else 50000.0) * 0.00001,
+            0.0,
+            w * 0.5
+        )
+    else
+        min(w * 0.5, side * (if (a.adjustment == None) 0.25 else adjust))
+    val verticalHead = deckClamp(side * (a.adjustment2 ?: 50000.0) * 0.00001, 0.0, h)
+    val sideInset = w * 0.5 * (1.0 - deckClamp((a.adjustment ?: 50000.0) * 0.00001, 0.0, 1.0))
+    val head = deckClamp(side * (a.adjustment2 ?: 50000.0) * 0.00001, 0.0, w)
+    val inset = h * 0.5 * (1.0 - deckClamp((a.adjustment ?: 50000.0) * 0.00001, 0.0, 1.0))
+    return path(FillRule.EvenOdd) {
+        when (a.geometry) {
+            case "ellipse" -> addOval(rect)
+
+            case "donut" -> {
+                addOval(rect)
+                addOval(Rect(tip, tip, w - 2.0 * tip, h - 2.0 * tip))
+            }
+
+            case "arc" -> {
+                // DrawingML denotes a ray from the center. The path API
+                // instead takes the ellipse parameter, in radians.
+                fun angle(d: Double): Double = atan2(w * sin(d * degree), h * cos(d * degree))
+                val from = angle(a.start)
+                val sweep = angle(a.end) - from
+                arcTo(
+                    rect,
+                    from,
+                    if (sweep > 0.00000001) sweep else sweep + 6.283185307179586,
+                    true
+                )
+            }
+
+            case "roundRect" -> addRoundRect(rect, radius, radius)
+            case "round1Rect" -> addRoundRect(rect, CornerRadii(topRight = corner))
+            case "round2SameRect" -> addRoundRect(rect, CornerRadii(corner, corner))
+
+            case "star5" -> {
+                for (i in 0..<10) {
+                    val angle = (-90.0 + i.toDouble() * 36.0) * degree
+                    val k = if (i % 2 == 0)
+                        1.0
+                    else if (a.adjustment == None) 0.381966 else adjust * 2.0
+                    val p = Point(
+                        w * (0.5 + k * cos(angle) * 0.525731),
+                        h * (1.0 + k * sin(angle)) * 0.552786
+                    )
+                    if (i == 0) moveTo(p) else lineTo(p)
+                }
+                closeContour()
+            }
+
+            case "rightBracket" -> {
+                moveTo(Point(0.0, 0.0))
+                quadraticTo(Point(w, 0.0), Point(w, tip))
+                lineTo(Point(w, h - tip))
+                quadraticTo(Point(w, h), Point(0.0, h))
+            }
+
+            case "rightBrace" -> {
+                moveTo(Point(0.0, 0.0))
+                quadraticTo(Point(w * 0.5, 0.0), Point(w * 0.5, tip))
+                lineTo(Point(w * 0.5, h * 0.5 - tip))
+                quadraticTo(Point(w * 0.5, h * 0.5), Point(w, h * 0.5))
+                quadraticTo(Point(w * 0.5, h * 0.5), Point(w * 0.5, h * 0.5 + tip))
+                lineTo(Point(w * 0.5, h - tip))
+                quadraticTo(Point(w * 0.5, h), Point(0.0, h))
+            }
+
+            else -> {
+                val pts: Array<Point> = when (a.geometry) {
+                    case "trapezoid" ->
+                        [Point(tip, 0.0), Point(w - tip, 0.0), Point(w, h), Point(0.0, h)]
+                    case "triangle" -> [Point(w * 0.5, 0.0), Point(w, h), Point(0.0, h)]
+                    case "diamond" ->
+                        [
+                            Point(w * 0.5, 0.0),
+                            Point(w, h * 0.5),
+                            Point(w * 0.5, h),
+                            Point(0.0, h * 0.5)
+                        ]
+                    case "diagStripe" ->
+                        [Point(0.0, h * 0.5), Point(w * 0.5, 0.0), Point(w, 0.0), Point(0.0, h)]
+                    case "snip2DiagRect" ->
+                        [
+                            Point(radius, 0.0),
+                            Point(w, 0.0),
+                            Point(w, h - radius),
+                            Point(w - radius, h),
+                            Point(0.0, h),
+                            Point(0.0, radius)
+                        ]
+                    case "parallelogram" ->
+                        [Point(tip, 0.0), Point(w, 0.0), Point(w - tip, h), Point(0.0, h)]
+                    case "hexagon" ->
+                        [
+                            Point(tip, 0.0),
+                            Point(w - tip, 0.0),
+                            Point(w, h * 0.5),
+                            Point(w - tip, h),
+                            Point(tip, h),
+                            Point(0.0, h * 0.5)
+                        ]
+                    case "homePlate" ->
+                        [
+                            Point(0.0, 0.0),
+                            Point(w - tip, 0.0),
+                            Point(w, h * 0.5),
+                            Point(w - tip, h),
+                            Point(0.0, h)
+                        ]
+                    case "chevron" ->
+                        [
+                            Point(0.0, 0.0),
+                            Point(w - tip, 0.0),
+                            Point(w, h * 0.5),
+                            Point(w - tip, h),
+                            Point(0.0, h),
+                            Point(tip, h * 0.5)
+                        ]
+                    case "rightArrow" ->
+                        [
+                            Point(0.0, inset),
+                            Point(w - head, inset),
+                            Point(w - head, 0.0),
+                            Point(w, h * 0.5),
+                            Point(w - head, h),
+                            Point(w - head, h - inset),
+                            Point(0.0, h - inset)
+                        ]
+                    case "downArrow" ->
+                        [
+                            Point(sideInset, 0.0),
+                            Point(w - sideInset, 0.0),
+                            Point(w - sideInset, h - verticalHead),
+                            Point(w, h - verticalHead),
+                            Point(w * 0.5, h),
+                            Point(0.0, h - verticalHead),
+                            Point(sideInset, h - verticalHead)
+                        ]
+                    case "upArrow" ->
+                        [
+                            Point(sideInset, h),
+                            Point(w - sideInset, h),
+                            Point(w - sideInset, verticalHead),
+                            Point(w, verticalHead),
+                            Point(w * 0.5, 0.0),
+                            Point(0.0, verticalHead),
+                            Point(sideInset, verticalHead)
+                        ]
+                    else -> []
+                }
+                if (pts.size == 0L)
+                    addRect(rect)
+                else {
+                    moveTo(pts[0L])
+                    for (i in 1L..<pts.size)
+                        lineTo(pts[i])
+                    closeContour()
+                }
+            }
+        }
+    }
+}
+
+/** Clip the original, uncropped image to the shape. Negative crop values
+ * intentionally add transparent space instead of stretching edge pixels. */
+internal fun slideImageRect(r: Rect, crop: PptxCrop, frame: PptxCrop): Rect? {
+    val sx = 1.0 - crop.left - crop.right
+    val sy = 1.0 - crop.top - crop.bottom
+    if (sx <= 0.000001 || sy <= 0.000001) return None
+    val width = r.width * (1.0 - frame.left - frame.right) / sx
+    val height = r.height * (1.0 - frame.top - frame.bottom) / sy
+    if (width <= 0.0 || height <= 0.0) return None
+    return Some(
+        Rect(
+            r.x + r.width * frame.left - width * crop.left,
+            r.y + r.height * frame.top - height * crop.top,
+            width,
+            height
+        )
+    )
+}
+
+private fun slideContour(
+    c: Canvas,
+    shape: PptxShape,
+    a: PptxAppearance,
+    r: Rect,
+    outline: Path,
+    fill: Boolean,
+    stroke: Boolean,
+    closed: Boolean = true
+): Boolean {
+    val picture = shape.kind == "picture" || shape.kind == "object" || shape.embedded?.kind != None
+    val shadow = a.shadow
+    if (shadow != None && fill && (a.fill.color != "" || a.image.size != 0L || picture)) {
+        val s = shadow!!
+        val sigma = deckClamp(s.blur * 0.5, 0.0, 96.0)
+        c
+            .withState { layer ->
+                layer
+                    .translate(
+                        s.distance * cos(s.angle * degree),
+                        s.distance * sin(s.angle * degree)
+                    )
+                val anchor = s.alignment
+                val x = if (anchor.endsWith("l"))
+                    0.0
+                else if (anchor.endsWith("r") && anchor != "ctr") r.width else r.width * 0.5
+                val y = if (anchor.startsWith("t"))
+                    0.0
+                else if (anchor.startsWith("b")) r.height else r.height * 0.5
+                val sx = deckClamp(s.scaleX, -10.0, 10.0)
+                val sy = deckClamp(s.scaleY, -10.0, 10.0)
+                layer.translate(x * (1.0 - sx), y * (1.0 - sy))
+                layer.scale(sx, sy)
+                val paint = Paint(deckColor(s.color).withAlpha(s.opacity))
+                if (sigma > 0.0)
+                    ImageFilter
+                        .blur(sigma, sigma)
+                        .use { f ->
+                            layer.saveLayer(filter = Some(f), bounds = Some(r))
+                            layer.drawPath(outline, paint)
+                            layer.restore()
+                        }
+                else
+                    layer.drawPath(outline, paint)
+            }
+    }
+    if (fill && a.fill.color != "")
+        slideInk(a.fill, r, -1.0) { paint, shader -> c.drawPath(outline, paint, shader) }
+    var loaded = false
+    if (fill && (picture || a.image.size > 0L)) {
+        val source = if (picture) shape else shape.{image: a.image}
+        val destination = slideImageRect(r, a.crop, a.frame)
+        if (destination != None)
+            loaded = c
+                .withState { layer ->
+                    layer.clipPath(outline)
+                    artImage(layer, source, destination!!, a.imageOpacity, a.imageEffect)
+                }
+    }
+    if (stroke && a.line.color != "" && a.lineWidth > 0.0)
+        slideStroke(c, outline, a, r, closed && a.geometry != "arc")
+    return loaded
+}
+
+internal fun slideGeometry(c: Canvas, shape: PptxShape, a: PptxAppearance, r: Rect): Boolean {
+    val w = r.width
+    val h = r.height
+    c.translate(if (shape.flipX) w else 0.0, if (shape.flipY) h else 0.0)
+    c.scale(if (shape.flipX) -1.0 else 1.0, if (shape.flipY) -1.0 else 1.0)
+    if (shape.kind == "line" || shape.kind == "straightConnector1" || shape.kind == "lineInv") {
+        if (a.line.color == "" && shape.source.isSome) return true
+        val inverse = shape.kind == "lineInv"
+        path {
+            moveTo(Point(0.0, if (inverse) shape.height else 0.0))
+            lineTo(Point(shape.width, if (inverse) 0.0 else shape.height))
+        }
+            .use { line -> slideStroke(c, line, a, r) }
+        return true
+    }
+    val paths = pptxShapePaths(shape)
+    if (paths.size == 0L)
+        return slideOutline(a, r)
+            .use { outline -> slideContour(c, shape, a, r, outline, a.geometry != "arc", true) }
+    var loaded = false
+    for (part in paths) {
+        val ok = officePath(part.data, w / part.width, h / part.height)
+            .use { outline ->
+                slideContour(
+                    c,
+                    shape,
+                    a,
+                    r,
+                    outline,
+                    part.fill,
+                    part.stroke,
+                    part.data.endsWith("Z")
+                )
+            }
+        loaded = loaded || ok
+    }
+    return loaded
+}

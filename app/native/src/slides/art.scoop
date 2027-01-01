@@ -34,8 +34,10 @@ private fun dissolveClip(frame: Canvas, rect: Rect, progress: Double) {
  * when shortening again within the same editing session. */
 internal fun fitLabel(fonts: FontCollection, shape: PptxShape, original: Double): PptxShape {
     if (shape.kind == "table" || shape.width < 12.0 || shape.height < 8.0) return shape
-    val w = shape.width - 10.0
-    val h = shape.height - 6.0
+    val pad = slideTextInsets(shape)
+    val w = shape.width - pad[0L] - pad[2L]
+    val h = shape.height - pad[1L] - pad[3L]
+    if (w <= 0.0 || h <= 0.0) return shape
     val start = deckClamp(original, 1.0, 1000.0)
     val fits: (Double) -> Boolean = { size ->
         Paragraph(fonts, shape.text, deckTextStyle(shape.font.{size: size}))
@@ -98,7 +100,7 @@ private struct SlideRecording(
 
 /** Reuse one recording for the large page and its visible thumbnail. Cache only
  * visited pages. Gesture previews never mutate a retained page or the model. */
-internal class SlideArtwork(private val fonts: FontCollection) : Closeable {
+internal class SlideArtwork(var fonts: FontCollection) : Closeable {
     private val drawings = LinkedHashMap<Long, SlideRecording>()
     fun clear() {
         while (drawings.size > 0L)

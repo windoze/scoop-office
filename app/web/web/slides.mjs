@@ -1,5 +1,5 @@
 import { commandHint } from "./shortcuts.mjs";
-import { prepareDeck, allocate, styles, layouts, layoutSlots, coverDeck, planSlides, placeShape, withImportedMedia } from "./presentation.mjs";
+import { prepareDeck, allocate, styles, layouts, layoutSlots, diagramLayouts, coverDeck, planSlides, placeShape, withImportedMedia } from "./presentation.mjs";
 import { chartSvg, chartKinds } from "./charts.mjs";
 import { player } from "./slide-player.mjs";
 import { fontPicker, syncFont, fontCSS } from "./type-controls.mjs";
@@ -133,12 +133,27 @@ function layoutPreview(kind) {
   return preview;
 }
 
+let slideMeasure;
 function paintFont(node, font) {
+  const size = clamp((font.size || 18) * (font.baseline ? 2/3 : 1),1,1000);
+  const yaHei = font.font === "微软雅黑" || font.font === "Microsoft YaHei";
   Object.assign(node.style, {
-    fontFamily:fontCSS(font.font || "Arial"), fontSize:clamp(font.size || 18,1,1000) + "px",
+    fontFamily:yaHei ? '"Microsoft YaHei", '+fontCSS("Helvetica Neue") : fontCSS(font.font || "Arial"),
+    fontSize:size + "px",
     color:color(font.color,"#202124"),fontWeight:font.bold ? 700 : 400,fontStyle:font.italic ? "italic" : "normal",
+    letterSpacing:font.spacing ? font.spacing+"px" : "normal",
     textDecoration:font.underline ? "underline" : "none"
   });
+  // Keep padding spaces at the same advance as the slide print renderer.
+  if (yaHei && node.textContent.includes(" ")) {
+    slideMeasure ??= document.createElement("canvas").getContext("2d");
+    if (slideMeasure) {
+      const style = node.style;
+      slideMeasure.font = [style.fontStyle,style.fontWeight,style.fontSize,style.fontFamily].join(" ");
+      const advance = Math.round(size * (font.bold ? 610 : 606) / 2048 * 8) / 8;
+      style.wordSpacing = (advance - slideMeasure.measureText(" ").width) + "px";
+    }
+  }
 }
 
 function richText(node, paragraphs, text) {
@@ -146,17 +161,283 @@ function richText(node, paragraphs, text) {
   for (const p of paragraphs) {
     const line = el("div","sl-run-line");
     line.style.textAlign = p.align;
-    line.style.paddingLeft = clamp(p.level,0,8)+"em";
+    const layout = p.layout || {};
+    if (layout.hangingPunct) line.style.hangingPunctuation = "allow-end";
+    const size = p.runs[0]?.style.size || 18;
+    const left = layout.left ?? clamp(p.level,0,8)*size;
+    const start = left + (layout.indent || 0);
+    const tab = !p.bullet && p.runs[0]?.text.startsWith("\t") && layout.firstTab > start;
+    const spacing = (s, em) => (s?.value || 0) * (s?.relative ? 1.2*em : 1);
+    Object.assign(line.style, {
+      paddingLeft:left+"px",paddingRight:(layout.right || 0)+"px",
+      textIndent:((tab ? layout.firstTab : start) - left)+"px",
+      paddingTop:spacing(layout.before,size)+"px",
+      paddingBottom:spacing(layout.after,p.runs.at(-1)?.style.size || size)+"px",
+    });
+    const leading = layout.line?.value > 0 && (layout.line.relative
+      ? String(1.2*layout.line.value) : layout.line.value+"px");
+    const uniform = leading && !p.bullet && p.runs.every(r=>r.style.size === size && !r.style.baseline);
+    if (leading) {
+      // Use the actual runs for each line's height. A fixed-height parent
+      // would add its own descent below the baseline even at zero font size.
+      line.style.fontSize = p.bullet ? size+"px" : "0px";
+      line.style.minHeight = "0";
+      line.style.lineHeight = p.bullet ? leading : "0";
+      if (!p.bullet && p.runs.every(r => !r.text)) line.style.height = spacing(layout.line,size)+"px";
+    }
     if (p.bullet) line.append(document.createTextNode(p.bullet+" "));
     for (const r of p.runs) {
-      const run = el("span","",r.text);
+      const run = el("span","",tab && r === p.runs[0] ? r.text.slice(1) : r.text);
       paintFont(run,r.style);
+      if (leading) run.style.lineHeight = leading;
+      // Mixed Latin and CJK fallback fonts need not share ascent/descent.
+      // Keep equal-sized runs within one line box even when fonts differ.
+      if (uniform) run.style.verticalAlign = "middle";
       if (r.hyperlink) run.title = r.hyperlink;
       line.append(run);
     }
     node.append(line);
   }
   return true;
+}
+
+const shapeNS = "http://www.w3.org/2000/svg";
+const lineKinds = ["line","lineInv","straightConnector1"];
+let nextMarker = 0;
+
+function slideElement(name, values) {
+  const node = document.createElementNS(shapeNS,name);
+  for (const [key,value] of Object.entries(values)) node.setAttribute(key,String(value));
+  return node;
+}
+
+function lineEnd(svg, endpoint, which, ink, weight) {
+  const id = "sl-marker-" + (++nextMarker);
+  const marker = slideElement("marker",{id,markerUnits:"userSpaceOnUse",overflow:"visible",
+    orient:which === "start" ? "auto-start-reverse" : "auto",refX:0,refY:0});
+  const w = endpoint.length, h = endpoint.width / 2;
+  if (endpoint.kind === "oval") {
+    marker.append(slideElement("ellipse",{cx:0,cy:0,rx:w/2,ry:h,fill:ink}));
+  } else {
+    const d = endpoint.kind === "diamond" ? 'M'+w/2+',0 L0,'+h+' L'+(-w/2)+',0 L0,'+(-h)+' Z'
+      : 'M'+(-w)+','+(-h)+' L0,0 L'+(-w)+','+h + (endpoint.kind === "stealth" ? ' L'+(-w*.63)+',0 Z' : '');
+    const style = endpoint.kind === "arrow" ?
+      {fill:"none",stroke:ink,"stroke-width":weight,"stroke-linejoin":"round","stroke-linecap":"round"} : {fill:ink};
+    marker.append(slideElement("path",{d,...style}));
+  }
+  svg.append(marker);
+  return "url(#"+id+")";
+}
+
+// Elliptical guide angles in DrawingML refer to rays rather than parameters.
+export function slideArc(width,height,from,to) {
+  const x=width/2, y=height/2;
+  const polar = a => Math.atan2(x*Math.sin(a*Math.PI/180),y*Math.cos(a*Math.PI/180));
+  const at = a => [x+x*Math.cos(a),y+y*Math.sin(a)].join(",");
+  const a=polar(from), b=polar(to), sweep=(b-a+2*Math.PI)%(2*Math.PI);
+  const segment = " A"+x+","+y+" 0 ";
+  return "M"+at(a) + (sweep < 1e-8 ? segment+"0 1 "+at(a+Math.PI)+segment+"0 1 "+at(a)
+    : segment+(sweep>Math.PI ? "1" : "0")+" 1 "+at(b));
+}
+
+const patternLabels = {
+  ...Object.fromEntries([5,10,20,25,30,40,50,60,70,75,80,90].map(k=>["pct"+k,k+"%"])),
+  horz:"横线",vert:"竖线",ltHorz:"浅横线",ltVert:"浅竖线",dkHorz:"深横线",dkVert:"深竖线",narHorz:"窄横线",narVert:"窄竖线",
+  dashHorz:"横虚线",dashVert:"竖虚线",cross:"交叉",dnDiag:"下斜线",upDiag:"上斜线",ltDnDiag:"浅下斜线",ltUpDiag:"浅上斜线",
+  dkDnDiag:"深下斜线",dkUpDiag:"深上斜线",wdDnDiag:"宽下斜线",wdUpDiag:"宽上斜线",dashDnDiag:"下斜虚线",dashUpDiag:"上斜虚线",
+  diagCross:"斜向交叉",smCheck:"小棋盘",lgCheck:"大棋盘",smGrid:"小网格",lgGrid:"大网格",dotGrid:"点状网格",
+  smConfetti:"小纸屑",lgConfetti:"大纸屑",horzBrick:"水平砖块",diagBrick:"斜砖块",solidDmnd:"实心菱形",openDmnd:"空心菱形",
+  dotDmnd:"点状菱形",plaid:"格子",sphere:"球体",weave:"编织",divot:"草皮",shingle:"瓦片",wave:"波浪",trellis:"棚架",zigZag:"锯齿",
+};
+const dashPresets = {
+  solid:[],sysDash:[3,1],sysDot:[1,1],sysDashDot:[3,1,1,1],sysDashDotDot:[3,1,1,1,1,1],
+  dot:[1,3],dash:[4,3],lgDash:[8,3],dashDot:[4,3,1,3],lgDashDot:[8,3,1,3],lgDashDotDot:[8,3,1,3,1,3],
+};
+
+export function slideLineStyle(item, fields) {
+  const pen={width:1,cap:"flat",join:"round",dash:"solid",miter:4,opacity:1,compound:"sng",alignment:"ctr",
+    ...(item.lineStyle || item.pen),...fields};
+  if (pen.dash !== "custom") pen.pattern=dashPresets[pen.dash] || [];
+  for (const k of ["start","end"]) {
+    const e=pen[k];
+    if(!e || e.kind==="none") { delete pen[k]; continue; }
+    const unit=Math.max(2,pen.width);
+    const size=k=>unit*({sm:2,med:3,lg:5}[k]||3);
+    pen[k]={...e,width:size(e.w),length:size(e.len)};
+  }
+  if ("opacity" in fields && pen.stops) pen.stops=pen.stops.map(s=>({...s,opacity:pen.opacity}));
+  if ("opacity" in fields && pen.hatch) pen.backgroundOpacity=pen.opacity;
+  return pen;
+}
+
+function lineBrush(svg,pen,ink,w,h) {
+  const id = "sl-ink-"+(++nextMarker);
+  if(pen.stops?.length>=2) {
+    const angle=pen.angle*Math.PI/180;
+    // Transform the normal of each colour band by the inverse scale.
+    const scaled=pen.scaled && w>1e-6 && h>1e-6;
+    const dx=Math.cos(angle)*(scaled?h:1), dy=Math.sin(angle)*(scaled?w:1);
+    const k=Math.max(.001,Math.abs(dx)*w+Math.abs(dy)*h)/(2*(dx*dx+dy*dy));
+    const attrs=pen.radial?{cx:w/2,cy:h/2,r:Math.max(w,h)/2}:{x1:w/2-dx*k,y1:h/2-dy*k,x2:w/2+dx*k,y2:h/2+dy*k};
+    const gradient=slideElement(pen.radial?"radialGradient":"linearGradient",{id,gradientUnits:"userSpaceOnUse",...attrs});
+    for(const s of pen.stops) gradient.append(slideElement("stop",{offset:s.position,"stop-color":color(s.color),"stop-opacity":s.opacity}));
+    svg.append(gradient);
+  } else if (pen.hatch && pen.tile) {
+    const tile=slideElement("pattern",{id,patternUnits:"userSpaceOnUse",width:12,height:12,viewBox:"0 0 16 16"});
+    tile.append(slideElement("rect",{width:16,height:16,fill:color(pen.background),"fill-opacity":pen.backgroundOpacity}),
+      slideElement("path",{d:pen.tile,fill:ink,"fill-opacity":pen.opacity}));
+    svg.append(tile);
+  } else return ink;
+  return "url(#"+id+")";
+}
+
+// Offset tracks use distance along the untransformed shape. In particular,
+// a gap stays transparent over images, text and other lines.
+const tracks = {
+  dbl:[[-1/3,1/3],[1/3,1/3]],thickThin:[[-.25,.5],[.375,.25]],
+  thinThick:[[-.375,.25],[.25,.5]],tri:[[-5/12,1/6],[0,1/3],[5/12,1/6]],
+};
+function shiftedPath(node,offset) {
+  if(!offset || !node.getTotalLength) return node.cloneNode(false);
+  const val=k=>Number(node.getAttribute(k));
+  if (node.localName==="line") {
+    const dx=val("x2")-val("x1"),dy=val("y2")-val("y1"),distance=Math.hypot(dx,dy)||1;
+    const line=node.cloneNode(false);
+    line.setAttribute("transform","translate("+(-dy*offset/distance)+" "+dx*offset/distance+")");
+    return line;
+  }
+  if (node.localName==="rect") {
+    return slideElement("rect",{x:offset,y:offset,width:Math.max(0,val("width")-2*offset),
+      height:Math.max(0,val("height")-2*offset),rx:val("rx")?Math.max(0,val("rx")-offset):0});
+  }
+  if (node.localName==="ellipse") {
+    return slideElement("ellipse",{cx:val("cx"),cy:val("cy"),rx:Math.max(0,val("rx")-offset),ry:Math.max(0,val("ry")-offset)});
+  }
+  // Browsers cannot measure all detached SVGGeometryElements. Measure an
+  // unstyled clone without adding the actual canvas or a slide to the DOM.
+  const frame=slideElement("svg",{width:1,height:1,"aria-hidden":"true"});
+  Object.assign(frame.style,{position:"fixed",left:"-2px",top:"-2px",visibility:"hidden",pointerEvents:"none"});
+  const path=node.cloneNode(false);
+  frame.append(path);
+  document.body.append(frame);
+  try {
+    const length=path.getTotalLength(),count=Math.min(10000,Math.max(1,Math.ceil(length)));
+    const points=[];
+    if(path.localName==="polygon") {
+      for(const point of path.points) points.push(point);
+      if (points.length) points.push(points[0]);
+    } else {
+      for(let i=0;i<=count;i++){
+        const p=path.getPointAtLength(length*i/count),a=points.at(-2),b=points.at(-1);
+        if(a && Math.abs((b.x-a.x)*(p.y-b.y)-(b.y-a.y)*(p.x-b.x))<1e-4 &&
+          (b.x-a.x)*(p.x-b.x)+(b.y-a.y)*(p.y-b.y)>0) points.pop();
+        points.push(p);
+      }
+    }
+    const n=points.length-1;
+    if(n<1)return node.cloneNode(false);
+    const loop=Math.hypot(points[0].x-points[n].x,points[0].y-points[n].y)<.001;
+    const tangent=(a,b)=>{
+      const dx=b.x-a.x,dy=b.y-a.y,k=Math.hypot(dx,dy)||1;
+      return [dx/k,dy/k];
+    };
+    const data=points.map((p,i)=>{
+      if(loop&&i===n) return "Z";
+      const [a,b]=i?tangent(points[i-1],p):loop?tangent(points[n-1],p):tangent(p,points[1]);
+      const [c,d]=i===n?[a,b]:tangent(p,points[i+1]);
+      const factor=offset/Math.max(.125,1+a*c+b*d);
+      return (i?"L":"M")+(p.x-(b+d)*factor)+","+(p.y+(a+c)*factor);
+    });
+    return slideElement("path",{d:data.join("")});
+  } finally {
+    frame.remove();
+  }
+}
+
+function slidePaths(item) {
+  const w=item.width, h=item.height, pen=item.lineStyle || item.pen || {}, weight=pen.width ?? 1;
+  const svg = slideElement("svg",{width:Math.max(1,w),height:Math.max(1,h)});
+  Object.assign(svg.style,{position:"absolute",inset:"0",overflow:"visible",pointerEvents:"none",
+    transform:"scale("+(item.flipX?-1:1)+","+(item.flipY?-1:1)+")"});
+  const ink = lineBrush(svg,pen,color(item.stroke,"#536a6f"),w,h);
+  function stroke(node,closed) {
+    if (weight<=0) return;
+    const group = slideElement("g",{fill:"none",opacity:pen.stops||pen.hatch?1:pen.opacity ?? 1});
+    const inner = closed && pen.alignment==="in";
+    const parts=tracks[pen.compound] || [[0,1]];
+    if (inner) {
+      const id="sl-clip-"+(++nextMarker);
+      const clip=slideElement("clipPath",{id});
+      const contour=node.cloneNode(false);
+      contour.setAttribute("fill","black");
+      clip.append(contour);
+      svg.append(clip);
+      group.setAttribute("clip-path","url(#"+id+")");
+    }
+    for(const [d,f] of parts) {
+      const path=shiftedPath(node,(d+(inner && parts.length>1 ? .5 : 0))*weight);
+      path.setAttribute("fill","none");
+      path.setAttribute("stroke",ink);
+      path.setAttribute("stroke-width",weight*f*(inner&&parts.length===1?2:1));
+      path.setAttribute("stroke-linecap",pen.cap==="rnd"?"round":pen.cap==="sq"?"square":"butt");
+      path.setAttribute("stroke-linejoin",pen.join || "round");
+      path.setAttribute("stroke-miterlimit",Math.max(1,pen.miter || 4));
+      if(pen.pattern?.length) {
+        const pad=pen.cap==="rnd"||pen.cap==="sq"?f:0;
+        path.setAttribute("stroke-dasharray",pen.pattern.map((x,i)=>Math.max(.0001,x+(i%2?pad:-pad))*weight).join(" "));
+        if(pad) path.setAttribute("stroke-dashoffset",-pad*weight/2);
+      }
+      group.append(path);
+    }
+    if (pen.start||pen.end) {
+      const carrier=node.cloneNode(false);
+      carrier.setAttribute("fill","none");
+      carrier.setAttribute("stroke","transparent");
+      for (const k of ["start","end"]) if(pen[k]) {
+        const stop=pen.stops?.at(k==="start"?0:-1);
+        carrier.setAttribute("marker-"+k,lineEnd(svg,pen[k],k,stop?color(stop.color):ink,weight));
+      }
+      group.append(carrier);
+    }
+    svg.append(group);
+  }
+  if (item.paths?.length) {
+    for (const part of item.paths) {
+      let i=0;
+      const data=part.data.split(" ").map(token=>isNaN(+token)?token:(+token)*(i++%2?h/part.height:w/part.width)).join(" ");
+      const node = slideElement("path",{d:data,fill:part.fill ? color(item.fill) : "none","fill-opacity":part.opacity});
+      svg.append(node);
+      if (part.stroke && item.stroke) stroke(node,part.data.endsWith("Z"));
+    }
+    return svg;
+  }
+  const tip = Math.min(w*.5,Math.min(w,h)*(item.adjustment ?? (item.kind==="trapezoid"?25000:50000))/100000);
+  let node;
+  switch (item.kind) {
+    case "arc": node = slideElement("path",{d:slideArc(w,h,pen.from ?? 270,pen.to ?? 0)}); break;
+    case "line": case "straightConnector1": node = slideElement("line",{x1:0,y1:0,x2:w,y2:h});break;
+    case "lineInv": node=slideElement("line",{x1:0,y1:h,x2:w,y2:0});break;
+    case "ellipse": node=slideElement("ellipse",{cx:w/2,cy:h/2,rx:w/2,ry:h/2});break;
+    default: {
+      const points = {
+        triangle:[[w/2,0],[w,h],[0,h]],
+        trapezoid:[[tip,0],[w-tip,0],[w,h],[0,h]],
+        diamond:[[w/2,0],[w,h/2],[w/2,h],[0,h/2]],
+        homePlate:[[0,0],[w-tip,0],[w,h/2],[w-tip,h],[0,h]],
+        chevron:[[0,0],[w-tip,0],[w,h/2],[w-tip,h],[0,h],[tip,h/2]],
+        rightArrow:[[0,h/4],[w-tip,h/4],[w-tip,0],[w,h/2],[w-tip,h],[w-tip,h*.75],[0,h*.75]],
+        downArrow:[[w/4,0],[w*.75,0],[w*.75,h-tip],[w,h-tip],[w/2,h],[0,h-tip],[w/4,h-tip]],
+      }[item.kind];
+      node=Array.isArray(points) ? slideElement("polygon",{points:points.join(" ")}) :
+        slideElement("rect",{width:w,height:h,rx:item.kind==="roundRect"?Math.min(w,h)/6:0});
+    }
+  }
+  const line = lineKinds.includes(item.kind);
+  node.setAttribute("fill",line||item.kind==="arc"?"none":color(item.fill));
+  node.setAttribute("fill-opacity",item.fillOpacity ?? 1);
+  svg.append(node);
+  if(item.stroke || line && !item.pen && !item.lineStyle) stroke(node,!line && item.kind!=="arc");
+  return svg;
 }
 
 function renderTable(item) {
@@ -216,19 +497,42 @@ function renderShape(item, index, mediaUrl, drawChild) {
   Object.assign(node.style, {
     left:item.x + "px", top:item.y + "px",
     width: Math.max(item.width, 1) + "px", height: Math.max(item.height, 1) + "px",
-    transform:(item.rotation?"rotate("+item.rotation+"deg)":"") + (["line","picture","group"].includes(item.kind)&&(item.flipX||item.flipY)?" scale("+(item.flipX?-1:1)+","+(item.flipY?-1:1)+")":""), backgroundColor:color(item.fill),
+    transform:(item.rotation?"rotate("+item.rotation+"deg)":"") + (item.kind==="picture"&&(item.flipX||item.flipY)?" scale("+(item.flipX?-1:1)+","+(item.flipY?-1:1)+")":""), backgroundColor:color(item.fill),
     boxShadow:item.stroke ? "inset 0 0 0 1px " + color(item.stroke) : "",
     borderRadius:item.kind === "ellipse" ? "50%" : item.kind === "roundRect" ? "12px" : "",
     color:color(item.color,"#1d343b"), fontFamily:fontCSS(item.font || "Arial"), textDecoration:item.underline?"underline":"none",
     fontSize:clamp(item.size || 18,1,1000) + "px", fontWeight:item.bold ? "700" : "400",
     fontStyle:item.italic ? "italic" : "normal", textAlign:align
   });
-  if (item.kind === "group") {
+  const vector = item.paths?.length || lineKinds.includes(item.kind) ||
+    ["arc","rightArrow","downArrow","chevron","homePlate","trapezoid","triangle","diamond"].includes(item.kind) ||
+    (["rect","roundRect","ellipse","text"].includes(item.kind) && (item.fillOpacity != null || item.pen || item.lineStyle));
+  if (vector) {
+    node.style.backgroundColor = "transparent";
+    node.style.boxShadow = "none";
+    node.append(slidePaths(item));
+  }
+  if (item.kind === "group" || item.kind === "smartArt") {
     const frame = el("div", "sl-group");
     const v = item.viewport;
-    frame.style.transformOrigin = "0 0";
-    frame.style.transform = `scale(${v.width > 0 ? item.width/v.width : 1},${v.height > 0 ? item.height/v.height : 1}) translate(${-v.x}px,${-v.y}px)`;
-    for (const child of item.children) frame.append(drawChild ? drawChild(child,-1) : renderShape(child,-1));
+    const sx = v.width > 0 ? item.width / v.width : 1;
+    const sy = v.height > 0 ? item.height / v.height : 1;
+    // Reflect positions and child geometry, never glyphs or an entire DOM
+    // subtree. The nested rotation changes sign for a single reflection.
+    for (const child of item.visuals || item.children || []) {
+      const local = {...child, x:(child.x-v.x)*sx, y:(child.y-v.y)*sy,
+        width:child.width*sx, height:child.height*sy};
+      if (item.flipX) {
+        local.x = item.width-local.x-local.width;
+        local.flipX = !child.flipX;
+      }
+      if (item.flipY) {
+        local.y = item.height-local.y-local.height;
+        local.flipY = !child.flipY;
+      }
+      if (!!item.flipX !== !!item.flipY) local.rotation = -(child.rotation || 0);
+      frame.append(drawChild ? drawChild(local,-1) : renderShape(local,-1));
+    }
     node.append(frame);
   } else if (item.kind === "chart" && item.chart) {
     node.append(chartSvg(item.chart,()=>undefined,item.width,item.height));
@@ -245,15 +549,23 @@ function renderShape(item, index, mediaUrl, drawChild) {
     }
   } else if (item.kind === "table") {
     node.append(renderTable(item));
-  } else if (item.kind === "line") {
-    const line = el("span", "sl-line");
-    const width = Math.max(0, item.width), height = Math.max(0, item.height);
-    line.style.backgroundColor = color(item.stroke,"#536a6f");
-    line.style.width = Math.hypot(width,height) + "px";
-    line.style.transform = "rotate(" + Math.atan2(height,width) + "rad)";
-    node.append(line);
   } else if (item.text) {
     const label = el("div","sl-label");
+    if (vector) label.style.position = "relative";
+    if (item.caps) label.style.textTransform = "uppercase";
+    if (item.anchor === "ctr" || item.anchor === "b") {
+      label.style.display = "flex";
+      label.style.flexDirection = "column";
+      label.style.justifyContent = item.anchor === "ctr" ? "center" : "flex-end";
+    }
+    if (item.insets?.length === 4) {
+      const [left,top,right,bottom] = item.insets;
+      const dx = item.kind==="ellipse" ? item.width*(1-Math.SQRT1_2)/2 : 0;
+      const dy = item.kind==="ellipse" ? item.height*(1-Math.SQRT1_2)/2 : 0;
+      const shoulder = item.kind==="homePlate"
+        ? clamp(Math.min(item.width,item.height)*(item.adjustment??50000)/100000,0,item.width/2)/2 : 0;
+      label.style.padding = [top+dy,right+dx+shoulder,bottom+dy,left+dx].map(n=>n+"px").join(" ");
+    }
     if (!richText(label,item.paragraphs,item.text)) label.textContent = item.bullet ? item.text.split("\n").map(s=>item.bullet+" "+s).join("\n") : item.text;
     else node.style.textDecoration = "none";
     node.append(label);
@@ -339,7 +651,7 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
   root.append(rail,pane);
   host.replaceChildren(root);
   const readonly = () => reading || playing;
-  const canText = item => item && !["object","picture","line","group","chart"].includes(item.kind) &&
+  const canText = item => item && !["object","picture","line","group","chart","smartArt"].includes(item.kind) &&
     !(item.placeholder === "pic" && !item.text);
   const controls = [];
   let removeSlide, copySlide, size, family, bold, italic, underline, ink, fill, pageBackground;
@@ -385,6 +697,15 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
   function editCell(mode, value = "", rows = mergeRows, columns = mergeCols) {
     plan("cell", {row:cellRow, column:cellColumn, mode, value, rows, columns}, next =>
       patch(selected,{text:next.text,table:next.table,width:next.width,height:next.height}));
+  }
+  function addDiagram() {
+    plan("diagramNew",{},item=>addShape({...item,x:(width-item.width)/2,y:(height-item.height)/2}));
+  }
+  function editDiagram(mode,value="",node=0) {
+    plan("diagram",{mode,value,node},item=>{
+      const {diagramColor,diagramLayout,diagramReverse,text,visuals,viewport}=item;
+      batch([[selected,{diagramColor,diagramLayout,diagramReverse,text,visuals,viewport}]]);
+    });
   }
   function addChart() {
     plan("chartNew", {}, item => addShape({...item,x:(width-item.width)/2,y:(height-item.height)/2}));
@@ -1100,8 +1421,63 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
       button("直线",()=>add("line"));
       for(const [name,prop] of [["水平翻转","flipX"],["垂直翻转","flipY"]])button(name,()=>arrange(prop),!!selected?.[prop],off);
       button("项目符号",()=>format({bullet:selected?.bullet?"":"•"}),!!selected?.bullet,!canText(selected));
-      button("无轮廓",()=>batch(chosen.map(s=>[s,{stroke:""}])),false,off);
-      if(!off)input("轮廓",color(selected.stroke,"#365b75"),v=>batch(chosen.map(s=>[s,{stroke:v.slice(1).toUpperCase()}])),"color");
+      const setInk=ink=>batch(chosen.map(s=>[s,{stroke:ink,lineStyle:slideLineStyle(s,{stops:undefined,hatch:undefined,tile:undefined})}]));
+      button("无轮廓",()=>setInk(""),false,off);
+      if(!off) {
+        input("轮廓",color(selected.stroke,"#365b75"),v=>setInk(v.slice(1).toUpperCase()),"color");
+        const pen=slideLineStyle(selected,{});
+        const edit=fields=>batch(chosen.map(s=>[s,{stroke:s.stroke||"365B75",lineStyle:slideLineStyle(s,typeof fields==="function"?fields(slideLineStyle(s,{})):fields)}]));
+        input("线宽",pen.width,v=>edit({width:clamp(v,0,1584)}));
+        choose("线型",{solid:"实线",sysDash:"短划线",sysDot:"短点线",sysDashDot:"短划点线",sysDashDotDot:"短划双点线",dot:"点线",dash:"虚线",lgDash:"长虚线",dashDot:"划点线",lgDashDot:"长划点线",lgDashDotDot:"长划双点线",custom:"自定义"},pen.dash,dash=>edit(dash==="custom"?{dash,pattern:pen.pattern.length?pen.pattern:[4,3]}:{dash}));
+        if(pen.dash==="custom") input("线段和间隔",pen.pattern.join(" "),v=>{
+          const pattern=v.trim().split(/\s+/).map(Number);
+          if(pattern.length && pattern.length<=256 && !(pattern.length%2) && pattern.every((x,i)=>x>=0&&x<=21474&&(i%2===0||x+pattern[i-1]>0))) edit({dash:"custom",pattern});
+        },"text");
+        choose("复合线",{sng:"单线",dbl:"双线",thickThin:"粗细线",thinThick:"细粗线",tri:"三线"},pen.compound,compound=>edit({compound}));
+        choose("线帽",{flat:"平头",sq:"方头",rnd:"圆头"},pen.cap,cap=>edit({cap}));
+        choose("连接",{round:"圆角",bevel:"斜角",miter:"尖角"},pen.join,join=>edit({join}));
+        if(pen.join==="miter")input("斜接限制",pen.miter,v=>edit({miter:clamp(v,1,10000)}));
+        choose("对齐",{ctr:"居中",in:"内沿"},pen.alignment,alignment=>edit({alignment}));
+        for(const [key,label] of [["start","起点"],["end","终点"]]) {
+          const endpoint=fields=>edit(p=>({[key]:{w:"med",len:"med",...p[key],...fields}}));
+          choose(label,{none:label+"无箭头",triangle:"三角形",stealth:"燕尾形",arrow:"开放箭头",diamond:"菱形",oval:"椭圆形"},pen[key]?.kind||"none",kind=>endpoint({kind}));
+          if(pen[key]) for(const [k,title] of [["w","宽度"],["len","长度"]]) choose(label+title,{sm:"小",med:"中",lg:"大"},pen[key][k],size=>endpoint({[k]:size}));
+        }
+        input("不透明度 (%)",100*pen.opacity,v=>edit({opacity:clamp(v/100,0,1)}));
+        const pattern = name => plan("lineFill",{mode:"linePattern",value:name+" 000000 FFFFFF"},fill=>
+          edit({hatch:fill.hatch,tile:fill.tile,stops:undefined,background:pen.background||"FFFFFF",backgroundOpacity:pen.opacity}));
+        const foreground = selected.stroke || "365B75";
+        const stops = pen.stops?.length ? pen.stops : [{color:foreground,position:0,opacity:pen.opacity},{color:"8FDACA",position:1,opacity:pen.opacity}];
+        const gradient = (values,radial=pen.radial,angle=pen.angle||0)=>{
+          const value=[radial?"radial":angle,...values.map(s=>[s.color,s.position,s.opacity].join("/"))].join(" ");
+          plan("lineFill",{mode:"lineGradient",value},fill=>edit({stops:fill.stops,angle:fill.angle,radial:fill.radial,
+            scaled:fill.scaled,hatch:undefined,tile:undefined}));
+        };
+        choose("线条填充",{solid:"纯色",linear:"线性渐变",radial:"径向渐变",pattern:"图案"},
+          pen.hatch?"pattern":pen.stops?.length?pen.radial?"radial":"linear":"solid",mode=>{
+            if (mode==="pattern") pattern("diagCross");
+            else if(mode==="solid")setInk(foreground);
+            else gradient(stops,mode==="radial");
+          });
+        if(pen.hatch) {
+          choose("图案类型",patternLabels,pen.hatch,pattern);
+          input("图案底色",color(pen.background,"#ffffff"),v=>edit({background:v.slice(1).toUpperCase()}),"color");
+        } else if(pen.stops?.length) {
+          if(!pen.radial)input("渐变角度",pen.angle||0,v=>gradient(stops,false,v));
+          for(const [i,s] of stops.entries()){
+            const update=changes=>gradient(stops.with(i,{...s,...changes}));
+            input("渐变颜色 "+(i+1),color(s.color),v=>update({color:v.slice(1).toUpperCase()}),"color");
+            input("渐变位置 "+(i+1),100*s.position,v=>update({position:clamp(v/100,stops[i-1]?.position??0,stops[i+1]?.position??1)}));
+            if(stops.length>2)button("移除光圈 "+(i+1),()=>gradient(stops.filter((_,j)=>j!==i)));
+          }
+          if(stops.length<256)button("添加光圈",()=>{
+            let k=1;
+            for(let i=2;i<stops.length;i++) if(stops[i].position-stops[i-1].position>stops[k].position-stops[k-1].position)k=i;
+            const mid=(stops[k-1].position+stops[k].position)/2;
+            gradient(stops.toSpliced(k,0,{...stops[k-1],position:mid}));
+          });
+        }
+      }
       for(const [name,axis] of [["横向分布","x"],["纵向分布","y"]])button(name,()=>positionSet(axis,"space"),false,chosen.length<3);
       for(const [name,key] of [["等宽","width"],["等高","height"]])button(name,()=>arrange(key === "width" ? "sameWidth" : "sameHeight"),false,chosen.length<2);
       tools.append(el("span","sl-tip",chosen.length>1?"已选 "+chosen.length+" 个对象":"Shift + 单击可多选"));
@@ -1147,6 +1523,43 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     }
     if(tab==="图表") {
       button("插入图表",addChart);
+      button("插入 SmartArt",addDiagram);
+      if(selected?.kind==="smartArt") {
+        const outline=el("textarea","sl-chart-input");
+        outline.setAttribute("aria-label","SmartArt 大纲");
+        outline.value=selected.text;
+        outline.onkeydown=e=>{
+          if(e.key==="Tab"&&!e.shiftKey) {
+            e.preventDefault();
+            outline.setRangeText("\t",outline.selectionStart,outline.selectionEnd,"end");
+          }
+          if(e.key==="Enter"&&(e.ctrlKey||e.metaKey)) {e.preventDefault();outline.blur();}
+        };
+        outline.onchange=()=>editDiagram("outline",outline.value);
+        tools.append(outline);
+        const gallery = el("select");
+        gallery.title = "SmartArt 布局";
+        gallery.setAttribute("aria-label", gallery.title);
+        const groups = new Map();
+        for (const {key, category, name} of diagramLayouts) {
+          if (!groups.has(category)) {
+            const group = el("optgroup");
+            group.label = category;
+            gallery.append(group);
+            groups.set(category,group);
+          }
+          groups.get(category).append(new Option(name,key));
+        }
+        if (!diagramLayouts.some(entry=>entry.key===selected.diagramLayout))
+          gallery.add(new Option("文档自定义布局",selected.diagramLayout));
+        gallery.value = selected.diagramLayout;
+        gallery.onchange = () => editDiagram("layout",gallery.value);
+        tools.append(gallery);
+        input("SmartArt 颜色",color(selected.diagramColor,"#4472C4"),v=>editDiagram("color",v.slice(1).toUpperCase()),"color");
+        button("主题颜色",()=>editDiagram("color"));
+        button("反向排列",()=>editDiagram("reverse"),selected.diagramReverse);
+        tools.append(el("span","sl-tip","每行一个节点，Tab 缩进"));
+      }
       const group = selected?.kind === "group";
       const members = [];
       const collect = items=>items.forEach(s=>{members.push(s);if(s.children)collect(s.children)});
@@ -1237,7 +1650,7 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     const background = entry.background || parent?.background;
     const backgroundMedia = entry.clearPicture ? null :
       entry.backgroundMedia ?? (!entry.background && !parent?.clearPicture ? parent?.backgroundMedia : null);
-    paint(templateCanvas,{...entry,background,backgroundMedia,showMaster:false});
+    paint(templateCanvas,{...entry,background,backgroundMedia,backgroundOpacity:entry.backgroundMedia!=null ? entry.backgroundOpacity : parent?.backgroundOpacity,showMaster:false});
     templateCanvas.hidden = false;
     canvas.hidden = true;
     pageBackground.disabled = true;
@@ -1303,7 +1716,12 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
       layout?.backgroundMedia ?? (layout?.background || master?.clearPicture ? null : master?.backgroundMedia);
     const background = current?.clearPicture ? null : current?.backgroundMedia ?? (current?.inheritBackground ? inherited : null);
     const url = mediaLink(background);
-    board.style.backgroundImage = url ? `url("${url}")` : "none";
+    const source = current?.backgroundMedia != null ? current : layout?.backgroundMedia != null ? layout : master;
+    const opacity = source?.backgroundOpacity ?? 1;
+    const backdrop = board.style.backgroundColor;
+    const fade = `color-mix(in srgb, ${backdrop} ${100*(1-opacity)}%, transparent)`;
+    const overlay = opacity < 1 ? `linear-gradient(${fade}, ${fade}), ` : "";
+    board.style.backgroundImage = url ? `${overlay}url("${url}")` : "none";
     board.style.backgroundSize = "100% 100%";
     current?.shapes.forEach((item, i) => {
       board.append(interactive && !readonly() ? editableShape(item,i) : drawShape(item,i));
@@ -1580,6 +1998,8 @@ export function mountSlides({host, toolbar, model, media = [], reading, change, 
     if (node.querySelector(".sl-picture-hint")) return pickImage(item);
     if (!canText(item)) return;
     const field = el("textarea","sl-edit");
+    const label = node.querySelector(".sl-label");
+    if (label?.style.padding) field.style.padding = label.style.padding;
     field.value = item.text;
     field.setAttribute("aria-label",item.kind === "table" ? "表格内容，以制表符分列" : "编辑对象文字");
     node.append(field);

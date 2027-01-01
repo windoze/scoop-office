@@ -1,4 +1,4 @@
-# Scoop Office 0.7.1 功能清单
+# Scoop Office 0.7.2 功能清单
 
 [原功能对照表](office-compatibility.md)标记了 27 项。下表按原顺序列出操作入口、核验方法和使用限制。复杂度是实施前的估计，保留在原表。SmartArt 的结构编辑按原表备注暂缓。
 

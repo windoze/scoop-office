@@ -169,6 +169,35 @@ export async function slidesRibbon(page, url) {
   }
   await click("直线");
   assert.equal((await item()).kind,"line");
+  const penField = label => page.locator(".sl-options").getByLabel(label,{exact:true});
+  await penField("线宽").fill("4");
+  await penField("线宽").blur();
+  await penField("线型").selectOption("lgDash");
+  await penField("起点").selectOption("stealth");
+  await penField("终点").selectOption("triangle");
+  await penField("终点宽度").selectOption("lg");
+  await penField("复合线").selectOption("dbl");
+  const pen = (await item()).lineStyle;
+  assert.equal(pen.width,4);
+  assert.equal(pen.end.width,20);
+  assert.equal(pen.start.kind,"stealth");
+  assert.equal(pen.compound,"dbl");
+  assert.deepEqual(pen.pattern,[8,3]);
+  assert(await page.locator(".sl-frame svg marker").count() >= 2);
+  assert(await page.locator('.sl-frame [stroke-dasharray="32 12"]').count() >= 2);
+  await penField("线条填充").selectOption("linear");
+  assert.equal((await item()).lineStyle.stops.length, 2);
+  await click("添加光圈");
+  assert.equal((await item()).lineStyle.stops.length, 3);
+  await penField("线条填充").selectOption("radial");
+  assert((await item()).lineStyle.radial);
+  await penField("线条填充").selectOption("pattern");
+  await penField("图案类型").selectOption("zigZag");
+  const patterned = (await item()).lineStyle;
+  assert.equal(patterned.hatch, "zigZag");
+  assert(patterned.tile.length > 0);
+  assert.equal(patterned.end.kind, "triangle");
+  assert.deepEqual(patterned.pattern, [8,3]);
   await top("插入文本框");
   if (await page.locator(".sl-edit").isVisible()) await page.locator(".sl-edit").blur();
   assert.equal((await item()).kind,"text");
@@ -435,6 +464,20 @@ export async function slideCompatibility(page, url) {
   const grid = (await item()).table;
   assert.equal(grid.cells[0].fill, "DEE1FF");
   await tab("图表");
+  await click("插入 SmartArt");
+  assert.equal((await item()).kind, "smartArt");
+  assert.ok(await control("SmartArt 布局").locator("option").count() >= 168);
+  await control("SmartArt 布局").selectOption("BulletTimeline");
+  await page.waitForFunction(()=>document.querySelector('[aria-label="SmartArt 布局"]')?.value==="BulletTimeline");
+  await control("SmartArt 布局").selectOption("hierarchy");
+  const outline = "部门\n\t研发\n\t测试\n\t\t平台";
+  await control("SmartArt 大纲").fill(outline);
+  await control("SmartArt 大纲").blur();
+  await click("反向排列");
+  assert.equal((await item()).diagramReverse, true);
+  assert.equal((await item()).diagramLayout, "hierarchy");
+  assert.equal((await item()).text, outline);
+  assert((await item()).visuals.some(s => s.text === "平台"));
   await click("插入图表");
   await control("图表类型").selectOption("line");
   assert.equal((await item()).chart.kind,"line");
@@ -539,6 +582,8 @@ export async function slideCompatibility(page, url) {
   await roundTrip("group");
   const outer = page.locator(".sl-frame .sl-object[data-shape]").last();
   assert.equal(await outer.locator(".sl-group .sl-group svg").count(), 1);
+  assert.equal(await outer.evaluate(n => n.style.transform), "rotate(22deg)");
+  assert.equal(await outer.locator(".sl-group > .sl-object").first().evaluate(n => n.style.transform), "rotate(-10deg)");
   await outer.click();
   await tab("图表");
   await edit("旋转角度", "35");
@@ -578,14 +623,20 @@ export async function slideCompatibility(page, url) {
       {text:"海岸观察 ",style:{font:"Georgia",size:26.5,bold:true,color:"703030"}},
       {text:"· 2026",style:{font:"Arial",size:18.8,italic:true,color:"006699"}},
     ];
+    const layout = {left:24,indent:-18,line:{value:38},before:{value:6}};
     const shape = {uid:6201,kind:"text",text:runs.map(r=>r.text).join(""),
-      x:60,y:60,width:450,height:96,paragraphs:[{runs}]};
+      x:60,y:60,width:450,height:96,paragraphs:[{runs,layout}]};
     const reply = author.submit(1, revision, [{slide:deck.slides[0].uid,shape:shape.uid,field:"shape",value:shape}]);
     author.close();
     return reply.code;
   });
   assert.equal(added,"Applied");
   await roundTrip("styled");
+  const textBox = page.locator(".sl-frame .sl-canvas:not(.sl-template-preview) > .sl-object").last();
+  assert.deepEqual(await textBox.locator(".sl-run-line").evaluate(line => {
+    const css = getComputedStyle(line);
+    return [css.paddingLeft,css.textIndent,css.paddingTop,getComputedStyle(line.firstElementChild).lineHeight];
+  }),["24px","-18px","6px","38px"]);
   const runStyle = async () => (await item()).paragraphs[0].runs.map(({text,style})=>
     [text,style.font,style.size,style.bold,style.italic,style.color]);
   const expected = [
@@ -593,7 +644,7 @@ export async function slideCompatibility(page, url) {
     ["· 2026","Arial",18.8,false,true,"006699"],
   ];
   assert.deepEqual(await runStyle(),expected);
-  await page.locator(".sl-frame .sl-canvas:not(.sl-template-preview) > .sl-object").last().dblclick();
+  await textBox.dblclick();
   const fieldEditor = page.locator(".sl-frame .sl-edit");
   await fieldEditor.fill("新海岸观察 · 2026。");
   await fieldEditor.blur();
@@ -605,5 +656,6 @@ export async function slideCompatibility(page, url) {
   assert.deepEqual(await runStyle(),expected);
   await roundTrip("restyled");
   assert.deepEqual(await runStyle(),expected);
+  assert.deepEqual((await item()).paragraphs[0].layout,{left:24,indent:-18,line:{value:38},before:{value:6}});
   console.log("Rich text styles survived canvas editing, undo, redo and re-opening");
 }

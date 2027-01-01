@@ -10,18 +10,54 @@ private fun slideFontJSON(font: PptxFont): JsonValue = jsonObject {
     add("bold", boolean(font.bold))
     add("italic", boolean(font.italic))
     add("underline", boolean(font.underline))
+    if (font.spacing != 0.0) add("spacing", measure(font.spacing))
+    if (font.baseline != 0.0) add("baseline", measure(font.baseline))
 }
 
 private fun slideFont(v: JsonValue): PptxFont = PptxFont(
     v.decimal("size", 18.0), v.string("font", "Arial"), v.string("color", "202124"),
-    v.flag("bold"), v.flag("italic"), v.flag("underline")
+    v.flag("bold"), v.flag("italic"), v.flag("underline"), v.decimal("spacing"), v
+        .decimal("baseline")
 )
+
+private fun slideSpacing(s: PptxSpacing): JsonValue = jsonObject {
+    add("value", measure(s.value))
+    if (s.relative) add("relative", boolean(true))
+}
+
+private fun slideSpacing(v: JsonValue?): PptxSpacing {
+    val s = v ?: return PptxSpacing()
+    return PptxSpacing(s.decimal("value"), s.flag("relative"))
+}
+
+private fun slideLayout(d: PptxParagraphLayout): JsonValue = jsonObject {
+    if (d.left != None) add("left", measure(d.left!!))
+    if (d.right != 0.0) add("right", measure(d.right))
+    if (d.indent != 0.0) add("indent", measure(d.indent))
+    if (d.firstTab != None) add("firstTab", measure(d.firstTab!!))
+    if (d.line != PptxSpacing()) add("line", slideSpacing(d.line))
+    if (d.before != PptxSpacing()) add("before", slideSpacing(d.before))
+    if (d.after != PptxSpacing()) add("after", slideSpacing(d.after))
+    if (d.hangingPunct != None) add("hangingPunct", boolean(d.hangingPunct!!))
+}
+
+private fun slideLayout(v: JsonValue?): PptxParagraphLayout {
+    val d = v ?: return PptxParagraphLayout()
+    return PptxParagraphLayout(
+        d["left"]?.asDouble(), d.decimal("right"), d.decimal("indent"),
+        d["firstTab"]?.asDouble(), slideSpacing(d["line"]), slideSpacing(d["before"]), slideSpacing(
+            d["after"]
+        ),
+        d["hangingPunct"]?.asBoolean()
+    )
+}
 
 internal fun slideRuns(items: Array<PptxParagraph>): JsonValue = listing(items) { p, _ ->
     jsonObject {
         add("align", stringValue(p.align))
         add("level", integer(p.level))
         add("bullet", stringValue(p.bullet))
+        if (p.layout != PptxParagraphLayout()) add("layout", slideLayout(p.layout))
         add(
             "runs",
             listing(p.runs) { r, _ ->
@@ -57,7 +93,8 @@ internal fun slideParagraphs(v: JsonValue): Array<PptxParagraph> {
             },
             p.string("align", "left"),
             p.number("level"),
-            p.string("bullet")
+            p.string("bullet"),
+            slideLayout(p["layout"])
         )
     }
 }

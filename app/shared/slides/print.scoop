@@ -1,5 +1,6 @@
 package scoop.office.app
 
+import scoop.collections.HashMap
 import scoop.document.view.PrintDocument
 import scoop.graphics.*
 import scoop.graphics.text.*
@@ -52,15 +53,8 @@ internal fun deckTextStyle(f: PptxFont, scale: Double = 1.0): TextStyle = textSt
     color = deckColor(f.color)
     weight = if (f.bold) 700 else 400
     slant = if (f.italic) FontSlant.Italic else FontSlant.Upright
-    if (f.family != "") families = [f.family, "sans-serif"]
-}
-
-private fun artBox(c: Canvas, kind: String, r: Rect, p: Paint) {
-    when (kind) {
-        case "ellipse" -> c.drawOval(r, p)
-        case "roundRect" -> c.drawRoundRect(r, 12.0, 12.0, p)
-        else -> c.drawRect(r, p)
-    }
+    letterSpacing = f.spacing * scale
+    if (f.family != "") families = slideFamilies(f.family)
 }
 
 private fun slideDigit(b: Byte): Boolean = b.toInt() >= 48 && b.toInt() <= 57
@@ -101,61 +95,425 @@ private fun TextChildrenBuilder.slideText(value: String) {
     if (from < bytes.size) text(index.slice(ByteRange(from, bytes.size)))
 }
 
-private fun artText(c: Canvas, fonts: FontCollection, item: PptxShape, w: Double, h: Double) {
-    if (w <= 0.0 || h <= 0.0 || item.text == "") return
+private fun isYaHei(name: String): Boolean = name == "微软雅黑" || name == "Microsoft YaHei"
+
+private fun slideFamilies(name: String): Array<String> = if (isYaHei(name))
+    ["Microsoft YaHei", "微软雅黑", "PingFang SC", "Noto Sans CJK SC", "sans-serif"]
+else if (name == "方正小标宋简体")
+    [name, "Microsoft YaHei", "微软雅黑", "PingFang SC", "sans-serif"]
+else
+    [name, "sans-serif"]
+
+// An imported line can contain hundreds of padding spaces. Match the YaHei
+// space advance (regular and bold hmtx, rounded to 1/8 pt for slides) even
+// when the host uses a different CJK face. Keep the actual U+0020 characters.
+private class SlideSpaces(private val fonts: FontCollection) {
+    private val widths = HashMap<String, Double>()
+    fun tracking(f: PptxFont): Double {
+        val size = slideSize(f)
+        val key = size.toString() + (if (f.bold) "b" else "r") + (if (f.italic) "i" else "")
+        val width = widths[key] ?:
+            Paragraph(fonts, "        ", deckTextStyle(f.{spacing: 0.0, size: size}))
+                .use { p -> p.layoutUnwrapped().use { layout -> layout.maxIntrinsicWidth / 8.0 } }
+        widths[key] = width
+        val em = if (f.bold) 610.0 / 2048.0 else 606.0 / 2048.0
+        val target = (size * em * 8.0 + 0.5).toLong().toDouble() / 8.0
+        return f.spacing + target - width
+    }
+}
+
+private fun TextChildrenBuilder.slideRun(run: PptxRun, spaces: SlideSpaces) {
+    val value = run.text
+    if (!isYaHei(run.font.family) || !value.contains(" ")) {
+        slideText(value)
+        return
+    }
+    val tracking = spaces.tracking(run.font)
+    var from = 0L
+    val index = TextIndex(value)
+    while (from < value.byteLength) {
+        val space = value.getUtf8ByteAt(from).toInt() == 32
+        var to = from + 1L
+        while (to < value.byteLength && (value.getUtf8ByteAt(to).toInt() == 32) == space)
+            to += 1L
+        val part = index.slice(ByteRange(from, to))
+        if (space)
+            span {
+                style { letterSpacing = Some(tracking) }
+                text(part)
+            }
+        else
+            slideText(part)
+        from = to
+    }
+}
+
+private fun slideSize(f: PptxFont): Double = deckClamp(
+    if (f.baseline == 0.0) f.size else f.size * 2.0 / 3.0,
+    1.0,
+    1000.0
+)
+
+// Break offsets from Skia are UTF-8 bytes, not characters. Keep the original
+// runs (including any long sequences of spaces) intact for editing and export.
+private fun slideSuffix(runs: Array<PptxRun>, start: Long): Array<PptxRun> {
+    if (start == 0L) return runs
+    val result = ArrayList<PptxRun>()
+    var at = 0L
+    for (r in runs) {
+        val end = at + r.text.byteLength
+        if (at >= start)
+            result.add(r)
+        else if (end > start)
+            result.add(r.{text: TextIndex(r.text).slice(ByteRange(start - at, end - at))})
+        at = end
+    }
+    return result.toArray()
+}
+
+private fun slideContent(
+    runs: Array<PptxRun>,
+    fallback: PptxFont,
+    spaces: SlideSpaces
+): StyledText = styledText {
+    style = deckTextStyle(if (runs.size == 0L) fallback else runs[0L].font)
+    for (run in runs) {
+        val f = run.font
+        span {
+            style {
+                if (f.family != "") families = Some(slideFamilies(f.family))
+                fontSize = Some(slideSize(f))
+                letterSpacing = Some(f.spacing)
+                color = Some(deckColor(f.color))
+                weight = Some(if (f.bold) 700 else 400)
+                slant = Some(if (f.italic) FontSlant.Italic else FontSlant.Upright)
+            }
+            slideRun(run, spaces)
+        }
+    }
+}
+
+private fun slideUnderline(
+    c: Canvas,
+    layout: TextLayout,
+    range: TextRange,
+    origin: Point,
+    f: PptxFont
+) {
+    for (box in layout.selection(range)) {
+        val x = origin.x + box.rect.x
+        val bottom = origin.y + box.rect.y + box.rect.height - 1.0
+        c
+            .drawLine(
+                Point(x, bottom), Point(x + box.rect.width, bottom),
+                Paint(deckColor(f.color), PaintingStyle.Stroke, deckClamp(f.size / 16.0, 1.0, 6.0))
+            )
+    }
+}
+
+// A paragraph may allow a final full-width stop to hang past its right edge.
+// Keep the regular measure for all other wrap decisions and explicit breaks.
+private fun slideEndAllowance(runs: Array<PptxRun>): Double {
+    var i = runs.size
+    while (i > 0L) {
+        i -= 1L
+        val r = runs[i]
+        if (r.text == "") continue
+        for (stop in ["。", "，", "、", "；", "：", "！", "？", "．", "）", "》", "」", "』", "】"])
+            if (r.text.endsWith(stop)) return slideSize(r.font)
+        break
+    }
+    return 0.0
+}
+
+private fun fullWidthRun(value: String): Boolean {
+    if (value == "") return false
+    for (ch in value)
+        if (!(ch >= '一' && ch <= '鿿') && !(ch >= '　' && ch <= '〿') && !(ch >= '！' && ch <= '～'))
+            return false
+    return true
+}
+
+// Keep layout-only changes out of the stored text and of shape export.
+private fun distributedRuns(runs: Array<PptxRun>): Array<PptxRun> {
+    var last = runs.size
+    while (last > 0L && runs[last - 1L].text.trim() == "")
+        last -= 1L
+    if (last == 0L) return runs
+    val limit = last
+    return Array<PptxRun>(limit) { i ->
+        val run = runs[i]
+        var value = run.text
+        if (i + 1L == limit && value.endsWith(" ")) {
+            var end = value.byteLength
+            while (end > 0L && value.getUtf8ByteAt(end - 1L).toInt() == 32)
+                end -= 1L
+            value = TextIndex(value).slice(ByteRange(0L, end))
+        }
+        if (value.contains(" ") && !value.contains("  ") && fullWidthRun(value.replace(" ", "")))
+            value = value.replace(" ", " ")
+        run.{text: value}
+    }
+}
+
+// A hanging indent gives the first line a different width. Position the
+// remaining lines using their own font sizes and leading.
+internal fun layoutSlideText(
+    fonts: FontCollection,
+    item: PptxShape,
+    w: Double,
+    h: Double,
+    draw: (TextLayout, Long, Point) -> Unit,
+    underline: (TextLayout, TextRange, Point, PptxFont) -> Unit
+): Double {
+    if (w <= 0.0 || h <= 0.0 || item.text == "") return 0.0
+    val spaces = SlideSpaces(fonts)
+    val body = pptxAppearance(item)
+    val wrap = body.wrap
     var y = 0.0
-    for (p in pptxParagraphs(item)) {
+    val paragraphs = pptxParagraphs(item)
+    for (index in 0L..<paragraphs.size) {
+        val p = paragraphs[index]
         if (y >= h) break
-        val value = styledText {
-            style = deckTextStyle(item.font)
-            if (p.bullet != "") slideText(p.bullet + " ")
-            for (run in p.runs) {
-                val f = run.font
-                span {
-                    style {
-                        if (f.family != "") families = Some([f.family, "sans-serif"])
-                        fontSize = Some(deckClamp(f.size, 1.0, 1000.0))
-                        color = Some(deckColor(f.color))
-                        weight = Some(if (f.bold) 700 else 400)
-                        slant = Some(if (f.italic) FontSlant.Italic else FontSlant.Upright)
+        val style = p.layout
+        val base = if (p.runs.size > 0L) p.runs[0L].font else item.font
+        val left = style.left ?: deckClamp(p.level.toDouble() * base.size, 0.0, w * 0.5)
+        var x = left + style.indent
+        val textRuns = if (body.caps)
+            Array<PptxRun>(p.runs.size) { i ->
+                val r = p.runs[i]
+                r.{text: r.text.uppercaseAscii()}
+            }
+        else
+            p.runs
+        var runs = textRuns
+        if (p.bullet != "") {
+            runs = Array<PptxRun>(p.runs.size + 1L) { i ->
+                if (i == 0L) PptxRun(p.bullet + " ", base) else textRuns[i - 1L]
+            }
+        } else if (runs.size > 0L && runs[0L].text.startsWith("\t") && (style.firstTab ?: x) > x) {
+            x = style.firstTab!!
+            runs = slideSuffix(runs, 1L)
+        }
+        if (p.align == "distributed") runs = distributedRuns(runs)
+        // PowerPoint permits closing punctuation on the next line of
+        // full-width East Asian paragraphs. Do not ask Skia to redistribute
+        // the preceding line if a punctuation pair would fall on the break.
+        val cjk = wrap &&
+            runs.size ==
+            1L &&
+            base.spacing ==
+            0.0 &&
+            (p.align == "justify" || p.align == "left" || p.align == "right") &&
+            fullWidthRun(runs[0L].text)
+        val firstCells = (deckClamp(w - style.right - x, 0.1, 1000000.0) / slideSize(base)).toLong()
+        val cells = cjk &&
+            p.align ==
+            "justify" &&
+            firstCells >
+            1L &&
+            runs[0L].text.charLength %
+            firstCells ==
+            1L &&
+            slideEndAllowance(runs) >
+            0.0
+        val hanging = cjk && !cells && p.align != "justify" && style.hangingPunct != Some(false)
+        val tail = if (p.align == "distributed" && runs.size < textRuns.size)
+            slideSize(textRuns[textRuns.size - 1L].font)
+        else
+            0.0
+        val settings = paragraphStyle {
+            alignment = if (cells) TextAlignment.Left else deckAlign(p.align)
+        }
+        if (index > 0L || body.outerSpacing) y += style.before.points(1.2 * base.size)
+        var lastSize = base.size
+        while (y < h) {
+            val width = deckClamp(w - style.right - x, 0.1, 1000000.0)
+            val columns = (width / slideSize(base)).toLong()
+            val candidate = hanging &&
+                columns >
+                0L &&
+                runs.size ==
+                1L &&
+                runs[0L].text.charLength >
+                columns
+            val overhang = candidate &&
+                slideEndAllowance(
+                    [runs[0L].{text: runs[0L].text.substring(columns, columns + 1L)}]
+                ) >
+                0.0
+            val capacity = if (overhang) columns + 1L else columns
+            val cut = (cells || hanging) &&
+                capacity >
+                0L &&
+                runs.size ==
+                1L &&
+                runs[0L].text.charLength >
+                capacity
+            val part = if (cut) [runs[0L].{text: runs[0L].text.substring(0L, capacity)}] else runs
+            var content = slideContent(part, base, spaces)
+            var distribute = 0.0
+            if (p.align == "distributed") {
+                var count = 0L
+                for (r in part)
+                    count += TextIndex(r.text).graphemes.size - 1L
+                if (count > 1L) {
+                    val natural = Paragraph(fonts, content, settings)
+                        .use { para -> para.layoutUnwrapped().use { l -> l.maxIntrinsicWidth } }
+                    if (natural < width) {
+                        distribute = (width - natural) / (count - 1L).toDouble()
+                        val extra = distribute
+                        content = slideContent(
+                            Array<PptxRun>(part.size) { j ->
+                                val run = part[j]
+                                run.{font: run.font.{spacing: run.font.spacing + extra}}
+                            },
+                            base,
+                            spaces
+                        )
                     }
-                    slideText(run.text)
                 }
             }
-        }
-        val settings = paragraphStyle { alignment = deckAlign(p.align) }
-        val originY = y
-        y += Paragraph(fonts, value, settings)
-            .use { paragraph ->
-                val offset = deckClamp(p.level.toDouble() * item.font.size, 0.0, w * 0.5)
-                paragraph
-                    .layout(w - offset)
-                    .use { layout ->
-                        c.drawText(layout, Point(offset, originY))
-                        var byte = if (p.bullet == "") 0L else p.bullet.byteLength + 1L
-                        for (run in p.runs) {
-                            val end = byte + run.text.byteLength
-                            if (run.font.underline && end > byte)
-                                for (box in layout.selection(TextRange(byte, end))) {
-                                    val x = offset + box.rect.x
-                                    val bottom = originY + box.rect.y + box.rect.height - 1.0
-                                    c
-                                        .drawLine(
-                                            Point(x, bottom),
-                                            Point(x + box.rect.width, bottom),
-                                            Paint(
-                                                deckColor(run.font.color),
-                                                PaintingStyle.Stroke,
-                                                deckClamp(run.font.size / 16.0, 1.0, 6.0)
-                                            )
-                                        )
-                                }
-                            byte = end
-                        }
-                        layout.size.height
+            val bounded = wrap &&
+                !overhang &&
+                distribute ==
+                0.0 &&
+                !(part.size == 1L && part[0L].text.charLength == 1L && item.source.isSome)
+            val layout = Paragraph(fonts, content, settings)
+                .use { para ->
+                    if (!bounded) {
+                        para.layoutUnwrapped()
+                    } else {
+                        val normal = para.layout(width)
+                        if (style.hangingPunct ==
+                            Some(true) &&
+                            p.align ==
+                            "left" &&
+                            normal.lines.size ==
+                            2L &&
+                            normal.maxIntrinsicWidth >
+                            width &&
+                            normal.maxIntrinsicWidth <=
+                            width +
+                            slideEndAllowance(part)
+                        ) {
+                            normal.close()
+                            para.layoutUnwrapped()
+                        } else
+                            normal
                     }
+                }
+            val shift = if (overhang)
+                0.0
+            else if (distribute > 0.0)
+                -(distribute + base.spacing) * 0.5
+            else if (bounded)
+                0.0
+            else
+                when (p.align) {
+                    case "center" -> (width - layout.maxIntrinsicWidth) * 0.5
+                    case "right" -> width - layout.maxIntrinsicWidth
+                    else -> 0.0
+                }
+            try {
+                val split = (x != left && layout.lines.size > 1L) || (cut && layout.lines.size > 0L)
+                val count = if (split) 1L else layout.lines.size
+                var runIndex = 0L
+                var byte = 0L
+                for (i in 0L..<count) {
+                    if (y >= h) break
+                    val line = layout.lines[i]
+                    val startRun = runIndex
+                    val startByte = byte
+                    var size = 0.0
+                    while (runIndex < part.size && byte < line.range.end) {
+                        val run = part[runIndex]
+                        if (slideSize(run.font) > size) size = slideSize(run.font)
+                        if (byte + run.text.byteLength > line.range.end) break
+                        byte += run.text.byteLength
+                        runIndex += 1L
+                    }
+                    if (size > 0.0) lastSize = size
+                    if (tail > lastSize && i + 1L == count) lastSize = tail
+                    // PowerPoint uses the nominal line box even for CJK faces
+                    // with unusually large Windows ascenders and descenders.
+                    val imported = item.source.isSome && line.rect.height > 0.0
+                    val normal = if (imported) 1.21 * lastSize else line.rect.height
+                    val advance = if (style.line.value > 0.0)
+                        style.line.points(1.2 * lastSize)
+                    else
+                        normal
+                    val ascent = line.baseline - line.rect.y
+                    val baseline = if (!imported)
+                        ascent
+                    // YuYang has a 984/269 em ascent and descent. Rounding
+                    // both to whole pixels makes its baseline jump at small sizes.
+                    else if ((
+                        base.family.contains("仓耳渔阳") || base.family.contains("TsangerYuYang")
+                    ) &&
+                        style.line.value >
+                        0.0
+                    )
+                        lastSize * (if (lastSize < 9.5) 0.995 else 1.109)
+                    else if (line.rect.height < lastSize * 1.06)
+                        lastSize * 0.96
+                    else if (line.rect.height > lastSize * 1.47 && ascent > lastSize * 1.08)
+                        lastSize * 1.05
+                    else
+                        ascent * normal / line.rect.height
+                    val top = if (imported)
+                        y + (advance - normal) * 0.5 + baseline - ascent
+                    else
+                        y + (advance - line.rect.height) * 0.5
+                    draw(layout, i, Point(x + shift, top))
+                    var pos = startByte
+                    for (j in startRun..<part.size) {
+                        if (pos >= line.range.end) break
+                        val run = part[j]
+                        val end = pos + run.text.byteLength
+                        if (run.font.underline && pos < end) {
+                            val a = if (pos < line.range.start) line.range.start else pos
+                            val b = if (end > line.range.end) line.range.end else end
+                            if (a < b)
+                                underline(
+                                    layout,
+                                    TextRange(a, b),
+                                    Point(x + shift, top - line.rect.y),
+                                    run.font
+                                )
+                        }
+                        pos = end
+                    }
+                    y += advance
+                }
+                if (!split) break
+                if (layout.lines[0L].range.end == 0L) break
+                runs = slideSuffix(runs, layout.lines[0L].range.end)
+                x = left
+            } finally {
+                layout.close()
             }
+        }
+        if (index + 1L < paragraphs.size || body.outerSpacing)
+            y += style.after.points(1.2 * lastSize)
     }
+    return y
+}
+
+internal fun slideTextInsets(shape: PptxShape): Array<Double> {
+    val margins = pptxTextInsets(shape)
+    return if (margins.size == 4L) margins else [5.0, 3.0, 5.0, 3.0]
+}
+
+internal fun artText(c: Canvas, fonts: FontCollection, item: PptxShape, w: Double, h: Double) {
+    val _ = layoutSlideText(
+        fonts,
+        item,
+        w,
+        h,
+        { layout, i, origin -> c.drawTextLines(layout, TextLineRange(i, i + 1L), origin) },
+        { layout, range, origin, f -> slideUnderline(c, layout, range, origin, f) }
+    )
 }
 
 private fun artGrid(c: Canvas, fonts: FontCollection, shape: PptxShape, w: Double, h: Double) {
@@ -216,7 +574,51 @@ private fun artGrid(c: Canvas, fonts: FontCollection, shape: PptxShape, w: Doubl
     }
 }
 
-private fun artImage(c: Canvas, shape: PptxShape, rect: Rect): Boolean {
+// Inputs are premultiplied. Brightness, contrast and duotone must leave
+// the source alpha untouched, including antialiased edges of PNGs.
+private val pictureFilterSource = """
+uniform shader src;
+uniform float bright;
+uniform float contrast;
+uniform float3 low;
+uniform float3 high;
+uniform float duo;
+half4 main(float2 p) {
+    half4 pixel = src.eval(p);
+    float3 rgb = pixel.rgb / max(float(pixel.a), 0.00001);
+    float k = contrast > 0.0 ? 1.0 / max(1.0 - contrast, 0.0001) : 1.0 + contrast;
+    rgb = clamp((rgb - 0.5) * k + 0.5 + bright, 0.0, 1.0);
+    if (duo > 0.0) rgb = mix(low, high, dot(rgb, float3(0.299,0.587,0.114)));
+    return half4(rgb * pixel.a, pixel.a);
+}
+"""
+
+private fun slideChannels(c: Color): Array<Float> = [
+    c.red.toFloat(),
+    c.green.toFloat(),
+    c.blue.toFloat()
+]
+
+private fun slidePictureFilter(tone: PptxPictureEffect): ImageFilter = ShaderProgram
+    .compile(pictureFilterSource)
+    .use { program ->
+        ImageFilter
+            .runtimeShader(program, "src", 0.0) {
+                setFloat("bright", tone.brightness.toFloat())
+                setFloat("contrast", tone.contrast.toFloat())
+                setFloat("duo", (if (tone.dark != "") 1.0 else 0.0).toFloat())
+                setFloats("low", slideChannels(deckColor(tone.dark, Color.Black)))
+                setFloats("high", slideChannels(deckColor(tone.light, Color.White)))
+            }
+    }
+
+internal fun artImage(
+    c: Canvas,
+    shape: PptxShape,
+    rect: Rect,
+    opacity: Double = 1.0,
+    tone: PptxPictureEffect? = None
+): Boolean {
     val source = if (shape.image.size > 0L) shape.image else shape.embedded?.preview ?: return false
     if (source.size == 0L) return false
     val pixels = try {
@@ -237,40 +639,68 @@ private fun artImage(c: Canvas, shape: PptxShape, rect: Rect): Boolean {
     }
     pixels
         .use { bitmap ->
-            c
-                .withState { image ->
-                    image
-                        .translate(
-                            if (shape.flipX) rect.width else 0.0,
-                            if (shape.flipY) rect.height else 0.0
-                        )
-                    image.scale(if (shape.flipX) -1.0 else 1.0, if (shape.flipY) -1.0 else 1.0)
-                    image.drawImage(bitmap, rect)
-                }
+            if (tone == None)
+                c.drawImage(bitmap, rect, opacity = opacity)
+            else
+                slidePictureFilter(tone!!)
+                    .use { effect ->
+                        c.saveLayer(filter = Some(effect), bounds = Some(rect))
+                        c.drawImage(bitmap, rect, opacity = opacity)
+                        c.restore()
+                    }
         }
     return true
 }
 
-internal fun artShape(c: Canvas, fonts: FontCollection, shape: PptxShape) {
+// Group coordinates can be twips or arbitrary local units. Propagate a
+// reflection through geometry and positions, keeping text readable. A single
+// reflection reverses the sense of the child's rotation. Two preserve it.
+internal fun slideGroupChild(group: PptxShape, child: PptxShape): PptxShape {
+    val v = group.viewport
+    val sx = if (v.width > 0.0) group.width / v.width else 1.0
+    val sy = if (v.height > 0.0) group.height / v.height else 1.0
+    val x = (child.x - v.x) * sx
+    val y = (child.y - v.y) * sy
+    val w = child.width * sx
+    val h = child.height * sy
+    return child.{
+        x: if (group.flipX) group.width - x - w else x,
+        y: if (group.flipY) group.height - y - h else y,
+        width: w,
+        height: h,
+        rotation: if (group.flipX != group.flipY) -child.rotation else child.rotation,
+        flipX: group.flipX != child.flipX,
+        flipY: group.flipY != child.flipY
+    }
+}
+
+internal fun artShape(
+    c: Canvas,
+    fonts: FontCollection,
+    shape: PptxShape,
+    parent: PptxBrush = PptxBrush(),
+    diagramNode: Boolean = false
+) {
     if (shape.hidden) return
-    val w = deckClamp(shape.width, 1.0, 1000000.0)
-    val h = deckClamp(shape.height, 1.0, 1000000.0)
+    val w = deckClamp(shape.width, 0.000001, 1000000.0)
+    val h = deckClamp(shape.height, 0.000001, 1000000.0)
     val bounds = Rect(0.0, 0.0, w, h)
+    val props = if (diagramNode && shape.source.isNone)
+        pptxAppearance(shape).{anchor: "ctr"}
+    else
+        pptxAppearance(shape)
+    val a = if (props.groupFill) props.{fill: parent} else props
     c.concat(shapeMatrix(shape))
-    if (shape.kind == "group") {
-        val v = shape.viewport
-        c.translate(if (shape.flipX) w else 0.0, if (shape.flipY) h else 0.0)
-        c
-            .scale(
-                (if (shape.flipX) -1.0 else 1.0) * (if (v.width > 0.0) w / v.width else 1.0),
-                (if (shape.flipY) -1.0 else 1.0) * (if (v.height > 0.0) h / v.height else 1.0)
-            )
-        c.translate(-v.x, -v.y)
-        for (child in shape.children)
-            c.withState { layer -> artShape(layer, fonts, child) }
+    if (shape.kind == "group" || shape.kind == "smartArt") {
+        val members = if (shape.kind == "smartArt") pptxSmartArtShapes(shape) else shape.children
+        for (child in members) {
+            val box = slideGroupChild(shape, child)
+            c.withState { layer -> artShape(layer, fonts, box, a.fill, shape.kind == "smartArt") }
+        }
         return
     }
     if (shape.kind == "chart" && shape.chart?.kind != None) {
+        if (a.chart.isSome && slidePlot(c, fonts, shape.chart!!, a.chart!!, bounds)) return
         sheetChart(c, bounds, shape.chart!!, false) { box, label, bold ->
             c
                 .withState { layer ->
@@ -287,27 +717,15 @@ internal fun artShape(c: Canvas, fonts: FontCollection, shape: PptxShape) {
         }
         return
     }
-    if (shape.kind == "line") {
-        c
-            .drawLine(
-                Point(if (shape.flipX) w else 0.0, if (shape.flipY) h else 0.0),
-                Point(if (shape.flipX) 0.0 else w, if (shape.flipY) 0.0 else h), Paint(
-                    deckColor(shape.stroke),
-                    strokeWidth = 1.5
-                )
-            )
-        return
-    }
-    if (shape.fill != "") artBox(c, shape.kind, bounds, Paint(deckColor(shape.fill, Color.White)))
-    if (shape.stroke != "")
-        artBox(c, shape.kind, bounds, Paint(deckColor(shape.stroke), PaintingStyle.Stroke))
-    c.clipRect(bounds)
     if (shape.kind == "table") {
+        c.clipRect(bounds)
         artGrid(c, fonts, shape, w, h)
         return
     }
+    val painted = c.withState { layer -> slideGeometry(layer, shape, a, bounds) }
     if (shape.kind == "picture" || shape.kind == "object" || shape.embedded?.kind != None) {
-        if (artImage(c, shape, bounds)) return
+        if (painted) return
+        c.clipRect(bounds)
         c.drawRect(bounds, Paint(deckSoft))
         val label = if (shape.description != "")
             shape.description
@@ -322,8 +740,220 @@ internal fun artShape(c: Canvas, fonts: FontCollection, shape: PptxShape) {
         )
         return
     }
-    c.translate(5.0, 3.0)
-    artText(c, fonts, shape, w - 10.0, h - 6.0)
+    if (shape.text == "") return
+    if (a.clip || shape.source.isNone) c.clipRect(bounds)
+    slideBody(c, fonts, shape, a, w, h)
+}
+
+// A centered text stroke is the difference between the dilated and
+// eroded glyph masks. Sampling once from the shaped text preserves kerning,
+// script-specific glyph placement and the local coordinate system.
+private val glyphEdgeSource = """
+uniform shader src;
+uniform float radius;
+half4 main(float2 p) {
+    float2 axis = float2(radius, 0.0);
+    float2 diagonal = float2(radius * 0.70710678);
+    half2 a = half2(src.eval(p+axis).a, src.eval(p-axis).a);
+    half2 b = half2(src.eval(p+axis.yx).a, src.eval(p-axis.yx).a);
+    half2 c = half2(src.eval(p+diagonal).a, src.eval(p-diagonal).a);
+    float2 d = float2(diagonal.x,-diagonal.y);
+    half2 e = half2(src.eval(p+d).a, src.eval(p-d).a);
+    half2 hi = max(max(a,b),max(c,e));
+    half2 lo = min(min(a,b),min(c,e));
+    half center = src.eval(p).a;
+    return half4(max(max(hi.x,hi.y),center)-min(min(lo.x,lo.y),center));
+}
+"""
+
+private fun strokeMask(radius: Double): ImageFilter = ShaderProgram
+    .compile(glyphEdgeSource)
+    .use { program ->
+        ImageFilter.runtimeShader(program, "src", radius) { setFloat("radius", radius.toFloat()) }
+    }
+
+private fun slideBody(
+    c: Canvas,
+    fonts: FontCollection,
+    shape: PptxShape,
+    style: PptxAppearance,
+    width: Double,
+    height: Double
+) {
+    var w = width
+    var h = height
+    if (style.rotation != 0.0) {
+        c.translate(w * 0.5, h * 0.5)
+        c.rotate(style.rotation * 0.017453292519943295)
+        c.translate(-w * 0.5, -h * 0.5)
+    }
+    if (style.vertical == "vert" || style.vertical == "vert270") {
+        val down = style.vertical == "vert"
+        c.translate(if (down) w else 0.0, if (down) 0.0 else h)
+        c.rotate(if (down) 1.5707963267948966 else -1.5707963267948966)
+        w = height
+        h = width
+    }
+    // Preset shapes define an inscribed text rectangle before bodyPr
+    // insets. Its size follows the drawn shape even inside scaled groups.
+    if (style.geometry == "ellipse" && shape.source.isSome) {
+        val inner = 0.7071067811865476
+        c.translate(w * (1.0 - inner) * 0.5, h * (1.0 - inner) * 0.5)
+        w *= inner
+        h *= inner
+    } else if (style.geometry == "homePlate" && shape.source.isSome) {
+        // The right edge of the preset's text rect is halfway between
+        // the shoulder and the tip, before the text body margins.
+        val side = if (width < height) width else height
+        val cut = deckClamp(side * (style.adjustment ?: 50000.0) / 100000.0, 0.0, width * 0.5) * 0.5
+        if (style.vertical == "vert" || style.vertical == "vert270") {
+            if (style.vertical == "vert") c.translate(0.0, cut)
+            h -= cut
+        } else
+            w -= cut
+    }
+    val pad = slideTextInsets(shape)
+    c.translate(pad[0L], pad[1L])
+    val scale = deckClamp(style.scale, 0.01, 1.0)
+    if (scale != 1.0) c.scale(scale, scale)
+    w = (w - pad[0L] - pad[2L]) / scale
+    h = (h - pad[1L] - pad[3L]) / scale
+    if (w <= 0.0) w = width / scale
+    if (h <= 0.0) h = height / scale
+    if (style.vertical ==
+        "eaVert" ||
+        style.vertical ==
+        "mongolianVert" ||
+        style.vertical ==
+        "wordArtVert"
+    ) {
+        val f = shape.font
+        val line = shape.text.replace("\n", "")
+        val advance = if (shape.align ==
+            "distributed" &&
+            line.charLength >
+            1L &&
+            h >
+            f.size *
+            line.charLength.toDouble()
+        )
+            (h - f.size) / (line.charLength - 1L).toDouble()
+        else
+            f.size * 1.08
+        val start = (h - advance * line.charLength.toDouble()) * 0.5
+        var y = if (shape.align == "center")
+            start
+        else if (shape.align == "right") start * 2.0 else 0.0
+        for (letter in line) {
+            val offset = y
+            val cw = if (w > advance) w else advance
+            val left = if (style.vertical == "eaVert" && style.anchor == "t")
+                (w - f.size) * 0.5
+            else
+                (w - cw) * 0.5
+            c
+                .withState { layer ->
+                    layer.translate(left, offset)
+                    artText(
+                        layer,
+                        fonts,
+                        PptxShape(letter.toString(), font = f, align = "center"),
+                        cw,
+                        advance
+                    )
+                }
+            y += advance
+        }
+        return
+    }
+    val limit = if (style.clip || shape.source.isNone) h else 1000000.0
+    val brush = style.text
+    val gradient = brush.stops.size > 1L
+    val outline = style.textWidth > 0.0 && style.textOutline.color != ""
+    if (style.textNoFill && !outline) return
+    val measure = style.anchor == "ctr" || style.anchor == "b" || gradient || outline
+    val bands = ArrayList<Rect>()
+    val textWidth = w
+    val total = if (measure)
+        layoutSlideText(
+            fonts,
+            shape,
+            w,
+            limit,
+            { layout, i, at ->
+                if (gradient) {
+                    val line = layout.lines[i]
+                    val end = at.y + line.baseline - line.rect.y + shape.font.size * 0.24
+                    bands
+                        .add(
+                            Rect(0.0, end - shape.font.size * 1.2, textWidth, shape.font.size * 1.2)
+                        )
+                }
+            },
+            { _, _, _, _ -> Unit }
+        )
+    else
+        0.0
+    if (style.anchor == "ctr") c.translate(0.0, (h - total) * 0.5)
+    if (style.anchor == "b") c.translate(0.0, h - total)
+    if ((gradient || outline) && total > 0.0) {
+        val area = Rect(0.0, 0.0, w, total)
+        // Leave the antialiased edge of the mask outside the painted
+        // rectangle, and allow overhanging glyphs on either side.
+        val extent = deckClamp(shape.font.size, 2.0, 1000.0)
+        val mask = Rect(
+            -extent - 2.0,
+            -extent - 2.0,
+            w + extent * 2.0 + 4.0,
+            total + extent * 2.0 + 4.0
+        )
+        fun masked(fill: PptxBrush, stroke: ImageFilter?) {
+            c.saveLayer(bounds = Some(mask))
+            if (bands.size > 1L && fill.stops.size > 1L) {
+                // A glyph mask is shared, but the gradient starts again on
+                // each line. Split the paint midway between adjacent baselines.
+                var top = -extent
+                for (i in 0L..<bands.size) {
+                    val line = bands[i]
+                    val bottom = if (i + 1L == bands.size)
+                        total + extent
+                    else
+                        (line.y + line.height + bands[i + 1L].y) * 0.5
+                    if (bottom > top)
+                        c
+                            .drawRect(
+                                Rect(-extent, top, area.width + extent * 2.0, bottom - top),
+                                slidePaint(fill, line, officeRamp = true)
+                            )
+                    top = bottom
+                }
+            } else
+                c
+                    .drawRect(
+                        Rect(-extent, -extent, area.width + extent * 2.0, total + extent * 2.0),
+                        slidePaint(fill, area, officeRamp = true)
+                    )
+            // The PDF backend crops filtered draws to their filtered pixels.
+            // Keep the full transparent mask as a separate composition layer.
+            c.saveLayer(blendMode = BlendMode.DstIn, bounds = Some(mask))
+            if (stroke.isSome) c.saveLayer(filter = stroke, bounds = Some(mask))
+            artText(c, fonts, shape, area.width, limit)
+            if (stroke.isSome) c.restore()
+            c.restore()
+            c.restore()
+        }
+        if (gradient && !style.textNoFill) masked(brush, None)
+        if (outline)
+            strokeMask(deckClamp(style.textWidth * 0.5, 0.05, 64.0))
+                .use { edge -> masked(style.textOutline, Some(edge)) }
+    }
+    if (gradient || style.textNoFill) return
+    if (brush.opacity < 1.0) {
+        c.saveLayer(brush.opacity)
+        artText(c, fonts, shape, w, limit)
+        c.restore()
+    } else
+        artText(c, fonts, shape, w, limit)
 }
 
 internal fun slideBackground(
@@ -336,7 +966,13 @@ internal fun slideBackground(
     c.drawRect(bounds, Paint(deckColor(page.background, Color.White)))
     val background = pptxBackgroundImage(deck, page)
     if (background.bytes.size != 0L) {
-        val _ = artImage(c, PptxShape(image = background.bytes), bounds)
+        val _ = artImage(
+            c,
+            PptxShape(image = background.bytes),
+            bounds,
+            background.opacity,
+            background.effect
+        )
     }
     for (item in pptxDecorations(deck, page))
         c.withState { layer -> artShape(layer, fonts, item) }

@@ -46,6 +46,18 @@ export function checkWordTools(run) {
   roundTrip();
   assert(form("管理引文").choices.some(([,label]) => label.includes("Sample")));
   run("new");
+  run("type", "重要");
+  run("command", "全选");
+  submit("中文版式", {arrange:"split"});
+  roundTrip();
+  assert.equal(contents(), "重要");
+  run("command", "全选");
+  assert.equal(form("中文版式").fields.find(item => item.key === "arrange").value, "split");
+  run("move", "DocumentEnd");
+  submit("空白页");
+  assert.equal(contents(), "重要\f");
+  assert.equal(run("paginate", "", [0, run("state").generation]).count, 2);
+  run("new");
   const data = new TextEncoder().encode("contents");
   run("attach", "note.txt", [], data);
   roundTrip();

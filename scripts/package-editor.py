@@ -17,7 +17,7 @@ def main():
     site = options.site.resolve()
     (release,) = (site / "releases").iterdir()
     entries = []
-    for name in ("office-editor.mjs", "office-host.mjs", "file-access.mjs"):
+    for name in ("office-editor.mjs", "office-host.mjs", "file-access.mjs", "word-forms.mjs"):
         entries.append(release / name)
     for folder in ("office.web", "licenses"):
         entries.extend(p for p in sorted((release / folder).rglob("*")) if p.is_file())

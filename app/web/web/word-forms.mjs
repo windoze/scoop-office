@@ -148,10 +148,22 @@ export async function showWordForm(title, load, commit) {
     footer.append(button);
   }
   async function display(id) {
+    if (saving) return;
     const ticket = ++serial;
     footer.inert = true;
-    const next = await load(id);
-    if (serial !== ticket) return;
+    try {
+      const next = await load(id);
+      if (serial === ticket) render(next);
+    } catch (cause) {
+      if (serial !== ticket) return;
+      if (!model) throw cause;
+      selector.value = model.selected;
+      error.textContent = cause?.message || "加载选项失败，请重试";
+    } finally {
+      if (serial === ticket) footer.inert = false;
+    }
+  }
+  function render(next) {
     const art = model && title === "艺术字" ? new FormData(form) : null;
     model = next;
     error.textContent = "";
@@ -174,7 +186,7 @@ export async function showWordForm(title, load, commit) {
         if (flags & 2) button.style.textShadow = "1px 2px 2px #0005";
         if (flags & 4) button.classList.add("reflected");
         if (flags & 8) button.style.textShadow = "0 0 4px #" + edge;
-        button.onclick = () => display(id).catch(e => { error.textContent = e.message; });
+        button.onclick = () => display(id);
         gallery.append(button);
       }
       fields.append(gallery);
@@ -210,20 +222,20 @@ export async function showWordForm(title, load, commit) {
       action("cancel", "取消");
       action("both", title === "编号模板" ? "应用到所选段落" : "确定", true);
     }
-    footer.inert = false;
   }
-  selector.onchange = () => display(selector.value).catch(e => { error.textContent = e.message; });
+  selector.onchange = () => display(selector.value);
   async function submit(operation) {
     if (saving || footer.inert) return;
     if (operation === "default" && !window.confirm("要更新当前文档的默认段落样式吗？使用此样式的段落也会更新。")) return;
     saving = true;
     error.textContent = "";
-    footer.inert = true;
+    selector.disabled = true;
+    fields.inert = footer.inert = true;
     try {
       await commit({ operation, id:model.selected, values:paragraph ? paragraph() : Object.fromEntries(new FormData(form)) });
       dialog.close();
-    } catch (e) { error.textContent = e.message; }
-    finally { footer.inert = false; saving = false; }
+    } catch (e) { error.textContent = e?.message || "应用设置失败，请重试"; }
+    finally { selector.disabled = fields.inert = footer.inert = saving = false; }
   }
   form.onsubmit = event => {
     event.preventDefault();

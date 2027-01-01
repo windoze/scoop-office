@@ -317,7 +317,7 @@ private class WordSession(val bridge: OfficeBridge, val edits: WordEdits) {
     val actions = Actions(editor, Some(studio.layout), Vocabulary(::loadDictionary))
     val find = WordFind(actions)
     val formatDialog = WordFormatDialog(
-        editor, { !closed && !bridge.reading && actions.pad?.input?.range == None },
+        editor, studio, { !closed && !bridge.reading && actions.pad?.input?.range == None },
         {
             update();
             syncInput()
@@ -862,7 +862,16 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
 
     private fun action(name: String, answer: String? = None) {
         if (isWordForm(name)) {
-            session.formatDialog.open(name)
+            try {
+                session.formatDialog.open(name)
+            } catch (error: Exception) {
+                session.bridge.notify(error.message ?: "无法打开段落设置")
+            }
+            return
+        }
+        if (name == "展开标题" || name == "折叠标题") {
+            editor.toggleHeading()
+            session.update()
             return
         }
         if (name == "打开") {
@@ -1656,7 +1665,7 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
         val book = frame?.book ?: return None
         if (book.blockRanges.size == 0L || book.story.input.stamp != editor.doc.input.stamp)
             return None
-        val i = blockAt(book.blockRanges, editor.range.start)
+        val i = blockAt(paragraphs(editor.doc.input), editor.range.start)
         if (i >= editor.doc.formats.size) return None
         return Some(editor.doc.formats[i])
     }
@@ -1710,9 +1719,10 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
             return b
         }
         if (session.tab != 0L) {
-            // The two forms belong to the Office host. Keep the editor's own
+            // The forms belong to the Office host. Keep the editor's own
             // command indices intact when inserting their launch buttons.
             val styles = tabs[session.tab] == "样式"
+            if (tabs[session.tab] == "段落") b.tool("段落设置", "段落设置")
             if (styles) b.tool("管理样式", "管理样式")
             for (i in 0L..<tools[session.tab].size) {
                 val name = tools[session.tab][i]
@@ -1758,6 +1768,7 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
             for (name in ["居左", "居中", "居右", "两端", "项目符号", "编号"])
                 b.tool(name, name, highlights(name))
             b.gap()
+            b.tool("段落设置", "段落设置")
             for (name in ["正文样式", "标题 1", "标题 2", "清除格式", "全选", "上标", "下标", "标题", "正文"])
                 b.tool(name, name)
             if (w < 745.0) {

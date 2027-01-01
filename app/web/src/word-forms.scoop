@@ -21,6 +21,16 @@ internal fun wordFormSource(editor: Editor, title: String, selected: String): St
                 add("selected", JsonValue.fromString(form.selected))
                 add("choices", choices(form.choices))
                 add("hint", JsonValue.fromString(form.hint))
+                if (title == "段落设置") {
+                    add("sample", JsonValue.fromString(form.sample))
+                    add(
+                        "tabs",
+                        jsonArray {
+                            for (tab in paragraphTabs)
+                                add(JsonValue.fromString(tab))
+                        }
+                    )
+                }
                 add("removable", JsonValue.fromBoolean(form.removable))
                 add(
                     "fields",

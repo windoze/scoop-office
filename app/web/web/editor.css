@@ -181,3 +181,24 @@ dialog form>div { justify-content:flex-end }
 #word-form output { color:#ae253b; font-size:13px }
 #word-form output:empty { display:none }
 @media (max-width:470px) { #word-form section { grid-template-columns:1fr } }
+
+#word-form.paragraph { width:min(656px,94vw) }
+#word-form.paragraph form { grid-template-rows:auto auto auto minmax(0,1fr) auto auto auto; gap:10px; max-height:94vh }
+#word-form.paragraph section { gap:10px 18px; align-content:start; padding-right:7px }
+#word-form.paragraph section [hidden] { display:none }
+#word-form.paragraph section :is(.wide,strong) { grid-column:1/-1 }
+#word-form.paragraph strong { font-size:14px; border-top:1px solid var(--rule); padding-top:10px }
+#word-form.paragraph small { color:var(--quiet); font-weight:400; font-size:12px; margin-left:12px }
+#word-form.paragraph label { display:flex; align-items:center; gap:8px }
+#word-form.paragraph label span { flex:0 0 88px }
+#word-form.paragraph label.wide span { flex-basis:125px }
+#word-form.paragraph :is(select,input) { min-width:0 }
+#word-form.paragraph input[type=checkbox] { width:16px; height:16px; margin:0; accent-color:var(--accent) }
+#word-form.paragraph label:has(:disabled) { opacity:.55 }
+#word-form.paragraph button[value=default] { margin-right:auto }
+#word-form .paragraph-tabs { display:flex; gap:4px; border-bottom:1px solid var(--rule); overflow:auto }
+#word-form .paragraph-tabs button { padding:8px 12px; white-space:nowrap; font-size:14px; border-bottom:2px solid transparent; color:var(--quiet) }
+#word-form .paragraph-tabs [aria-selected=true] { border-color:var(--accent); color:var(--accent); font-weight:600 }
+#word-form .paragraph-preview { height:102px; border:1px solid var(--rule); border-radius:6px; overflow:hidden; padding:6px 22px; background:white; color:var(--ink); font-size:13px; overflow-wrap:anywhere }
+#word-form .paragraph-preview p { color:#99a4b0; font-size:12px }
+@media(max-width:610px) { #word-form.paragraph section { grid-template-columns:minmax(0,1fr) } }

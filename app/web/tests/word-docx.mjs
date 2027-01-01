@@ -63,6 +63,21 @@ async function checkEditedDocx(run) {
       JSON.stringify({ id, operation:"both", values:{ ...defaults, ...values } }));
   }
   run("new");
+  run("type", "正文");
+  apply("段落设置", "", {align:"both", special:"first", by:"2 字符", before:"9", after:"9",
+    lineRule:"oneHalf", mirror:"1", adjust:"0", tabs:"36, 72", tabAlign:"right", leader:"dot"});
+  const edited = roundTrip().paragraphs[0];
+  assert.equal(edited.firstLineChars, 2);
+  assert.equal(edited.mirrorIndents, true);
+  assert.equal(edited.adjustRightInd, false);
+  assert.deepEqual(edited.spacing.slice(0,2), [12,12]);
+  const restored = JSON.parse(run("promptValue", "段落设置").source);
+  const props = Object.fromEntries(restored.fields.map(f => [f.key,f.value]));
+  assert.equal(props.align,"both");
+  assert.equal(props.by,"2 字符");
+  assert.equal(props.lineRule,"oneHalf");
+  assert.equal(props.tabs,"36, 72");
+  run("new");
   run("type", "观察录");
   run("command", "全选");
   apply("管理样式", "+p", { name:"报告小节", parent:"Heading2", size:"15" });

@@ -8,27 +8,42 @@ import scoop.ui.component.select as wordSelect
 import scoop.ui.component.column as wordColumn
 import scoop.ui.component.dialog as wordDialog
 import scoop.ui.component.input as wordInput
+import scoop.ui.component.scrollArea as wordScrollArea
 import scoop.ui.text.TextEditorState
 
-private class SettingValue(val field: WordSetting) {
+internal class SettingValue(val field: WordSetting) {
     val text = TextEditorState(field.value)
     val option = state<String?>(Some(field.value))
     val value: String get() = if (field.choices.size == 0L) text.text else option.value ?: ""
 }
 
-private class OpenWordForm(val description: WordForm) {
+internal class OpenWordForm(val description: WordForm) {
+    val tab = state<Long?>(Some(0L))
+    fun field(key: String): SettingValue {
+        for (input in inputs)
+            if (input.field.key == key) return input
+        throw IllegalArgumentException(Some("无效的段落字段"))
+    }
+    fun values(): JsonValue {
+        val fields = inputs
+        return jsonObject {
+            for (input in fields)
+                add(input.field.key, JsonValue.fromString(input.value))
+        }
+    }
     val inputs = Array<SettingValue>(description.fields.size) { i ->
         SettingValue(description.fields[i])
     }
 }
 
-private fun wordSelector(
+internal fun wordSelector(
     options: Array<WordChoice>,
     current: Binding<String?>,
-    label: String
+    label: String,
+    width: Double = 260.0
 ): View = wordSelect(current) {
     this.theme = Some(officeTheme)
-    this.width = Some(260.0)
+    this.width = Some(width)
     this.semantics = ComponentSemantics(name = Some(label))
     for (i in 0L..<options.size) {
         val choice = options[i]
@@ -40,16 +55,19 @@ private fun wordSelector(
  * the document and selection still refer to the user's original target. */
 internal class WordFormatDialog(
     private val editor: Editor,
+    private val studio: Studio,
     private val available: () -> Boolean !UiEffects,
     private val changed: UiAction
 ) {
     private val opened = state(false)
     private var current: OpenWordForm? by state<OpenWordForm?>(None)
     private var warning by state("")
+    private var confirmDefault by state(false)
     private var generation = 0L
     private var target = editor.selection
     fun open(name: String) {
         if (!available()) return
+        confirmDefault = false
         generation = editor.documentVersion
         target = editor.selection
         current = Some(OpenWordForm(wordForm(editor, name)))
@@ -67,11 +85,7 @@ internal class WordFormatDialog(
             return
         }
         try {
-            val values = jsonObject {
-                for (input in draft.inputs)
-                    add(input.field.key, JsonValue.fromString(input.value))
-            }
-            applyWordForm(editor, form.title, form.selected, action, values)
+            applyWordForm(editor, form.title, form.selected, action, draft.values())
             close()
             changed()
         } catch (error: Exception) {
@@ -80,6 +94,7 @@ internal class WordFormatDialog(
     }
     private fun content(draft: OpenWordForm): View {
         val form = draft.description
+        if (form.title == "段落设置") return paragraphPanel(studio, draft)
         val model = this
         val selected = binding<String?>(
             { Some(form.selected) },
@@ -134,13 +149,31 @@ internal class WordFormatDialog(
         val draft = current ?: return empty()
         val form = draft.description
         val model = this
+        val paragraph = form.title == "段落设置"
         val buttons = wordColumn {
             this.spacing = 8.0
+            if (paragraph && model.confirmDefault)
+                this.label("要更新当前文档的默认段落样式吗？使用此样式的段落也会更新。") { this.theme = Some(officeTheme) }
             if (model.warning != "") this.label(model.warning) { this.theme = Some(officeTheme) }
             this
                 .wrap {
                     this.spacing = 8.0
                     this.lineSpacing = 8.0
+                    if (paragraph) this.justify = MainAlignment.End
+                    if (paragraph)
+                        this
+                            .button(
+                                if (model.confirmDefault) "确认设为默认值" else "设为默认值",
+                                {
+                                    if (model.confirmDefault)
+                                        model.submit("default")
+                                    else
+                                        model.confirmDefault = true
+                                }
+                            ) {
+                                this.theme = Some(officeTheme);
+                                this.variant = ButtonVariant.Outline
+                            }
                     if (form.removable)
                         this
                             .button("删除样式", { model.submit("delete") }) {
@@ -165,15 +198,25 @@ internal class WordFormatDialog(
                     }
                     this
                         .button(
-                            if (form.title == "管理样式") "保存并应用" else "应用到所选段落",
+                            if (paragraph)
+                                "确定"
+                            else if (form.title == "管理样式") "保存并应用" else "应用到所选段落",
                             { model.submit("both") }
                         ) { this.theme = Some(officeTheme) }
                 }
         }
-        return wordDialog(opened.binding(), content(draft)) {
+        val body = content(draft)
+        val pane = if (paragraph)
+            wordScrollArea(body) {
+                this.theme = Some(officeTheme)
+                this.height = Some(590.0)
+            }
+        else
+            body
+        return wordDialog(opened.binding(), pane) {
             this.theme = Some(officeTheme)
-            this.width = 560.0
-            this.scrollable = true
+            this.width = if (paragraph) 656.0 else 560.0
+            this.scrollable = !paragraph
             this.title(form.title)
             this.description(form.hint)
             this.footer(buttons)

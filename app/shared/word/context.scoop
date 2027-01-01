@@ -227,6 +227,9 @@ internal fun wordContext(
                 commands.item("高亮")
                 commands.item("清除格式")
             }
+            commands.item("段落设置")
+            if (format.heading > 0L && format.collapsed)
+                commands.item(if (format.folded) "展开标题" else "折叠标题")
             commands.item("管理样式")
             if (format.list != ListKind.None) commands.item("编号模板")
             commands.item("字数统计")

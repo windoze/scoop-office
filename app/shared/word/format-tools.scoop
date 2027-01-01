@@ -22,10 +22,12 @@ internal struct WordForm(
     val choices: Array<WordChoice>,
     val fields: Array<WordSetting>,
     val hint: String,
-    val removable: Boolean = false
+    val removable: Boolean = false,
+    val paragraph: DocxParagraphStyle? = None,
+    val sample: String = ""
 )
 
-internal fun isWordForm(name: String): Boolean = name == "管理样式" || name == "编号模板"
+internal fun isWordForm(name: String): Boolean = name == "管理样式" || name == "编号模板" || name == "段落设置"
 
 private val inherited = WordChoice("", "继承")
 
@@ -203,8 +205,7 @@ internal fun wordForm(editor: Editor, name: String, selected: String = ""): Word
     "管理样式"
 )
     styleForm(editor, selected)
-else
-    listForm(editor, selected)
+else if (name == "段落设置") paragraphForm(editor) else listForm(editor, selected)
 
 private class WordFormValues(private val data: JsonValue) {
     fun raw(key: String): String = data[key]?.asString() ?: ""
@@ -356,6 +357,10 @@ internal fun applyWordForm(
     values: JsonValue
 ) {
     if (editor.marked != None) throw IllegalStateException(Some("请先结束输入"))
+    if (name == "段落设置") {
+        applyParagraphForm(editor, operation, values);
+        return
+    }
     val data = WordFormValues(values)
     if (name == "管理样式") {
         when (operation) {

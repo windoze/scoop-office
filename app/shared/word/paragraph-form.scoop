@@ -1,0 +1,380 @@
+package scoop.office.app
+
+import scoop.document.editor.*
+import scoop.office.docx.*
+import scoop.json.*
+import scoop.text.*
+import scoop.text.layout.*
+
+internal val paragraphTabs = ["缩进和间距", "换行和分页", "中文版式", "制表位"]
+
+private val yesNo = [WordChoice("1", "是"), WordChoice("0", "否")]
+
+internal fun paragraphNumber(value: Double): String {
+    if (value < 0.0) return "-" + paragraphNumber(-value)
+    val n = (value * 100.0 + 0.5).toLong()
+    return if (n % 100L == 0L) (n / 100L).toString() else (n.toDouble() / 100.0).toString()
+}
+
+private fun indentLabel(chars: Double?, points: Double): String = if (chars != None)
+    paragraphNumber(chars!!) + " 字符"
+else if (points == 0.0) "0 字符" else paragraphNumber(points) + " 磅"
+
+private fun lineRule(style: DocxParagraphStyle): String {
+    if (style.lineRule != "auto") return style.lineRule
+    if (style.line == 1.0) return "single"
+    if (style.line == 1.5) return "oneHalf"
+    if (style.line == 2.0) return "double"
+    return "multiple"
+}
+
+private fun tabValues(stops: Array<DocxTab>): String {
+    val text = StringBuilder()
+    for (i in 0L..<stops.size) {
+        val tab = stops[i]
+        if (i > 0L) text.append(", ")
+        text.append(paragraphNumber(tab.distance))
+    }
+    return text.toString()
+}
+
+private class ParagraphFields(val selected: Array<DocxParagraphStyle>) {
+    val fields = ArrayList<WordSetting>()
+    private fun field(
+        key: String,
+        title: String,
+        options: Array<WordChoice> = [],
+        read: (DocxParagraphStyle) -> String !{Throw<Throwable>}
+    ) {
+        val initial = read(selected[0L])
+        for (i in 1L..<selected.size) {
+            if (read(selected[i]) == initial) continue
+            val mixed = if (options.size == 0L)
+                options
+            else
+                Array<WordChoice>(options.size + 1L) { j ->
+                    if (j == 0L) WordChoice("", "保持原值") else options[j - 1L]
+                }
+            fields.add(WordSetting(key, title, "", mixed))
+            return
+        }
+        fields.add(WordSetting(key, title, initial, options))
+    }
+    private fun flag(
+        key: String,
+        title: String,
+        read: (DocxParagraphStyle) -> Boolean !{Throw<Throwable>}
+    ) {
+        field(key, title, yesNo) { p -> if (read(p)) "1" else "0" }
+    }
+    fun model(editor: Editor): WordForm {
+        field(
+            "align",
+            "对齐方式",
+            [
+                WordChoice("left", "左对齐"),
+                WordChoice("center", "居中"),
+                WordChoice("right", "右对齐"),
+                WordChoice("both", "两端对齐"),
+                WordChoice("distribute", "分散对齐")
+            ]
+        ) { p -> p.alignment }
+        field(
+            "heading",
+            "大纲级别",
+            Array<WordChoice>(10L) { n ->
+                WordChoice(n.toString(), if (n == 0L) "正文文本" else n.toString() + " 级")
+            }
+        ) { p -> p.heading.toString() }
+        flag("collapsed", "默认情况下折叠") { p -> p.collapsed }
+        field("left", "左侧") { p -> indentLabel(p.leftChars, p.left) }
+        field("right", "右侧") { p -> indentLabel(p.rightChars, p.right) }
+        field(
+            "special",
+            "特殊格式",
+            [WordChoice("none", "无"), WordChoice("first", "首行"), WordChoice("hanging", "悬挂")]
+        ) { p ->
+            val n = p.firstLineChars ?: p.firstLine
+            if (n == 0.0) "none" else if (n < 0.0) "hanging" else "first"
+        }
+        field("by", "缩进值") { p ->
+            val v = p.firstLineChars ?: p.firstLine
+            if (v == 0.0)
+                "2 字符"
+            else {
+                val distance = if (v < 0.0) -v else v
+                if (p.firstLineChars == None)
+                    indentLabel(None, distance)
+                else
+                    indentLabel(Some(distance), 0.0)
+            }
+        }
+        flag("mirror", "对称缩进") { p -> p.mirrorIndents }
+        flag("adjust", "定义文档网格时自动调整右缩进") { p -> p.adjustRightInd }
+        field("before", "段前（磅）") { p -> paragraphNumber(p.before) }
+        field("after", "段后（磅）") { p -> paragraphNumber(p.after) }
+        field(
+            "lineRule",
+            "行距",
+            [
+                WordChoice("single", "单倍行距"),
+                WordChoice("oneHalf", "1.5 倍行距"),
+                WordChoice("double", "双倍行距"),
+                WordChoice("atLeast", "最小值"),
+                WordChoice("exact", "固定值"),
+                WordChoice("multiple", "多倍行距")
+            ]
+        ) { p -> lineRule(p) }
+        field("line", "设置值") { p -> paragraphNumber(p.line) }
+        flag("contextual", "相同样式的段落间不添加间距") { p -> p.contextual }
+        flag("snap", "定义文档网格时对齐网格") { p -> p.snapToGrid }
+        flag("widows", "孤行控制") { p -> p.widows }
+        flag("keepNext", "与下段同页") { p -> p.keepNext }
+        flag("keepLines", "段中不分页") { p -> p.keepLines }
+        flag("page", "段前分页") { p -> p.pageBefore }
+        flag("overflow", "允许标点溢出边界") { p -> p.overflowPunctuation }
+        flag("latin", "自动调整中文与西文的间距") { p -> p.autoSpaceDE }
+        flag("digits", "自动调整中文与数字的间距") { p -> p.autoSpaceDN }
+        field("tabs", "制表位位置（磅）") { p -> tabValues(p.tabs) }
+        field(
+            "tabAlign",
+            "制表位对齐",
+            [
+                WordChoice("", "保留原对齐"),
+                WordChoice("left", "左对齐"),
+                WordChoice("center", "居中"),
+                WordChoice("right", "右对齐"),
+                WordChoice("decimal", "小数点对齐")
+            ]
+        ) { _ -> "" }
+        field(
+            "leader",
+            "前导符",
+            [
+                WordChoice("", "保留原前导符"),
+                WordChoice("none", "无"),
+                WordChoice("dot", "点线 ……"),
+                WordChoice("hyphen", "短划线 ----"),
+                WordChoice("underscore", "下划线 ____")
+            ]
+        ) { _ -> "" }
+        flag("clearTabs", "清除全部制表位") { _ -> false }
+        val hint = if (selected.size == 1L)
+            "应用于当前段落"
+        else
+            "已选 " + selected.size.toString() + " 个段落，留空保留原值"
+        val rows = paragraphs(editor.doc.input)
+        val range = rows[blockAt(rows, editor.range.start)]
+        val excerpt = StringBuilder()
+        var length = 0L
+        for (ch in editor.doc.input.index.slice(range)) {
+            if (ch.code >= 32 && ch.code != 0xfffc && ch.code != 0x2028) {
+                excerpt.append(ch)
+                length += 1L
+            }
+            if (length == 96L) break
+        }
+        val sample = if (length == 0L)
+            "调整段落的对齐方式、缩进和行距，可以让文档的层次更清晰。这里会随设置显示段落的排版效果。"
+        else
+            excerpt.toString()
+        return WordForm(
+            "段落设置",
+            "",
+            [],
+            fields.toArray(),
+            hint,
+            paragraph = Some(selected[0L]),
+            sample = sample
+        )
+    }
+}
+
+internal fun paragraphForm(editor: Editor): WordForm = ParagraphFields(editor.selectedParagraphs())
+    .model(editor)
+
+internal fun paragraphMeasure(raw: String, min: Double, max: Double): Double {
+    val n = raw.trim().toDoubleOrNone()
+    if (n == None || !n!!.isFinite() || n!! < min || n!! > max)
+        throw IllegalArgumentException(
+            Some("请输入 " + paragraphNumber(min) + " 到 " + paragraphNumber(max) + " 之间的数值")
+        )
+    return n!!
+}
+
+internal struct ParagraphIndent(val chars: Boolean, val value: Double) {
+    fun points(size: Double): Double = if (chars) value * size else value
+    fun count(): Double? = if (chars) Some(value) else None
+}
+
+internal fun paragraphIndent(raw: String, signed: Boolean = true): ParagraphIndent {
+    val text = raw.trim()
+    val chars = !text.endsWith("磅") && !text.endsWith("pt")
+    val count = if (text.endsWith("磅"))
+        1L
+    else if (text.endsWith("字符") || text.endsWith("pt")) 2L else 0L
+    val n = paragraphMeasure(
+        text.substring(0L, text.charLength - count),
+        if (signed) -1584.0 else 0.0,
+        1584.0
+    )
+    return ParagraphIndent(chars, n)
+}
+
+private fun paragraphStops(
+    source: String,
+    alignment: String,
+    leader: String,
+    old: Array<DocxTab>
+): Array<DocxTab> {
+    if (source.byteLength > 2048L) throw IllegalArgumentException(Some("制表位设置过长"))
+    val stops = ArrayList<DocxTab>()
+    var previous = 0.0
+    for (part in source.replace("，", ",").split(',')) {
+        val distance = paragraphMeasure(part, 0.05, 1584.0)
+        if (distance <= previous || stops.size >= 64L)
+            throw IllegalArgumentException(Some("制表位最多 64 个，请按从小到大排列"))
+        previous = distance
+        var tab = DocxTab(distance, "left")
+        for (saved in old)
+            if (paragraphNumber(saved.distance) == paragraphNumber(distance)) tab = saved
+        stops
+            .add(
+                tab.{
+                    alignment: if (alignment == "") tab.alignment else alignment,
+                    leader: if (leader == "") tab.leader else if (leader == "none") "" else leader
+                }
+            )
+    }
+    return stops.toArray()
+}
+
+/** Compare against the captured selection, including mixed values. Do not
+ * turn untouched inherited properties or rounded display values into overrides. */
+internal class ParagraphDraft(
+    private val form: WordForm,
+    private val values: JsonValue,
+    private val defaults: Boolean
+) {
+    private fun value(key: String): String = values[key]?.asString()?.trim() ?: ""
+    private fun changed(key: String): Boolean {
+        val raw = value(key)
+        if (raw == "") return false
+        for (field in form.fields)
+            if (field.key == key) {
+                if (raw == field.value && !defaults) return false
+                if (field.choices.size > 0L) {
+                    for (choice in field.choices)
+                        if (choice.id == raw) return true
+                    throw IllegalArgumentException(Some("请选择有效的" + field.label))
+                }
+                return true
+            }
+        return false
+    }
+    private fun check(key: String, old: Boolean): Boolean = if (changed(key))
+        value(key) == "1"
+    else
+        old
+
+    fun update(p: DocxParagraphStyle): DocxParagraphStyle {
+        var next = p.{
+            alignment: if (changed("align")) value("align") else p.alignment,
+            heading: if (changed("heading"))
+                value("heading").toLongOrNone() ?: p.heading
+            else
+                p.heading,
+            before: if (changed("before"))
+                paragraphMeasure(value("before"), 0.0, 1584.0)
+            else
+                p.before,
+            after: if (changed("after")) paragraphMeasure(value("after"), 0.0, 1584.0) else p.after,
+            mirrorIndents: check("mirror", p.mirrorIndents),
+            adjustRightInd: check("adjust", p.adjustRightInd),
+            contextual: check("contextual", p.contextual),
+            snapToGrid: check("snap", p.snapToGrid),
+            widows: check("widows", p.widows),
+            keepNext: check("keepNext", p.keepNext),
+            keepLines: check("keepLines", p.keepLines),
+            pageBefore: check("page", p.pageBefore),
+            overflowPunctuation: check("overflow", p.overflowPunctuation),
+            autoSpaceDE: check("latin", p.autoSpaceDE),
+            autoSpaceDN: check("digits", p.autoSpaceDN)
+        }
+        next = next.{collapsed: next.heading > 0L && check("collapsed", p.collapsed)}
+        if (changed("left")) {
+            val d = paragraphIndent(value("left"))
+            next = next.{left: d.points(p.font.size), leftChars: d.count()}
+        }
+        if (changed("right")) {
+            val d = paragraphIndent(value("right"))
+            next = next.{right: d.points(p.font.size), rightChars: d.count()}
+        }
+        if (changed("special") || changed("by")) {
+            val kind = value("special")
+            if (kind == "none")
+                next = next.{firstLine: 0.0, firstLineChars: None}
+            else {
+                if (kind == "") throw IllegalArgumentException(Some("请选择首行或悬挂缩进"))
+                val amount = paragraphIndent(if (value("by") == "") "2" else value("by"), false)
+                val d = amount.{value: if (kind == "hanging") -amount.value else amount.value}
+                next = next.{firstLine: d.points(p.font.size), firstLineChars: d.count()}
+            }
+        }
+        if (changed("lineRule") || changed("line")) {
+            val rule = value("lineRule")
+            val line = when (rule) {
+                case "single" -> 1.0
+                case "oneHalf" -> 1.5
+                case "double" -> 2.0
+                case "multiple" -> paragraphMeasure(value("line"), 0.05, 100.0)
+                case "" -> throw IllegalArgumentException(Some("请选择行距类型"))
+                else -> paragraphMeasure(value("line"), 1.0, 1584.0)
+            }
+            next = next.{
+                line: line,
+                lineRule: if (rule == "exact" || rule == "atLeast") rule else "auto"
+            }
+        }
+        if (check("clearTabs", false))
+            next = next.{tabs: []}
+        else if (changed("tabs") || changed("tabAlign") || changed("leader")) {
+            if (value("tabs") == "") throw IllegalArgumentException(Some("请先填写制表位位置"))
+            next = next.{
+                tabs: paragraphStops(value("tabs"), value("tabAlign"), value("leader"), p.tabs)
+            }
+        }
+        return next
+    }
+}
+
+internal fun applyParagraphForm(editor: Editor, operation: String, values: JsonValue) {
+    val defaults = operation == "default"
+    if (!defaults && operation != "both") throw IllegalArgumentException(Some("无效的段落操作"))
+    val draft = ParagraphDraft(paragraphForm(editor), values, defaults)
+    if (!defaults) {
+        editor.editParagraphs { p -> draft.update(p) }
+        return
+    }
+    val sheet = editor.doc.styles()
+    val id = sheet.defaultId("paragraph")
+    val entry = sheet.lookup(id) ?: throw IllegalArgumentException(Some("此文档没有默认段落样式"))
+    val base = sheet.resolve(id)
+    val next = draft.update(base)
+    if (next.left +
+        next.right +
+        (if (next.firstLine > 0.0) next.firstLine else 0.0) >=
+        editor.doc.paper.bodyWidth *
+        0.75
+    )
+        throw IllegalArgumentException(Some("缩进超出页面范围"))
+    val mask = docxParagraphDifference(base, next)
+    if (mask != 0L)
+        editor
+            .defineStyle(
+                entry.{
+                    defined: entry.defined or mask,
+                    properties: mergeDocxParagraph(entry.properties, next, mask)
+                }
+            )
+}

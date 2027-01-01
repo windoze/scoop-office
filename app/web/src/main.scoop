@@ -303,7 +303,9 @@ internal class WebEditor {
                     )
                         throw IllegalStateException(Some("文档或选区已更改，请重新打开对话框"))
                     submitWordForm(e, text, input)
-                } else
+                } else if (text == "展开标题" || text == "折叠标题")
+                    e.toggleHeading()
+                else
                     actions.run(text, page, input)
             }
 
@@ -343,6 +345,7 @@ internal class WebEditor {
                     case "设置作者" -> e.review.author
                     case "裁剪图片" -> e.cropText()
                     case "题注" -> e.captionText()
+                    case "段落设置" -> wordFormSource(e, text, "")
                     case "管理样式" -> wordFormSource(e, text, String.fromUtf8(incoming(0)))
                     case "编号模板" -> wordFormSource(e, text, String.fromUtf8(incoming(0)))
                     else -> throw IllegalArgumentException()
@@ -504,7 +507,7 @@ internal class WebEditor {
                 // Print a separate, complete layout. The viewport cache
                 // can still be provisional and includes editing overlays.
                 if (text == "text") {
-                    val book = WordLayout(studio.layout).layout(e.doc)
+                    val book = WordLayout(studio.layout, expandHeadings = true).layout(e.doc)
                     output(studio.printDocument(book).pdf())
                 } else {
                     output(panels.pdf(studio, pack, String.fromUtf8(incoming(0))))

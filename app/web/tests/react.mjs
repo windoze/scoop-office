@@ -7,15 +7,21 @@ export async function reactEditor(page, home, runtime) {
     stdin:{
       resolveDir:fileURLToPath(new URL("../../react/", import.meta.url)),
       contents:`
-        import { StrictMode, createElement as h, createRef } from "react";
+        import { StrictMode, createElement as h, createRef, useLayoutEffect } from "react";
         import { createRoot } from "react-dom/client";
         import { ScoopOfficeEditor } from "./index.mjs";
         const root = createRoot(document.querySelector("main"));
         const ref = createRef();
         const changes = [];
         const ready = [];
+        function Replacement() {
+          // A host can resize its workspace in the same commit that removes
+          // the editor. The old window must already have stopped measuring.
+          useLayoutEffect(() => { window.dispatchEvent(new Event("resize")); }, []);
+          return null;
+        }
         function render(props = {}) {
-          root.render(h(StrictMode, null, props.hide ? null : h(ScoopOfficeEditor, {
+          root.render(h(StrictMode, null, props.hide ? h(Replacement) : h(ScoopOfficeEditor, {
             src:${JSON.stringify(runtime)}, initialKind:"word", ref, style:{height:"80vh"},
             onReady:editor => ready.push(editor),
             onError:error => { throw error; },

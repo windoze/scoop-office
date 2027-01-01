@@ -2,7 +2,7 @@
   "name": "scoop-office",
   "productName": "Scoop Office",
   "description": "A local-first editor for documents, workbooks and presentations",
-  "version": "0.7.2",
+  "version": "0.8.0",
   "private": true,
   "author": "Windoze <windoze@users.noreply.github.com>",
   "license": "MIT OR Apache-2.0",
@@ -11,7 +11,8 @@
     "start": "python3 scripts/native.py",
     "icons": "node scripts/icons.mjs",
     "check": "node app/web/check.mjs build/web",
-    "test": "node --test tests/*.test.mjs",
+    "test": "node --test tests/*.test.mjs && npm run check:react",
+    "check:react": "tsc --noEmit --strict --module nodenext --target ES2022 --jsx react-jsx app/react/example.tsx",
     "bundle": "python3 scripts/native.py --bundle",
     "smoke": "python3 scripts/native.py --smoke",
     "browser": "node tests/browser.mjs",
@@ -19,6 +20,11 @@
   },
   "devDependencies": {
     "@resvg/resvg-js": "2.6.2",
-    "playwright-core": "1.66.1"
+    "@types/react": "19.2.18",
+    "esbuild": "0.27.7",
+    "playwright-core": "1.66.1",
+    "react": "19.2.8",
+    "react-dom": "19.2.8",
+    "typescript": "5.9.3"
   }
 }

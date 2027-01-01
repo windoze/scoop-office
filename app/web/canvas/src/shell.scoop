@@ -1,0 +1,99 @@
+package scoop.office.app
+
+import scoop.document.view.PrintDocument
+import scoop.graphics.Rect
+import scoop.json.*
+import scoop.window.*
+import scoop.window.LogicalSize as WindowSize
+
+internal class OfficeShell(window: Window) {
+    val picker = OfficePicker(window)
+    private var popup: OfficeContextMenu? = None
+    val busy: Boolean get() = picker.busy || popup.isSome
+
+    fun present(playing: Boolean, owned: Boolean): Boolean {
+        if (playing || owned) send(5, if (playing) "enter" else "exit")
+        return playing
+    }
+
+    fun title(text: String) {
+        send(6, text)
+    }
+
+    fun pick(
+        active: ActiveApplication,
+        name: String?,
+        extensions: Array<String>,
+        done: PathReceiver
+    ) {
+        picker.pick(active, name, extensions, done)
+    }
+
+    fun menu(app: ActiveApplication, box: Rect, command: (String) -> Unit !UiEffects) {
+        val items = OfficeContextMenu()
+        items.item("打印…") { command("print") }
+        items.item("另存为 PDF…") { command("pdf") }
+        val rect = LogicalRect(LogicalPosition(box.x, box.y), WindowSize(box.width, box.height))
+        showMenu(app, PopupPlacement.Anchor(rect), items)
+    }
+
+    fun showMenu(app: ActiveApplication, placement: PopupPlacement, items: OfficeContextMenu) {
+        val point = when (placement) {
+            case Pointer(val p) -> p
+            case Anchor(val a) -> LogicalPosition(a.origin.x, a.origin.y + a.size.height)
+        }
+        popup = Some(items)
+        send(
+            7,
+            Json
+                .stringify(
+                    jsonObject {
+                        add("x", JsonValue.fromDouble(point.x))
+                        add("y", JsonValue.fromDouble(point.y))
+                        add(
+                            "items",
+                            jsonArray {
+                                for (item in items.items) {
+                                    add(
+                                        jsonObject {
+                                            add("label", JsonValue.fromString(item.label))
+                                            add("enabled", JsonValue.fromBoolean(item.enabled))
+                                            add("divider", JsonValue.fromBoolean(item.divide))
+                                        }
+                                    )
+                                }
+                            }
+                        )
+                    }
+                )
+        )
+    }
+
+    fun choose(index: Long) {
+        val menu = popup ?: return
+        popup = None
+        if (index >= 0L && index < menu.items.size && menu.items[index].enabled)
+            menu.items[index].action()
+    }
+
+    fun print(active: ActiveApplication, pages: PrintDocument, done: (String) -> Unit !UiEffects) {
+        sendBytes(3, pages.pdf())
+        done("已生成打印预览")
+    }
+
+    fun event(event: ApplicationEvent, quit: () -> Unit, announce: (String) -> Unit) {
+        when (event) {
+            case Window(_, WindowEvent.CloseRequested) -> quit()
+            else -> Unit
+        }
+    }
+
+    fun exit(active: ActiveApplication) {
+        send(8, "close")
+    }
+
+    fun close() {
+        picker.close()
+        popup = None
+    }
+}

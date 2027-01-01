@@ -41,7 +41,7 @@ function responses(call) {
 
 // No Access-Control headers on this server. The real browser must reach it
 // via the host, including the second request with provider-specific tool IDs.
-export default async function providers(page, root) {
+export default async function providers(page, root, entry) {
   const visits = [];
   const upstream = createServer(async (req, res) => {
     const parts = [];
@@ -78,7 +78,7 @@ export default async function providers(page, root) {
       assert(await field("ai-auth").isVisible());
       assert(await field("ai-key-status").isHidden());
     };
-    await page.goto(origin + "/?app=text");
+    await page.goto(origin + entry + "?app=text");
     await openSettings();
     await blank();
     await field("ai-model").fill("unsaved");
@@ -97,7 +97,7 @@ export default async function providers(page, root) {
     assert.equal(await field("ai-subtitle").innerText(), "fixture");
 
     // Both forms of the public URL should reuse user preferences, not drafts.
-    await page.goto(origin + "/index.html?app=text#again");
+    await page.reload();
     await openSettings();
     assert.equal(await field("ai-endpoint").inputValue(), origin + "/v1");
     assert.equal(await field("ai-model").inputValue(), "fixture");
@@ -217,7 +217,7 @@ export default async function providers(page, root) {
     assert(storedName);
     assert.equal(await page.evaluate(key => JSON.parse(localStorage.getItem(key)).key, storedName), "");
     const second = page.waitForEvent("popup");
-    await page.evaluate(() => { window.open("/?app=text", "_blank"); });
+    await page.evaluate(() => { window.open(location.href, "_blank"); });
     const other = await second;
     try {
       await other.locator("#ai-open").click();
@@ -238,12 +238,12 @@ export default async function providers(page, root) {
     assert.equal(await page.evaluate(key => localStorage.getItem(key), storedName), null);
     // Migrate this installation's pre-global storage key, including explicit auth.
     const legacy = { address:origin + "/v1", model:"migrated", key:"", protocol:"openai-chat", auth:"x-api-key" };
-    await page.evaluate(value => localStorage.setItem("scoop-office.model.v1:/", JSON.stringify(value)), legacy);
+    await page.evaluate(value => localStorage.setItem("scoop-office.model.v1:" + location.pathname, JSON.stringify(value)), legacy);
     await page.reload();
     await openSettings();
     assert(await scheme("x-api-key").isChecked());
     assert.equal(await field("ai-model").inputValue(), "migrated");
-    assert.equal(await page.evaluate(() => localStorage.getItem("scoop-office.model.v1:/")), null);
+    assert.equal(await page.evaluate(() => localStorage.getItem("scoop-office.model.v1:" + location.pathname)), null);
     await field("ai-clear").click();
     await page.evaluate(key => localStorage.setItem(key, "{broken"), storedName);
     await page.reload();

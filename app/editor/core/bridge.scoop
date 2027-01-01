@@ -29,7 +29,7 @@ internal typealias PictureReceiver = (Array<Byte>) -> Unit !UiEffects
 internal typealias PathReceiver = (Path) -> Unit !UiEffects
 
 internal class OfficeBridge(
-    val desktop: Desktop,
+    val desktop: EditorHost,
     val documentId: Long,
     private val modified: UiAction,
     private val redraw: UiAction,

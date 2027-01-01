@@ -1,0 +1,132 @@
+package scoop.office.app
+
+import scoop.document.editor.*
+import scoop.graphics.text.FontCollection
+import scoop.json.*
+import scoop.text.*
+import scoop.text.layout.*
+import scoop.text.layout.skia.*
+import scoop.ui.*
+import scoop.window.*
+
+private class CanvasEditor : Closeable {
+    private val faces = openFonts(
+        documentFontEntries(
+            [
+                FontEntry("sans-serif", receive(2)),
+                FontEntry("DejaVu Sans", receive(3)),
+                FontEntry("DejaVu Serif", receive(4)),
+                FontEntry("DejaVu Sans Mono", receive(5))
+            ]
+        )
+    )
+    private val studio = Studio(platform = Some(faces), decodeExtra = ::officePicture)
+    private val fonts = FontCollection(false)
+    private var editor: OfficeEditor? = None
+    private var last = ""
+
+    fun connect(host: UiHost, active: ActiveApplication, window: Window) {
+        val proxy = active.proxy()
+        val wake: UiAction = { val _ = proxy.post { _ -> Unit } }
+        for (entry in faces.pack.entries)
+            fonts.register(entry.data, entry.family, entry.collectionIndex)
+        val current = createOfficeEditor(host, window, studio, wake, { send(8, "close") })
+        editor = Some(current)
+        current.suite.desktop.ui = host
+            .attach(window, { scope -> current.root(scope) }, Some(fonts))
+        wake()
+    }
+
+    fun dispatch(kind: Int): Int {
+        try {
+            applyCommand(kind)
+        } catch (_: Throwable) {
+            send(11, "无法执行操作，请检查文档、格式和编辑器状态")
+        }
+        return 1
+    }
+
+    private fun applyCommand(kind: Int) {
+        val current = editor ?: throw IllegalStateException()
+        val suite = current.suite
+        val shell = suite.desktop.shell
+        val text = String.fromUtf8(receive(1))
+        when (kind) {
+            case 1 -> current.command(text)
+            case 2 -> current.open(text, receive(0))
+            case 3 -> shell.picker.receive(text)
+            case 4 -> shell.choose(text.toLongOrNone() ?: -1L)
+            case 5 -> sendBytes(10, current.exportBytes(text))
+            case 6 -> current.setReadOnly(text == "1")
+            case 7 -> suite.currentJob?.acknowledge(text == "1")
+            else -> throw IllegalArgumentException()
+        }
+        suite.desktop.wake()
+        publish(current.state)
+    }
+
+    fun event(active: ActiveApplication, event: ApplicationEvent) {
+        val current = editor ?: return
+        current.event(active, event)
+        when (event) {
+            case AboutToWait -> publish(current.state)
+            else -> Unit
+        }
+    }
+
+    private fun publish(model: OfficeEditorState) {
+        val state = Json
+            .stringify(
+                jsonObject {
+                    add("kind", JsonValue.fromString(model.kind))
+                    add("name", JsonValue.fromString(model.name))
+                    add("id", JsonValue.fromLong(model.id))
+                    add("revision", JsonValue.fromLong(model.revision))
+                    add("dirty", JsonValue.fromBoolean(model.dirty))
+                    add("unsaved", JsonValue.fromBoolean(model.unsaved))
+                    add("readOnly", JsonValue.fromBoolean(model.readOnly))
+                    add("busy", JsonValue.fromBoolean(model.busy))
+                    add("prompt", JsonValue.fromString(model.prompt))
+                    add("information", JsonValue.fromBoolean(model.information))
+                }
+            )
+        if (state == last) return
+        last = state
+        send(9, state)
+    }
+
+    public override fun close() {
+        editor?.close()
+        editor = None
+        studio.close()
+        fonts.close()
+    }
+}
+
+fun main() {
+    val canvas = CanvasEditor()
+    handle(Context(officeTheme)) {
+        val ui = UiHost { host, active, event ->
+            when (event) {
+                case SceneConnected(val window) -> canvas.connect(host, active, window)
+                else -> canvas.event(active, event)
+            }
+        }
+        try {
+            mountWindow("Scoop Office", ui)
+            mountOffice(
+                false,
+                { kind ->
+                    handle(Context(officeTheme)) {
+                        canvas.dispatch(kind)
+                    }
+                },
+                { canvas.close() }
+            )
+        } catch (error: Throwable) {
+            ui.close()
+            canvas.close()
+            throw error
+        }
+    }
+}

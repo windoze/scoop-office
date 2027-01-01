@@ -1,0 +1,113 @@
+package scoop.office.app
+
+import scoop.collections.LinkedHashMap
+import scoop.graphics.*
+import scoop.graphics.text.FontCollection
+import scoop.office.pptx.*
+
+private struct SlideRecording(
+    val slide: PptxSlide,
+    val bounds: Rect,
+    val drawing: Drawing,
+    val templates: Array<PptxTemplate>
+)
+
+/** Reuse one recording for the large page and its visible thumbnail. Cache only
+ * visited pages. Gesture previews never mutate a retained page or the model. */
+internal class SlideArtwork(var fonts: FontCollection) : Closeable {
+    private val drawings = LinkedHashMap<Long, SlideRecording>()
+    fun clear() {
+        while (drawings.size > 0L)
+            drawings.remove(drawings.keys.iterator().next()!!)?.drawing?.close()
+    }
+    public override fun close() {
+        clear()
+    }
+    fun paintTemplate(c: Canvas, deck: PptxPresentation, t: PptxTemplate, rect: Rect) {
+        val parent = pptxTemplate(deck, t.parent)
+        val page = PptxSlide(
+            t.shapes,
+            background = if (t.background == "") parent?.background ?: "FFFFFF" else t.background,
+            layoutId = t.parent,
+            showMaster = t.showMaster,
+            picture = t.picture,
+            inheritBackground = t.background == "" && t.picture.bytes.size == 0L
+        )
+        c
+            .withState { canvas ->
+                canvas.translate(rect.x, rect.y)
+                canvas.scale(rect.width / deck.width, rect.height / deck.height)
+                renderSlide(
+                    fonts,
+                    deck,
+                    canvas,
+                    page,
+                    Rect(0.0, 0.0, deck.width, deck.height),
+                    -1L,
+                    None
+                )
+            }
+    }
+    fun paint(
+        c: Canvas,
+        deck: PptxPresentation,
+        page: Long,
+        rect: Rect,
+        active: Long = -1L,
+        preview: PptxShape? = None
+    ) {
+        if (page < 0L || page >= deck.slides.size || rect.width <= 0.0 || rect.height <= 0.0) return
+        if (deck.width <= 0.0 || deck.height <= 0.0) return
+        val bounds = Rect(0.0, 0.0, deck.width, deck.height)
+        val slide = deck.slides[page]
+        c
+            .withState { canvas ->
+                canvas.translate(rect.x, rect.y)
+                canvas.scale(rect.width / deck.width, rect.height / deck.height)
+                when (preview) {
+                    case Some(_) -> renderSlide(fonts, deck, canvas, slide, bounds, active, preview)
+
+                    case None -> {
+                        val old = drawings.remove(page)
+                        val drawing = when (old) {
+                            case Some(val item) -> {
+                                if (item.bounds ==
+                                    bounds &&
+                                    item.templates ===
+                                    deck.templates &&
+                                    item.slide.layoutId ==
+                                    slide.layoutId &&
+                                    item.slide.showMaster ==
+                                    slide.showMaster &&
+                                    item.slide.inheritBackground ==
+                                    slide.inheritBackground &&
+                                    item.slide.picture.bytes ===
+                                    slide.picture.bytes &&
+                                    item.slide.shapes ===
+                                    slide.shapes &&
+                                    item.slide.background ==
+                                    slide.background
+                                )
+                                    item.drawing
+                                else {
+                                    item.drawing.close()
+                                    recordDrawing(bounds) { recorder ->
+                                        renderSlide(fonts, deck, recorder, slide, bounds, -1L, None)
+                                    }
+                                }
+                            }
+
+                            case None ->
+                                recordDrawing(bounds) { recorder ->
+                                    renderSlide(fonts, deck, recorder, slide, bounds, -1L, None)
+                                }
+                        }
+                        if (drawings.size >= 12L)
+                            drawings.remove(drawings.keys.iterator().next()!!)?.drawing?.close()
+                        drawings.put(page, SlideRecording(slide, bounds, drawing, deck.templates))
+                        canvas.drawDrawing(drawing)
+                    }
+                }
+            }
+    }
+}

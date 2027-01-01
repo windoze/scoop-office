@@ -16,7 +16,7 @@ internal class AppScene : Closeable {
                 case SceneConnected(val target) ->
                     state
                         .connect(ui, active, target, OfficeShell(target)) { desktop, _ ->
-                            val _ = mountSuite(desktop, false, false)
+                            val _ = mountEditor(desktop, false, false)
                         }
 
                 else -> state.dispatch(active, event)

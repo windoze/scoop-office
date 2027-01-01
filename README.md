@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/windoze/scoop-office/actions/workflows/ci.yml/badge.svg)](https://github.com/windoze/scoop-office/actions/workflows/ci.yml)
 
-编辑文档、工作簿和演示文稿。桌面版每份文件有独立窗口，可以同时编辑多份同类型文件。桌面应用使用 Scoop UI、原生窗口和 Skia，直接编译为机器码，可离线工作。浏览器使用独立的 WasmGC 构建。两端共享文字、表格、演示的编辑规则、排版引擎和 Office 格式库。
+编辑文档、工作簿和演示文稿。桌面版每份文件有独立窗口，可以同时编辑多份同类型文件。桌面应用使用 Scoop UI、原生窗口和 Skia，直接编译为机器码，可离线工作。浏览器把同一个 [Scoop UI 编辑器](app/editor) 编译为 WasmGC，在 Canvas 上绘制。桌面与网页共用功能区、选区、编辑命令、排版和 Office 格式库。其他网页可以使用 [React 组件](app/react) 嵌入编辑器。
 
 [在线使用 Scoop Office](https://registry.scoop-lang.org/artifacts/office-lite/index.html) · [下载桌面版](https://github.com/windoze/scoop-office/releases/latest)
 
@@ -59,17 +59,17 @@
 
 编辑器会用不同颜色显示协作者的光标和近期修改。上文发生变化时，编辑器尽量保持你正在阅读的行的位置。
 
-桌面和网页均支持 Chat Completions、Responses 和 Anthropic Messages，每种协议都可选 Bearer 或 x-api-key。点「设置」可配置模型和测试连接。没有已保存的配置时各项留空。保存后，桌面版的所有文档共用本机配置，网页版的所有同源页面共用浏览器本地存储。密钥以明文保存在本地，可随时清除密钥或全部设置。模型不允许跨域访问时，使用[本机同源代理](docs/assistant.md#在本机运行网页版)。
+桌面和网页均支持 Chat Completions、Responses 和 Anthropic Messages，每种协议都可选 Bearer 或 x-api-key。点「设置」可配置模型和测试连接。没有已保存的配置时各项留空。保存后，桌面版的所有文档共用本机配置，网页 Canvas 的配置仅保留在当前实例中。桌面密钥以明文保存在本地，可随时清除密钥或全部设置。模型不允许跨域访问时，使用[本机同源代理](docs/assistant.md#在本机运行网页版)。
 
 「我来写」标明你负责当前段落，选中相应段落后可以交回。人与 AI 使用同一套分工标记。标记没有锁定作用，助手依靠提示词和协作动态判断如何避让。需要讨论时可以直接说「先聊思路，别改稿」。详见[共同写作和模型配置](docs/assistant.md)。
 
 ## 导出 PDF 和打印
 
-桌面端的打印菜单和网页端的文件菜单均可导出 PDF 或打印。按 Ctrl+P 或 ⌘P 打印，桌面端加 Shift 可直接导出 PDF。PDF 使用当前文档内容，原文件名、保存点和撤销记录不变。网页端先生成 PDF，再从预览打印。浏览器无法直接打印时可以打开或下载 PDF。
+桌面与网页的打印菜单均可导出 PDF 或打印。按 Ctrl+P 或 ⌘P 打印，桌面端加 Shift 可直接导出 PDF。PDF 使用当前文档内容，原文件名、保存点和撤销记录不变。网页端先生成 PDF，再从预览打印。浏览器无法直接打印时可以打开或下载 PDF。
 
 文字输出完整分页并排除选区、光标和临时检查标记。演示按原始尺寸每张一页，跳过隐藏页，使用静态画面。字体和文件导入差异可能影响排版。
 
-工作簿按可见且有内容的区域自动分页，选择横向或纵向 A4。桌面编辑器使用当前工作簿的计算结果，网页端在输出前重算支持的公式。命令行 `--convert` 直接读取源文件中缓存的公式结果。若缓存已过期，请先在编辑器中重新计算并保存工作簿。
+工作簿按可见且有内容的区域自动分页，选择横向或纵向 A4。编辑器使用当前工作簿的计算结果。命令行 `--convert` 直接读取源文件中缓存的公式结果。若缓存已过期，请先在编辑器中重新计算并保存工作簿。
 
 ## 使用功能区
 
@@ -79,7 +79,7 @@
 - **表格**　在名称框输入 `E3:E8`，切换到「数字」设置货币或小数位，在「插入」选择图表类型，选中图表后到「图表设计」调整标题和图例。编辑公式时可拖选引用区域。选区状态栏显示平均值、计数和求和。详见[工作簿操作和兼容范围](docs/spreadsheets.md)。
 - **演示**　选择带文字的对象后，在「开始」中设置文字格式，作用于整个对象。按住 Shift 点选多个对象，用「排列」对齐、等距分布、调整尺寸或翻转。可对表格增加或删除行列。「幻灯片」支持移动、复制、隐藏和分节。「设计」「切换」「动画」「放映」提供相应命令。详见[演示操作和多来源编辑接口](docs/presentations.md)。
 
-原生应用在启动时注册一组可用的常用字体。打开字体菜单可按英文名称筛选，用方向键选择、回车确认、Esc 取消。字号菜单也可直接输入 1 到 400 之间的整数磅值。窗口变窄时从「更多」进入剩余命令。网页端布局和可用命令略有不同。
+原生应用在启动时注册一组可用的常用字体。打开字体菜单可按英文名称筛选，用方向键选择、回车确认、Esc 取消。字号菜单也可直接输入 1 到 400 之间的整数磅值。窗口变窄时从「更多」进入剩余命令。浏览器使用打包字体和可加载的内嵌字体，换行可能与桌面略有不同。
 
 [多来源编辑、审批与验收](docs/editor-transactions.md)说明三个工作区的授权范围、回执、候选预览和撤销行为。
 
@@ -153,6 +153,12 @@ python3 -m http.server --directory build/web
 
 格式和排版回归包括 10 份 DOCX、12 种格式往返，以及后台分页暂停时的编辑与远跳。浏览器验证组合输入、连续输入、撤销重做、保存点和多个工作区之间的状态隔离。
 
+## 嵌入编辑器
+
+原生宿主可通过 [createOfficeEditor](app/editor/component.scoop) 创建会话。浏览器可以直接用 [mountOffice](app/web/web/office-editor.mjs)，也可以使用 [React 组件与示例](app/react/README.md)。[宿主接入说明](app/editor/README.md) 描述资源所有权和保存行为。
+
+构建 Web 后运行 `python3 scripts/package-editor.py`，可在 `dist/editor` 获得 React 本地安装包和可自托管的运行时。嵌入其他页面只需这两份文件。
+
 ## 界面资源
 
 桌面和网页使用同一组 [Lucide 图标](packaging/Lucide-LICENSE.txt)。源代码已包含生成后的路径，常规构建无需额外下载图标。需要更换图标时见 [生成脚本](scripts/lucide.cjs)。文字工作区共用的[西文字体和许可](vendor/scoop-text/src/scoop.document.editor/src/fonts)随应用分发。网页内置的 DejaVu 字体与[许可](app/web/fonts/LICENSE)一起存放。
@@ -162,13 +168,13 @@ python3 -m http.server --directory build/web
 分层依据、工作稿兼容范围和回归入口见[编辑器职责与验收](docs/editor-boundaries.md)。
 
 - [文字编辑器](vendor/scoop-text/src/scoop.document.editor) 提供文档、编辑事务、阅读锚点和编辑通知。Office 和 Word Lite 示例分别依赖这个库。
-- [工作簿与演示编辑](vendor/scoop-text/src/scoop.office.editing) 处理共用事务、建议和冲突。浏览器通过 [Wasm 适配器](app/web/panels) 调用这些规则。
+- [工作簿与演示编辑](vendor/scoop-text/src/scoop.office.editing) 处理共用事务、建议和冲突。两端都在共享工作区直接调用这些规则。
 - [Office 共用代码](app/shared) 放置默认模板、表格绘制、图表、主题和分页打印。
 - [协作编辑](app/collaboration/src) 提供本地用户与 AI 的署名、分工、提交、引用和版本恢复。桌面与网页共用[模型工具和提示词](app/collaboration/src/partner-tools.scoop)，对话不进入文档历史。
-- [模型客户端](app/assistant/client.scoop) 在桌面和网页复用协议、工具历史和流式请求。浏览器端在独立 Worker 运行 Wasm 客户端。
-- [原生工作区](app/native/src) 分为文字、表格、演示三个模块，窗口负责调度、系统文件对话框和异步读写。关闭前逐文档核对保存点。
+- [模型客户端](app/assistant/client.scoop) 在桌面和网页复用协议、工具历史和流式请求。Canvas 客户端通过浏览器事件循环驱动请求。
+- [共享编辑器](app/editor) 包含文字、表格、演示和应用界面。[原生宿主](app/native/src) 负责窗口调度、系统文件对话框和异步读写。关闭前逐文档核对保存点。
 - [工作稿与版本](app/workspace) 统一表格和演示的工作稿封装、版本说明、引用与恢复。桌面和网页共用同一套读写逻辑。
-- [网页工作区](app/web) 独立管理浏览器输入、下载、后台任务和多工作区交互。网页按发起下载的快照设置保存点。
+- [网页宿主](app/web/canvas) 挂载同一个编辑器。网页适配层管理浏览器文件、打印预览、全屏和组件生命周期。原有网页接口通过发行目录中的 `compat.html` 保留。
 - [素材声明](NOTICE.md) 和 [发布工作流](.github/workflows/release.yml)。
 
 许可为 MIT 或 Apache-2.0。

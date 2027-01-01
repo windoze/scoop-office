@@ -978,6 +978,44 @@ internal fun slideBackground(
         c.withState { layer -> artShape(layer, fonts, item) }
 }
 
+/** Playback effects stay in slide coordinates, before the shape transform. */
+internal fun artAnimatedShape(
+    frame: Canvas,
+    fonts: FontCollection,
+    item: PptxShape,
+    effect: String,
+    f: Double
+) {
+    if (f <= 0.0) return
+    frame
+        .withState { layer ->
+            if (f < 1.0) {
+                when (effect) {
+                    case "zoom" -> {
+                        layer
+                            .translate(
+                                (item.x + item.width * 0.5) * (1.0 - f),
+                                (item.y + item.height * 0.5) * (1.0 - f)
+                            )
+                        layer.scale(f, f)
+                    }
+
+                    case "fly" -> layer.translate((f - 1.0) * (item.x + item.width), 0.0)
+                    case "wipe" ->
+                        layer
+                            .clipRect(
+                                Rect(item.x, item.y, item.width * f, item.height)
+                            )
+                    case "fade" -> layer.saveLayer(f)
+                    else -> Unit
+                }
+            }
+            artShape(layer, fonts, item)
+            if (f < 1.0 && effect == "fade") layer.restore()
+            Unit
+        }
+}
+
 internal fun renderSlide(
     fonts: FontCollection,
     deck: PptxPresentation,

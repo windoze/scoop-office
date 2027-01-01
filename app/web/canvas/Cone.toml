@@ -1,0 +1,62 @@
+schema = 1
+
+[cone]
+group = "scoop"
+name = "office-canvas"
+version = "0.8.0"
+kind = "executable"
+supported-targets = ["wasm32-unknown-wasmgc"]
+
+[dependencies]
+# Avoid copying the full ZIP on each partial read in Wasm GC.
+"scoop:scoop.archive" = "0.2.0"
+"scoop:scoop.office.format" = { path = "../scoop.office.format", version = "0.2.0" }
+"scoop:scoop.document.editor" = { path = "../scoop.document.editor", version = "0.2.1" }
+"scoop:scoop.office.opc" = { path = "../scoop.office.opc", version = "0.2.0" }
+"scoop:scoop.math" = "0.2.0"
+"scoop:scoop.office" = { path = "../scoop.office", version = "0.2.0" }
+"scoop:scoop.office.docx" = { path = "../scoop.office.docx", version = "0.2.1" }
+"scoop:scoop.office.objects" = { path = "../scoop.office.objects", version = "0.2.0" }
+"scoop:scoop.office.editing" = { path = "../scoop.office.editing", version = "0.2.2" }
+"scoop:scoop.office.xlsx" = { path = "../scoop.office.xlsx", version = "0.2.0" }
+"scoop:scoop.office.pptx" = { path = "../scoop.office.pptx", version = "0.2.2" }
+"scoop:scoop.document.editing" = { path = "../scoop.document.editing", version = "0.2.0" }
+"scoop:scoop.document.view" = { path = "../scoop.document.view", version = "0.2.0" }
+"scoop:scoop.document.layout" = { path = "../scoop.document.layout", version = "0.2.1" }
+"scoop:scoop.json" = "0.2.0"
+"scoop:scoop.core" = "0.1.0"
+"scoop:scoop.std" = "0.2.0"
+"scoop:scoop.platform" = "0.2.0"
+"scoop:scoop.graphics" = "0.2.0"
+"scoop:scoop.graphics.tiff" = "0.2.0"
+"scoop:scoop.graphics.emf" = "0.2.0"
+"scoop:scoop.graphics.text" = "0.2.0"
+"scoop:scoop.surface" = "0.2.0"
+"scoop:scoop.ui" = "0.2.0"
+"scoop:scoop.window" = "0.2.1"
+"scoop:scoop.text" = "0.2.0"
+"scoop:scoop.text.layout" = { path = "../scoop.text.layout", version = "0.2.0" }
+"scoop:scoop.text.layout.skia" = "0.2.0"
+"scoop:scoop.text.layout.ui" = "0.2.0"
+
+"scoop:scoop.ui.style" = "0.2.0"
+"scoop:scoop.ui.style.fluent" = "0.2.0"
+"scoop:scoop.ui.component" = "0.2.0"
+"scoop:scoop.llm.compat" = { path = "../scoop.llm.compat", version = "0.1.0" }
+"scoop:scoop.llm.client" = "0.2.0"
+"scoop:scoop.asyncio" = "0.2.0"
+"scoop:scoop.url" = "0.2.0"
+"scoop:scoop.http.client" = "0.2.0"
+
+[native]
+c_flags = ["-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter"]
+[[native.sources]]
+path = "slide_font.c"
+[[native.sources]]
+path = "bridge.c"
+
+[registry]
+default = "https://registry.scoop-lang.org/"
+
+[overrides]
+"scoop:scoop.text.layout" = { path = "../scoop.text.layout" }

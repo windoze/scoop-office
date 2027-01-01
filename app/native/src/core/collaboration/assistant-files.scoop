@@ -1,0 +1,22 @@
+package scoop.office.app
+
+import scoop.platform.env.homeDirectory
+import scoop.platform.fs.*
+
+internal fun assistantProfileFile(): Path? = homeDirectory()
+    ?.resolve(Path.fromString(".config/scoop-office/ai.json"))
+
+internal fun readProfile(path: Path): String? {
+    if (!path.exists()) return None
+    aiRequire(path.metadata().size <= 32768L)
+    return Some(path.readText())
+}
+
+internal fun storeProfile(path: Path, bytes: Array<Byte>) {
+    if (bytes.size == 0L) {
+        if (path.exists()) path.delete()
+        return
+    }
+    path.parent!!.createDirectories(0x1c0)
+    path.writeAtomically(bytes, replaceExisting = true)
+}

@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import tomllib
 from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
@@ -15,6 +16,9 @@ from release_tree import release_id
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1] / "vendor/scoop-text"
+sys.path.insert(0, str(HERE.parents[1] / "scripts"))
+from editor_sources import stage_editor
+
 TARGET = "wasm32-unknown-wasmgc"
 FONT = "NotoSansCJKsc-Regular.otf"
 FONT_SOURCE = (
@@ -173,11 +177,19 @@ def prepare_project(project):
     shutil.copytree(HERE.parent / "collaboration/src", project / "src/collaboration")
     shutil.copyfile(HERE.parent / "collaboration/web.scoop", project / "src/collaboration/clock.scoop")
     shutil.copytree(HERE.parent / "shared", project / "src/shared")
+    shutil.copyfile(HERE.parent / "native/platform/slide_font.c", project / "native/slide_font.c")
     shutil.copyfile(HERE / "mount.c", project / "mount.c")
     shutil.copytree(HERE / "common", project / "src/common")
     manifest = (HERE / "Cone.toml").read_text().replace('"../../vendor/scoop-text/src/', '"../')
     shutil.copyfile(HERE.parent / "graphics/pictures.scoop", project / "src/word-pictures.scoop")
     (project / "Cone.toml").write_text(manifest)
+
+
+def prepare_canvas(project):
+    shutil.copytree(HERE / "canvas", project, dirs_exist_ok=True)
+    stage_editor(project)
+    shutil.copyfile(HERE / "common/lifetime.scoop", project / "src/lifetime.scoop")
+    shutil.copyfile(HERE.parent / "native/platform/slide_font.c", project / "slide_font.c")
 
 
 def compile_office(work, bundle, offline):
@@ -247,6 +259,36 @@ def compile_office(work, bundle, offline):
                     "--frozen", "--release", "-o", work / "assistant.web"], check=True)
     shutil.copytree(work / "assistant.web", bundle / "assistant.web")
     dependencies.update(packages(worker, cache))
+    # The interactive editor is a single Scoop UI application. The worker
+    # modules above remain available to existing headless consumers.
+    canvas = work / "office-ui"
+    prepare_canvas(canvas)
+    for command in ("resolve", "fetch"):
+        subprocess.run(["scoop", "pm", command, canvas, *pm_flags], check=True)
+    subprocess.run(
+        [
+            "scoop",
+            "build",
+            canvas,
+            *flags,
+            "--package-cache",
+            cache,
+            "--frozen",
+            "--release",
+            "--web-resource",
+            work / FONT,
+            "--web-resource", HERE / "fonts/DejaVuSans.ttf",
+            "--web-resource", HERE / "fonts/DejaVuSerif.ttf",
+            "--web-resource", HERE / "fonts/DejaVuSansMono.ttf",
+            "-o",
+            work / "office.web",
+        ],
+        check=True,
+    )
+    # Scoop also writes lock files and build records next to the output.
+    # Only the public Web application directory belongs in the release.
+    shutil.copytree(work / "office.web", bundle / "office.web")
+    dependencies.update(packages(canvas, cache))
     notices(work, bundle, sdk, dependencies)
 
 
@@ -257,6 +299,7 @@ def stage(site, bundle):
     for path in (HERE / "web").iterdir():
         if path.suffix in (".mjs", ".css", ".svg"):
             shutil.copyfile(path, bundle / path.name)
+    shutil.copyfile(HERE / "web/compat.html", bundle / "compat.html")
     release = "releases/" + release_id(bundle)
     html = (HERE / "web/index.html").read_text()
     (site / "releases").mkdir(parents=True)

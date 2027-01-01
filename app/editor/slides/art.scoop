@@ -1,0 +1,157 @@
+package scoop.office.app
+
+import scoop.document.editor.*
+import scoop.graphics.*
+import scoop.graphics.text.*
+import scoop.office.pptx.*
+import scoop.office.editing.pptxRestyleLabel
+import scoop.text.*
+
+// Deterministic tile order keeps the dissolve stable across redraws and pauses.
+private fun dissolveClip(frame: Canvas, rect: Rect, progress: Double) {
+    val w = rect.width / 32.0
+    val h = rect.height / 18.0
+    val count = (progress * 576.0).toLong()
+    path {
+        // Fifth powers modulo 577 visit every nonzero residue once.
+        for (i in 1L..count) {
+            val cell = (i * i * i * i * i) % 577L - 1L
+            addRect(
+                Rect(
+                    rect.x + (cell % 32L).toDouble() * w,
+                    rect.y + (cell / 32L).toDouble() * h,
+                    w,
+                    h
+                )
+            )
+        }
+    }
+        .use { mask -> frame.clipPath(mask) }
+}
+
+/** Measure the new text in document coordinates. Preserve the original font
+ * when shortening again within the same editing session. */
+internal fun fitLabel(fonts: FontCollection, shape: PptxShape, original: Double): PptxShape {
+    if (shape.kind == "table" || shape.width < 12.0 || shape.height < 8.0) return shape
+    val pad = slideTextInsets(shape)
+    val w = shape.width - pad[0L] - pad[2L]
+    val h = shape.height - pad[1L] - pad[3L]
+    if (w <= 0.0 || h <= 0.0) return shape
+    val start = deckClamp(original, 1.0, 1000.0)
+    val fits: (Double) -> Boolean = { size ->
+        Paragraph(fonts, shape.text, deckTextStyle(shape.font.{size: size}))
+            .use { paragraph ->
+                paragraph
+                    .layout(w)
+                    .use { layout ->
+                        layout.size.height <= h && layout.paintBounds.width <= w + 0.5
+                    }
+            }
+    }
+    var target = start
+    if (shape.text != "" && !fits(start)) {
+        var lo = 1.0
+        var hi = start
+        for (_ in 0L..<10L) {
+            if (hi - lo < 0.1) break
+            val mid = (hi + lo) / 2.0
+            if (fits(mid)) lo = mid else hi = mid
+        }
+        target = deckClamp((lo * 9.7).toLong().toDouble() / 10.0, 1.0, start)
+    }
+    if (shape.font.size == target) return shape
+    val ratio = target / deckClamp(shape.font.size, 1.0, 1000.0)
+    return pptxRestyleLabel(shape) { f -> f.{size: deckClamp(f.size * ratio, 1.0, 1000.0)} }
+}
+
+internal fun slidePicture(deck: PptxPresentation, bytes: Array<Byte>): PptxShape {
+    val type = when (officeImageMime(bytes)) {
+        case Some("image/png") -> "image/png"
+        case Some("image/jpeg") -> "image/jpeg"
+        else -> throw IllegalArgumentException(Some("请选择 PNG 或 JPEG 图片"))
+    }
+    return Image
+        .decode(bytes)
+        .use { bitmap ->
+            val sx = deck.width * 0.7 / bitmap.width.toDouble()
+            val sy = deck.height * 0.7 / bitmap.height.toDouble()
+            val factor = deckClamp(if (sx < sy) sx else sy, 0.0, 1.0)
+            val w = bitmap.width.toDouble() * factor
+            val h = bitmap.height.toDouble() * factor
+            PptxShape(
+                x = (deck.width - w) / 2.0,
+                y = (deck.height - h) / 2.0,
+                width = w,
+                height = h,
+                kind = "picture",
+                image = bytes,
+                mime = type
+            )
+        }
+}
+
+internal fun SlideArtwork.present(c: Canvas, doc: DeckSession, rect: Rect) {
+    val show = doc.show
+    val page = doc.current
+    val t = show.transition
+    val progress = show.progress
+    val dx = if (t.direction.startsWith("r"))
+        -rect.width
+    else if (t.direction.startsWith("l")) rect.width else 0.0
+    val dy = if (t.direction.endsWith("d"))
+        -rect.height
+    else if (t.direction.endsWith("u")) rect.height else 0.0
+    val hasPrevious = show.previous >= 0L && show.previous < doc.count
+    c
+        .withState { frame ->
+            frame.clipRect(rect)
+            if (progress < 1.0 && hasPrevious && t.effect != "pull") {
+                val shift = if (t.effect == "push") progress else 0.0
+                paint(
+                    frame,
+                    doc.deck,
+                    show.previous,
+                    Rect(rect.x - dx * shift, rect.y - dy * shift, rect.width, rect.height)
+                )
+            }
+            val fading = progress < 1.0 && t.effect == "fade"
+            if (fading) frame.saveLayer(progress)
+            if (progress < 1.0 && t.effect == "dissolve") dissolveClip(frame, rect, progress)
+            if (t.effect == "wipe" && progress < 1.0) {
+                val width = if (dx == 0.0) rect.width else rect.width * progress
+                val height = if (dy == 0.0) rect.height else rect.height * progress
+                frame
+                    .clipRect(
+                        Rect(
+                            rect.x + (if (dx > 0.0) rect.width - width else 0.0),
+                            rect.y + (if (dy > 0.0) rect.height - height else 0.0),
+                            width,
+                            height
+                        )
+                    )
+            }
+            val move = if (t.effect == "push" || t.effect == "cover") 1.0 - progress else 0.0
+            frame.translate(rect.x + move * dx, rect.y + move * dy)
+            frame.scale(rect.width / doc.deck.width, rect.height / doc.deck.height)
+            val bounds = Rect(0.0, 0.0, doc.deck.width, doc.deck.height)
+            frame.clipRect(bounds)
+            slideBackground(fonts, frame, doc.deck, page, bounds)
+            for (item in page.shapes) {
+                val effect = show.effect(item.id)
+                artAnimatedShape(frame, fonts, item, effect.name, effect.progress)
+            }
+            if (fading) frame.restore()
+            Unit
+        }
+    if (t.effect == "pull" && progress < 1.0) {
+        val old = Rect(rect.x - dx * progress, rect.y - dy * progress, rect.width, rect.height)
+        c
+            .withState { frame ->
+                frame.clipRect(rect)
+                if (hasPrevious)
+                    paint(frame, doc.deck, show.previous, old)
+                else
+                    frame.drawRect(old, Paint(Color.Black))
+            }
+    }
+}

@@ -15,7 +15,7 @@ import { checkCalculate } from "./tests/calculate.mjs";
 
 const root = pathToFileURL(resolve(process.argv[2], "index.html"));
 const html = await readFile(root, "utf8");
-const entry = html.match(/src="(\.\/releases\/[a-f0-9]{24}\/editor\.mjs)"/);
+const entry = html.match(/src="(\.\/releases\/[a-f0-9]{24}\/office\.mjs)"/);
 assert(entry, "Missing versioned entry point");
 const base = new URL(".", new URL(entry[1], root));
 await checkCalculate(base);

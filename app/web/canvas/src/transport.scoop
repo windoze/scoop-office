@@ -1,0 +1,38 @@
+package scoop.office.app
+
+@Extern(name = "editor_read")
+private fun read(field: Int, destination: Ptr<Byte>?, capacity: Int): Int !{}
+
+@Extern(name = "editor_send")
+private fun emit(field: Int, p: Ptr<Byte>, n: Int) !{}
+
+internal fun receive(field: Int, limit: Long = 134217728L): Array<Byte> {
+    @Unsafe {
+        val size = read(field, None, 0)
+        if (size < 0 || size.toLong() > limit) throw IllegalArgumentException()
+        if (size == 0) return []
+        val data = MutableArray<Byte>(size.toLong()) { _ -> 0.toByte() }
+        data
+            .withDataPointer { p, n ->
+                @Unsafe {
+                    if (read(field, Some(p), n.toInt()) != size) throw IllegalStateException()
+                }
+            }
+        return data.toArray()
+    }
+}
+
+internal fun sendBytes(field: Int, data: Array<Byte>) {
+    @Unsafe {
+        data
+            .withDataPointer { p, n ->
+                @Unsafe {
+                    emit(field, p, n.toInt())
+                }
+            }
+    }
+}
+
+internal fun send(field: Int, text: String) {
+    sendBytes(field, text.toByteArray())
+}

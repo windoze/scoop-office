@@ -80,7 +80,7 @@ internal fun officeControls(window: Window): OfficeFrameControls? {
 }
 
 internal class DocumentWindow(val window: Window, val start: WindowStart, var name: String) {
-    var owner: Desktop? = None
+    var owner: EditorHost? = None
     var ui: UiWindow? = None
     var closing = false
 
@@ -190,7 +190,9 @@ private class DocumentWindows(
                 }
             }
             if (!reused)
-                create(host, active) { desktop, _ -> mountSuite(desktop, false, false).open(path) }
+                create(host, active) { desktop, _ ->
+                    mountEditor(desktop, false, false).suite.open(path)
+                }
         }
     }
 
@@ -256,7 +258,7 @@ private class DocumentWindows(
         }
         if (quitting) return
         create(host, active) { owner, _ ->
-            val suite = mountSuite(owner, false, false)
+            val suite = mountEditor(owner, false, false).suite
             if (id != "new") suite.command(id)
         }
     }

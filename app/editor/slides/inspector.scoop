@@ -5,7 +5,6 @@ import scoop.graphics.Point
 import scoop.office.pptx.*
 import scoop.office.editing.pptxCanEditLabel
 import scoop.text.*
-import scoop.platform.fs.*
 
 private fun members(items: Array<PptxShape>, out: ArrayList<PptxShape>) {
     for (s in items) {
@@ -83,23 +82,7 @@ internal class SlideInspector(private val doc: DeckSession) {
     }
 
     private fun galleryLayout(item: PptxShape, key: String): PptxShape {
-        // Only shipped catalog entries can address a local template. Imported
-        // documents always use their own part and cannot choose a file path.
-        val file = pptxSmartArtLayoutFile(key)
-        if (file != "") {
-            val root =
-                "/Applications/Microsoft PowerPoint.app/Contents/Frameworks/SmartArt.framework/Resources/lo/"
-            try {
-                val p = Path.fromString(root + file)
-                if (p.exists()) {
-                    val next = pptxWithSmartArtLayout(item, p.readAllBytes())
-                    if (pptxSmartArtLayout(next) == key) return next
-                }
-            } catch (_: Exception) {
-                // Use the built-in design if no compatible gallery is installed.
-            }
-        }
-        return pptxEditSmartArt(item, "layout", key)
+        return installedLayout(item, key) ?: pptxEditSmartArt(item, "layout", key)
     }
     var lineTools = false
     var command = ""

@@ -30,6 +30,8 @@ import sheetDrag from "../app/web/tests/sheet-drag.mjs";
 import { slidesDrag } from "../app/web/tests/slides-drag.mjs";
 import panelHistory from "../app/web/tests/panel-history.mjs";
 import workspace from "../app/web/tests/workspace.mjs";
+import { reactEditor } from "../app/web/tests/react.mjs";
+import { canvasEditor } from "../app/web/tests/canvas.mjs";
 import paging from "../app/web/tests/browser.mjs";
 
 const root = resolve(process.env.OFFICE_WEB_ROOT || "build/web");
@@ -55,7 +57,10 @@ try {
   }
   process.chdir(work);
   browser = await chromium.launch({ channel:"chrome", ignoreDefaultArgs:["--hide-scrollbars"], timeout:0 });
-  const url = "http://127.0.0.1:" + server.address().port + "/index.html";
+  const home = "http://127.0.0.1:" + server.address().port + "/index.html";
+  const entry = (await readFile(join(root, "index.html"), "utf8")).match(/src="([^"]+\/office\.mjs)"/)[1];
+  const runtime = new URL("office-editor.mjs", new URL(entry, home)).href;
+  const url = new URL("compat.html", runtime).href;
   async function checkPage(test) {
     const context = await browser.newContext({ viewport:{width:1366,height:900} });
     // A slow render or download is not a functional failure. Apply this to
@@ -79,13 +84,16 @@ try {
       await context.close();
     }
   }
+  await checkPage(page => canvasEditor(page, home, runtime));
+  await checkPage(page => reactEditor(page, home, runtime));
+  // Exercise the existing worker and DOM integrations at their compatibility entry.
   for (const test of [wordPageBands, wordRibbon, fileMenu, fileAccess, workspaceAssistant, wordInsert, wordChanges, slidesRibbon, slideCompatibility, wordNavigation, wordScroll, wordProof, sheetRibbon, sheetAnalysis, wordDrag, sheetDrag, slidesDrag, panelHistory, presentation, wordContext, sheetContext, slidesContext])
     await checkPage(test);
   await checkPage(async editing => {
     await checkCollaborationPanel(editing, url);
     await assistant(editing, url);
     await presence(editing, url);
-    await providers(editing, root);
+    await providers(editing, root, new URL(url).pathname);
     await printing(editing, url);
   });
   await checkPage(async page => {

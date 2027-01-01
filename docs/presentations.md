@@ -49,7 +49,7 @@ PPTX 读写覆盖上表中的演示效果。改写混排文字会保留不同范
 
 ### 浏览器宿主
 
-在演示工作区已经打开后，使用页面加载的同一份 `editor.mjs` 模块。加载模块后，`connectPresentation`、读取、提交、审批和撤销均同步返回。下面的示例在第一页备注末尾追加一行。
+以下接口用于发行目录的 `compat.html` 页面。打开演示工作区后，使用页面加载的同一份 `editor.mjs` 模块。嵌入完整 Canvas 编辑器时见 [React 组件](../app/react)。加载模块后，`connectPresentation`、读取、提交、审批和撤销均同步返回。下面的示例在第一页备注末尾追加一行。
 
 ```js
 const entry = document.querySelector('script[src$="/editor.mjs"]').src;

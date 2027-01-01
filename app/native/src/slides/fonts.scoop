@@ -5,54 +5,11 @@ import scoop.graphics.text.FontCollection
 import scoop.office.pptx.*
 import scoop.platform.fs.*
 
-@Extern(name = "office_slide_font")
-private fun unpackFont(data: Ptr<Byte>, count: Long, out: Ptr<Byte>, capacity: Long): Int !{}
-
-internal fun slideEmbeddedFont(bytes: Array<Byte>, budget: Long): Array<Byte> {
-    if (bytes.size < 82L) return []
-    @Unsafe {
-        return bytes
-            .withDataPointer { p, count ->
-                @Unsafe {
-                    val capacity = unpackFont(p, count, p, 0L).toLong()
-                    if (capacity <= 0L || capacity > budget) return@withDataPointer []
-                    val output = MutableArray<Byte>(capacity) { _ -> 0.toByte() }
-                    val n = output
-                        .withDataPointer { q, size ->
-                            @Unsafe {
-                                return@withDataPointer unpackFont(p, count, q, size).toLong()
-                            }
-                        }
-                    return@withDataPointer if (n > 0L && n <= capacity)
-                        output.copyOfPrefix(n)
-                    else
-                        []
-                }
-            }
-    }
-}
-
 // macOS Office fonts are private to the application bundle. Register only
 // requested faces, from the same fixed list used by the document editor.
 // Embedded faces are registered only on the presentation’s private collection.
 internal fun registerSlideFonts(fonts: FontCollection, deck: PptxPresentation) {
-    var budget = 134217728L
-    var attempts = 0L
-    for (face in deck.fonts) {
-        for (file in face.files) {
-            if (attempts >= 32L || budget <= 0L) break
-            attempts += 1L
-            try {
-                val sfnt = slideEmbeddedFont(file.bytes, budget)
-                if (sfnt.size > 0L) {
-                    budget -= sfnt.size
-                    fonts.register(sfnt, face.family)
-                }
-            } catch (_: Exception) {
-                // Fall back to installed fonts for unsupported or invalid data.
-            }
-        }
-    }
+    registerEmbeddedSlideFonts(fonts, deck)
     val root = "/Applications/Microsoft PowerPoint.app/Contents/Resources/DFonts/"
     try {
         if (!Path.fromString(root).exists()) return
@@ -93,4 +50,24 @@ internal fun registerSlideFonts(fonts: FontCollection, deck: PptxPresentation) {
         visit(page.shapes)
     for (template in deck.templates)
         visit(template.shapes)
+}
+
+internal fun installedLayout(item: PptxShape, key: String): PptxShape? {
+    // Only shipped catalog entries can address a local template. Imported
+    // documents always use their own part and cannot choose a file path.
+    val file = pptxSmartArtLayoutFile(key)
+    if (file != "") {
+        val root =
+            "/Applications/Microsoft PowerPoint.app/Contents/Frameworks/SmartArt.framework/Resources/lo/"
+        try {
+            val p = Path.fromString(root + file)
+            if (p.exists()) {
+                val next = pptxWithSmartArtLayout(item, p.readAllBytes())
+                if (pptxSmartArtLayout(next) == key) return Some(next)
+            }
+        } catch (_: Exception) {
+            // Use the built-in design if no compatible gallery is installed.
+        }
+    }
+    return None
 }

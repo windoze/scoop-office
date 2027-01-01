@@ -1,0 +1,150 @@
+package scoop.office.app
+
+import scoop.asyncio.*
+import scoop.document.editor.*
+import scoop.graphics.text.FontCollection
+import scoop.office.pptx.*
+import scoop.platform.fs.Path
+import scoop.text.*
+import scoop.text.layout.skia.*
+import scoop.ui.style.Theme
+import scoop.ui.style.fluent.fluentTheme
+import scoop.window.*
+
+internal fun officePlatformTheme(): Theme = fluentTheme()
+
+internal fun officeControls(window: Window): OfficeFrameControls? = None
+
+internal fun installedLayout(item: PptxShape, key: String): PptxShape? = None
+
+internal fun registerSlideFonts(fonts: FontCollection, deck: PptxPresentation) {
+    registerEmbeddedSlideFonts(fonts, deck)
+}
+
+internal fun loadDictionary(vocabulary: Vocabulary) {
+    // Browser spelling suggestions come from the active input method.
+}
+
+/** The mounted window already owns the browser event loop. Start jobs
+ * under their own cancellable scopes, using its timer and Fetch callbacks. */
+internal class WindowTasks : OfficeTasks {
+    public override fun start(work: OfficeTask, done: UiAction): UiAction {
+        val loop: EventLoop = eventLoop()
+        val task = WindowTask(done)
+        handle(Context(loop)) {
+            startCoroutine<Unit>(
+                {
+                    coroutineScope {
+                        task.running = Some(job)
+                        work(this)
+                    }
+                },
+                task
+            )
+        }
+        return { task.running?.cancel() }
+    }
+}
+
+private class WindowTask(private val done: UiAction) : Continuation<Unit> {
+    var running: Job? = None
+
+    public override fun resume(value: Unit) {
+        running = None
+        done()
+    }
+
+    public override fun resumeWithException(exception: Throwable) {
+        resume(Unit)
+    }
+}
+
+internal class OfficePicker(window: Window) {
+    private var picked: PathReceiver? = None
+    val busy: Boolean get() = picked.isSome
+
+    fun pick(
+        active: ActiveApplication,
+        name: String?,
+        extensions: Array<String>,
+        done: PathReceiver
+    ) {
+        if (busy) throw IllegalStateException()
+        picked = Some(done)
+        var types = ""
+        for (ext in extensions)
+            types += (if (types == "") "" else ",") + "." + ext
+        send(1, (name ?: "") + "\n" + types)
+    }
+
+    fun receive(name: String) {
+        val done = picked ?: return
+        picked = None
+        if (name != "") done(Path.fromString(name))
+    }
+
+    fun close() {
+        picked = None
+    }
+}
+
+internal fun officeRead(path: Path, limit: Long): Array<Byte> = receive(0, limit)
+
+internal fun writeOfficeTarget(bytes: Array<Byte>, path: Path, replace: Boolean) {
+    send(2, path.fileName?.decodeUtf8Lossy() ?: "Scoop Office")
+    sendBytes(4, bytes)
+}
+
+internal class OfficeIO(
+    val finish: (OfficeResult) -> Unit !UiEffects,
+    run: () -> OfficeResult !UiEffects,
+    wake: UiAction
+) {
+    private val result = try {
+        run()
+    } catch (_: Throwable) {
+        OfficeResult.Failed
+    }
+    init {
+        wake()
+    }
+    private var accepted: Boolean? = when (result) {
+        case Written -> None
+        case _ -> Some(true)
+    }
+    fun acknowledge(ok: Boolean) {
+        if (!accepted.isSome) accepted = Some(ok)
+    }
+    val ready: Boolean get() = accepted.isSome
+    fun join(): OfficeResult = if (accepted == Some(true)) result else OfficeResult.Failed
+}
+
+internal class FilePages(
+    faces: SkiaFonts,
+    val source: Story,
+    path: Path,
+    page: Long,
+    opening: Boolean,
+    post: UiAction
+) : Closeable {
+    init {
+        Studio(decodeExtra = ::officePicture, platform = Some(faces), ownsFaces = false)
+            .use { studio ->
+                val book = WordLayout(studio.layout).layout(source)
+                writeOfficeTarget(studio.png(book, minSize(book.count - 1L, page)), path, true)
+            }
+        post()
+    }
+    val ready: Boolean get() = true
+    fun result(): Story? = None
+    public override fun close() {}
+}
+
+// Credentials live only for this mounted instance. No implicit persistence.
+internal fun assistantProfileFile(): Path? = None
+
+internal fun readProfile(path: Path): String? = None
+
+internal fun storeProfile(path: Path, bytes: Array<Byte>) {
+    throw IllegalStateException(Some("浏览器不写入本机设置"))
+}

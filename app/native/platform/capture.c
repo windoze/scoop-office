@@ -1,5 +1,10 @@
 // Run only on an explicit request. Ask the system for a region and accept a
 // bounded PNG. Do not capture in the background or start a recording.
+#if defined(__linux__) && !defined(_POSIX_C_SOURCE)
+// Expose mkdtemp in glibc's strict C mode before any system header is read.
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -7,6 +12,7 @@
 #include <string.h>
 
 int office_capture_png(unsigned char *out, int capacity) {
+    if (!out || capacity <= 0) return 0;
     WCHAR exe[MAX_PATH], args[] = L"SnippingTool.exe /clip";
     UINT n = GetSystemDirectoryW(exe, MAX_PATH);
     if (!n || n + 20 >= MAX_PATH) return 0;
@@ -54,6 +60,7 @@ extern char **environ;
 #endif
 
 int office_capture_png(unsigned char *out, int capacity) {
+    if (!out || capacity <= 0) return 0;
     char directory[] = "/tmp/scoop-capture.XXXXXX";
     char path[128];
     if (!mkdtemp(directory)) return 0;

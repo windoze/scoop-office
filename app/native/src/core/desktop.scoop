@@ -30,7 +30,7 @@ internal class WindowStart(doc: Story) : Closeable {
                     completed = true
                     signal
                 }
-            post()
+            wakeOffice(post)
         }
     private var studio: Studio? = None
     private var pager: BackgroundPages? = None
@@ -93,10 +93,10 @@ internal class WindowStart(doc: Story) : Closeable {
     }
 
     // UI reports a failed root after retiring its surface. Reattach only
-    // the affected window, and only if the pending document can be dropped.
+    // the affected window, retaining any live documents in its session.
     fun recoverOpen(error: Throwable) {
         val owner = desktop ?: throw error
-        if (!owner.recoverOpen()) throw error
+        if (!owner.recoverRoot(error)) throw error
     }
 
     public override fun close() {

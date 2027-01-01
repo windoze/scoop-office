@@ -17,7 +17,9 @@ export function browserServices(canvas, signal, options) {
       opening = undefined;
     }
     const known = targets.get(next.kind);
-    if (known && known.id !== next.id) targets.delete(next.kind);
+    // An incoming tab can still fail on its first frame. Keep the previous
+    // tab's handle until the replacement has actually been presented.
+    if (!next.busy && known && known.id !== next.id) targets.delete(next.kind);
   }
   function download(name, blob) {
     if (signal.aborted) return false;
@@ -211,6 +213,7 @@ export function browserServices(canvas, signal, options) {
   }
   return {
     changed,
+    cancelPick() { opening = saving = undefined; },
     get pick() { return options.pick ?? pick; },
     get save() { return options.save ?? save; },
     get print() { return options.print ?? print; },

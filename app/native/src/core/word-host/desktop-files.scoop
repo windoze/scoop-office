@@ -7,7 +7,10 @@ import scoop.platform.fs.*
 import scoop.text.*
 
 internal fun readDocument(path: Path): Story {
-    val source = inspectOfficeInput(path.readAllBytes(), textFormat(path.decodeUtf8Lossy()))
+    val source = inspectOfficeInput(
+        officeRead(path, officeImportLimit),
+        textFormat(path.decodeUtf8Lossy())
+    )
     if (source.format == collaborationSuffix) return readStory(String.fromUtf8(source.bytes))
     return importDocument(officeText(source.bytes, source.format))
 }

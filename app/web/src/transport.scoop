@@ -90,10 +90,15 @@ internal fun incoming(field: Int): Array<Byte> {
     }
 }
 
-fun main(): Int {
+fun main(): Int !{} {
     try {
         val reader = WebEditor()
-        mountOffice(false, { command -> reader.dispatch(command) }, { reader.close() })
+        try {
+            mountOffice(false, { command -> reader.dispatch(command) }, { reader.close() })
+        } catch (error: Throwable) {
+            reader.close()
+            throw error
+        }
         return 0
     } catch (error: Throwable) {
         error.printStackTrace()

@@ -22,10 +22,14 @@ internal class OfficeTab(
     val pane: OfficePane,
     var name: String,
     var path: Path?,
-    val manuscript: WordPane? = None
+    val manuscript: WordPane? = None,
+    val deck: SlidesPane? = None
 ) {
     val id: Long get() = bridge.documentId
     var opening: Path? = None
+    // Keep the old session and its undo history until the first successful frame.
+    var previous: OfficeTab? = None
+    var previousShow = -1L
     val awaitingFrame: Boolean get() = opening != None
     var revisions: WorkspaceRevisions? = None
     var assistant: AssistantUi? = None
@@ -40,7 +44,13 @@ internal class OfficeTab(
         preview?.close()
         preview = None
     }
+    fun retirePrevious() {
+        val old = previous
+        previous = None
+        old?.close()
+    }
     fun close() {
+        retirePrevious()
         endPreview()
         assistant?.host?.close()
         assistant = None
@@ -109,7 +119,9 @@ internal class Suite(
     var printFonts: FontCollection? = None
     private var printing = false
     private var exiting = false
-    val busy: Boolean get() = hasRequest() || desktop.shell.busy || job?.ready != None || printing
+    val busy: Boolean get() = tab?.awaitingFrame == Some(true) || processing
+    private val processing: Boolean
+        get() = hasRequest() || desktop.shell.busy || job?.ready != None || printing
     private fun hasRequest(): Boolean = when (request) {
         case Some(_) -> true;
         case None -> false
@@ -150,35 +162,73 @@ internal class Suite(
         if (doc.kind == 0L) {
             val book = doc.manuscript!!.displayed ?: return
             if (book.waiting) return
-            if (book.unavailable && recoverOpening()) return
+            if (book.unavailable) {
+                val reason = when (book.displayFailure) {
+                    case Some(val failure) -> operationProblem(failure, "无法排版文件内容，原文件未修改。")
+                    case None -> "无法排版文件内容，原文件未修改。"
+                }
+                if (recoverOpening(reason)) return
+                announce(reason)
+            }
         }
         doc.opening = None
+        doc.retirePrevious()
         desktop.documentUsed(path)
+        redraw()
+        wakeOffice(desktop.wake)
     }
 
-    fun recoverOpening(): Boolean {
+    fun recoverOpening(reason: String = "无法显示文件内容，原文件未修改。"): Boolean {
         val doc = tab ?: return false
         val path = doc.opening ?: return false
-        if (doc.dirty || busy || exiting) return false
+        if (doc.dirty || processing || exiting) return false
         doc.opening = None
-        when (doc.kind) {
+        val old = doc.previous
+        doc.previous = None
+        show = doc.previousShow
+        restore(doc.kind, old)
+        doc.close()
+        if (doc.kind == 0L) textEvents?.resumePages()
+        title()
+        openFailed(path.fileName?.decodeUtf8Lossy() ?: doc.name, reason)
+        wakeOffice(desktop.wake)
+        return true
+    }
+
+    private fun restore(kind: Long, doc: OfficeTab?) {
+        when (kind) {
             case 0L -> {
-                word = None
-                textEvents = None
+                word = doc
+                textEvents = doc?.manuscript ?: None
             }
 
-            case 1L -> sheet = None
+            case 1L -> sheet = doc
 
             case _ -> {
-                slides = None
-                slideEvents = None
+                slides = doc
+                slideEvents = doc?.deck ?: None
             }
         }
+    }
+
+    // A failed surface has been retired by UiHost. Return to the launcher
+    // without disposing live documents. Do not retry a broken launcher.
+    fun recoverView(error: Throwable): Boolean {
+        if (smoke) return false
+        val message = operationProblem(error, "无法显示当前内容。可重新进入文档或另存副本。")
+        if (recoverOpening(message)) return true
+        val current = tab ?: return false
+        current.opening = None
+        current.retirePrevious()
         show = -1L
-        doc.close()
         title()
-        openFailed(path.fileName?.decodeUtf8Lossy() ?: doc.name, "无法显示文件内容，原文件未修改。")
+        explain("无法显示文档", message)
         return true
+    }
+
+    fun reportOperation(error: Throwable) {
+        val reason = operationProblem(error, "无法完成操作，请检查文件或重试。")
+        if (!recoverOpening(reason)) announce(reason)
     }
     private fun clearNotice() {
         when (notice) {
@@ -238,10 +288,11 @@ internal class Suite(
     private fun finishOpen(path: Path, task: UiAction) {
         try {
             task()
-        } catch (_: Throwable) {
+        } catch (error: Throwable) {
+            val reason = operationProblem(error, "无法载入文件内容。")
             val current = tab
-            if (current?.id == None || current!!.opening != Some(path) || !recoverOpening())
-                openFailed(path.fileName?.decodeUtf8Lossy() ?: path.display(), "无法载入文件内容。")
+            if (current?.id == None || current!!.opening != Some(path) || !recoverOpening(reason))
+                openFailed(path.fileName?.decodeUtf8Lossy() ?: path.display(), reason)
         }
     }
 
@@ -253,6 +304,7 @@ internal class Suite(
         name: String,
         path: Path?,
         history: WorkspaceHistory? = None,
+        opening: Path? = None,
         make: (OfficeBridge) -> OfficePane
     ) {
         nextId += 1L
@@ -295,16 +347,30 @@ internal class Suite(
                 case None -> Unit
             }
         }
-        val pane = make(link)
         val previous = at(k)
-        val active = OfficeTab(k, link, pane, name, path, if (k == 0L) textEvents else None)
-        if (k != 0L) attachHistory(active, history)
-        when (k) {
-            case 0L -> word = Some(active)
-            case 1L -> sheet = Some(active)
-            case _ -> slides = Some(active)
+        val active = try {
+            val pane = make(link)
+            val doc = OfficeTab(
+                k, link, pane, name, path, if (k == 0L) textEvents else None,
+                if (k == 2L) slideEvents else None
+            )
+            try {
+                if (k != 0L) attachHistory(doc, history)
+                doc
+            } catch (error: Throwable) {
+                doc.close()
+                throw error
+            }
+        } catch (error: Throwable) {
+            restore(k, previous)
+            if (k == 0L) textEvents?.resumePages()
+            throw error
         }
-        previous?.close()
+        active.opening = opening
+        active.previousShow = show
+        active.previous = previous
+        restore(k, Some(active))
+        if (!active.awaitingFrame) active.retirePrevious()
         if (show == 0L && k != 0L) textEvents?.leaveWorkspace()
         show = k
         clearNotice()
@@ -460,7 +526,7 @@ internal class Suite(
         redraw()
     }
     private fun textPane(link: OfficeBridge, edits: WordEdits): OfficePane {
-        textEvents?.close()
+        textEvents?.pausePages()
         val pane = WordPane(link, edits)
         textEvents = Some(pane)
         return pane
@@ -568,8 +634,8 @@ internal class Suite(
                 try {
                     val pages = current.pane.printDocument(printFonts!!)
                     desktop.shell.print(active, pages) { text -> announce(text) }
-                } catch (_: Throwable) {
-                    announce("无法准备打印页面")
+                } catch (error: Throwable) {
+                    announce(operationProblem(error, "无法准备打印页面"))
                 } finally {
                     printing = false
                 }
@@ -592,7 +658,7 @@ internal class Suite(
                             { result ->
                                 when (result) {
                                     case Written -> announce("已导出 PDF")
-                                    case _ -> announce("PDF 保存失败，请检查文件权限或另选位置")
+                                    case _ -> announce(result.problem("PDF 保存失败，请检查文件权限或另选位置"))
                                 }
                             },
                             {
@@ -602,8 +668,8 @@ internal class Suite(
                             desktop.wake
                         )
                     )
-                } catch (_: Throwable) {
-                    announce("无法生成 PDF")
+                } catch (error: Throwable) {
+                    announce(operationProblem(error, "无法生成 PDF"))
                 }
             }
         }
@@ -647,7 +713,11 @@ internal class Suite(
         )
     }
     fun open(path: Path, contents: Array<Byte>? = None) {
-        if (busy) return
+        if (busy || prompt != "") return
+        finishOpen(path) { beginOpen(path, contents) }
+    }
+
+    private fun beginOpen(path: Path, contents: Array<Byte>?) {
         val suffix = officeSuffix(path)
         if (!contents.isSome) {
             if (desktop.fileInUse(path, true)) return
@@ -667,9 +737,9 @@ internal class Suite(
                                         officeCopyName(name, collaborationSuffix)
                                     else
                                         name,
-                                    if (copy || contents.isSome) None else Some(path)
+                                    if (copy || contents.isSome) None else Some(path),
+                                    opening = Some(path)
                                 ) { link -> textPane(link, edits) }
-                                tab!!.opening = Some(path)
                                 if (copy) announce("文件内容为 Word Lite 协作稿，已作为副本打开")
                                 if (!initiallyReading && !readOnly)
                                     textEvents?.toggleCollaboration()
@@ -696,7 +766,7 @@ internal class Suite(
                                     k,
                                     title,
                                     if (copy || contents.isSome) None else Some(path),
-                                    source.archive
+                                    source.archive, Some(path)
                                 ) { link ->
                                     when (model) {
                                         case Document(_) -> textPane(link, edits!!)
@@ -720,13 +790,24 @@ internal class Suite(
                                         }
                                     }
                                 }
-                                tab!!.opening = Some(path)
                                 if (partial)
                                     announce("部分旧版图形只能显示占位符，已作为副本打开，请保留原文件。")
                                 else if (source.copyFormat != "")
                                     announce("文件内容为 " + format.uppercaseAscii() + "，已作为副本打开")
                             }
                         }
+
+                        case Rejected(val kind) ->
+                            openFailed(
+                                path.fileName?.decodeUtf8Lossy() ?: path.display(),
+                                officeProblem(kind)
+                            )
+
+                        case LayoutFailed(val kind) ->
+                            openFailed(
+                                path.fileName?.decodeUtf8Lossy() ?: path.display(),
+                                layoutProblem(kind)
+                            )
 
                         case UnknownFormat ->
                             openFailed(
@@ -831,14 +912,17 @@ internal class Suite(
                             case Written -> true;
                             case _ -> false
                         }
-                        if (ok && doc.path != Some(path)) desktop.documentUsed(path)
                         if (history.finishSave(ticket, ok)) {
+                            if (doc.path != Some(path)) desktop.documentUsed(path)
                             doc.savedVersion = version
                             doc.path = Some(path)
                             doc.name = path.fileName?.decodeUtf8Lossy() ?: doc.name
                             if (doc.dirty) announce("已保存较早版本")
                             title()
-                        } else if (ok) announce("已保存较早版本") else announce("保存失败，请检查文件权限或另存为")
+                        } else if (ok)
+                            announce("已保存较早版本")
+                        else
+                            announce(result.problem("保存失败，请检查文件权限或另存为"))
                     },
                     {
                         if (archive)
@@ -851,9 +935,9 @@ internal class Suite(
                 )
             )
             desktop.pendingFile = Some(path)
-        } catch (_: Throwable) {
+        } catch (error: Throwable) {
             saving = false
-            announce("无法保存当前文件")
+            announce(operationProblem(error, "无法保存当前文件"))
         }
     }
     private fun requestClose() {
@@ -1042,8 +1126,8 @@ internal class Suite(
                                 case None ->
                                     try {
                                         j.finish(j.join())
-                                    } catch (_: Throwable) {
-                                        announce("无法完成文件操作")
+                                    } catch (error: Throwable) {
+                                        reportOperation(error)
                                     }
                             }
                         }
@@ -1070,11 +1154,7 @@ internal class Suite(
 
             case _ -> Unit
         }
-        try {
-            textEvents?.event(active, event)
-        } catch (error: Throwable) {
-            if (!recoverOpening()) throw error
-        }
+        textEvents?.event(active, event)
     }
     fun close() {
         redraw = {}

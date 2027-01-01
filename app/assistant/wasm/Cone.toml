@@ -3,9 +3,12 @@ schema = 1
 [cone]
 group = "scoop"
 name = "office-assistant"
-version = "0.8.0"
+version = "0.8.1"
 kind = "executable"
 supported-targets = ["wasm32-unknown-wasmgc"]
+
+[diagnostics]
+unhandled-throw = "error"
 
 [dependencies]
 "scoop:scoop.llm.compat" = { path = "../scoop.llm.compat", version = "0.1.0" }

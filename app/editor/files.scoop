@@ -2,8 +2,11 @@ package scoop.office.app
 
 import scoop.document.editor.*
 import scoop.office.*
+import scoop.office.format.*
+import scoop.text.layout.*
 import scoop.platform.fs.*
 import scoop.platform.system.PlatformErrorKind
+import scoop.platform.system.PlatformException
 import scoop.text.*
 
 internal val officeExtensions = [
@@ -133,5 +136,54 @@ private fun saveOfficeBytes(bytes: Array<Byte>, path: Path, replace: Boolean) {
 internal enum OfficeResult {
     Opened(WorkspaceFile, WordEdits?), Collaboration(WordEdits), Written, Picture(
         Array<Byte>
-    ), ReadError(PlatformErrorKind), UnknownFormat, Failed
+    ), ReadError(PlatformErrorKind), UnknownFormat, Rejected(OfficeFailure), LayoutFailed(
+        LayoutError
+    ), Failed
+}
+
+// Both the desktop thread and the synchronous canvas worker must publish a
+// final result, even if decoding, serialization or releasing a resource fails.
+internal fun officeOperation(run: () -> OfficeResult !UiEffects): OfficeResult !{} {
+    try {
+        return run()
+    } catch (error: OfficeException) {
+        if (error.kind == OfficeFailure.Internal) (error.cause ?: error).printStackTrace()
+        return OfficeResult.Rejected(error.kind)
+    } catch (error: LayoutException) {
+        return OfficeResult.LayoutFailed(error.kind)
+    } catch (_: PlatformException) {
+        return OfficeResult.Failed
+    } catch (_: IllegalArgumentException) {
+        return OfficeResult.Rejected(OfficeFailure.Unsupported)
+    } catch (error: Throwable) {
+        error.printStackTrace()
+        return OfficeResult.Failed
+    }
+}
+
+internal fun wakeOffice(post: UiAction) !{} {
+    try {
+        post()
+    } catch (error: Throwable) {
+        // A closing host can no longer receive a notification. The owner
+        // can still join the completed operation when it disposes the tab.
+        error.printStackTrace()
+    }
+}
+
+internal fun OfficeResult.problem(fallback: String): String !{} = when (this) {
+    case Rejected(val kind) -> officeProblem(kind)
+    case LayoutFailed(val kind) -> layoutProblem(kind)
+    case _ -> fallback
+}
+
+internal fun operationProblem(error: Throwable, fallback: String): String !{} {
+    if (error is OfficeException) {
+        if (error.kind == OfficeFailure.Internal) (error.cause ?: error).printStackTrace()
+        return officeProblem(error.kind)
+    }
+    if (error is LayoutException) return layoutProblem(error.kind)
+    if (error is IllegalArgumentException || error is PlatformException) return fallback
+    error.printStackTrace()
+    return fallback
 }

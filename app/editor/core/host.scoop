@@ -1,6 +1,7 @@
 package scoop.office.app
 
 import scoop.document.editor.*
+import scoop.graphics.text.FontCollection
 import scoop.platform.fs.Path
 import scoop.ui.*
 import scoop.ui.style.ThemeSource
@@ -50,7 +51,8 @@ internal class EditorHost(
     var fileInUse: (Path, Boolean) -> Boolean !UiEffects = { _, _ -> false }
     var documentUnavailable: UiAction = {}
     var documentUsed: (Path) -> Unit !UiEffects = { _ -> Unit }
-    var recoverOpen: () -> Boolean !UiEffects = { false }
+    var rootFonts: FontCollection? = None
+    var recoverRoot: (Throwable) -> Boolean !UiEffects = { _ -> false }
     var openAtHome: (Path) -> Boolean !UiEffects = { _ -> false }
     var titleChanged: (String) -> Unit !UiEffects = { _ -> Unit }
     var suggestName: (String, String) -> String !UiEffects = { base, ext -> base + ext }

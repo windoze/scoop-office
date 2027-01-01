@@ -39,8 +39,12 @@ export async function mountOffice(canvas, options = {}) {
   const life = new AbortController();
   const listeners = new Set();
   const { signal } = life;
-  const report = options.onError ?? (error => console.error(error));
-  let app, state, result, failure, filename, starting = true;
+  function report(error) {
+    if (!options.onError) return console.error(error);
+    // Host callbacks can fail or return rejected promises themselves.
+    return Promise.resolve().then(() => options.onError(error)).catch(reason => console.error(reason));
+  }
+  let app, done, state, result, failure, fatal, filename, starting = true;
   let ready;
   const connected = new Promise(resolve => { ready = resolve; });
   const services = browserServices(canvas, signal, options);
@@ -50,13 +54,22 @@ export async function mountOffice(canvas, options = {}) {
       if (signal.aborted) return;
       if (field === 10) { result = bytes; return; }
       if (field === 11) { failure = new Error(decoder.decode(bytes)); return; }
+      if (field === 12) {
+        fatal = new Error(decoder.decode(bytes));
+        ready();
+        if (!starting) later(() => {
+          report(fatal);
+          return destroy();
+        });
+        return;
+      }
       if (field === 9) {
         const next = state = Object.freeze(JSON.parse(decoder.decode(bytes)));
         services.changed(next);
         ready();
         // Never re-enter Wasm from the middle of its render or IO callbacks.
         for (const fn of listeners) later(() => {
-          if (listeners.has(fn)) fn(next);
+          if (listeners.has(fn)) return fn(next);
         });
         return;
       }
@@ -84,16 +97,21 @@ export async function mountOffice(canvas, options = {}) {
             if (file && !name) data = await contents(file);
             path = name ? file || "" : file?.name || "";
           } finally {
+            if (!path) services.cancelPick();
             if (!signal.aborted) call(3, path, data);
           }
         } else if (field === 5) await services.present(text === "enter");
-        else if (field === 6) options.onTitle?.(text);
+        else if (field === 6) await options.onTitle?.(text);
         else if (field === 7) {
-          const index = await services.menu(JSON.parse(text));
-          if (!signal.aborted) call(4, String(index));
+          let index = -1;
+          try {
+            index = await services.menu(JSON.parse(text));
+          } finally {
+            if (!signal.aborted) call(4, String(index));
+          }
         } else if (field === 8) {
-          destroy();
-          options.onClose?.();
+          await destroy();
+          await options.onClose?.();
         }
       });
     },
@@ -126,7 +144,7 @@ export async function mountOffice(canvas, options = {}) {
   }
   function destroy() {
     if (!signal.aborted) app.close();
-    return app.done;
+    return done;
   }
   function command(id) {
     if (state.busy) throw new Error("编辑器忙");
@@ -156,7 +174,8 @@ export async function mountOffice(canvas, options = {}) {
         resolve();
       });
     });
-    if (state.information || (!state.prompt && before === state.id)) throw new Error("无法打开文件，请检查格式和内容");
+    if (state.information || (!state.prompt && before === state.id))
+      throw new Error(state.prompt || "无法打开文件，请检查格式和内容");
     return state;
   }
   canvas.addEventListener("dragover", event => {
@@ -176,19 +195,21 @@ export async function mountOffice(canvas, options = {}) {
       write(fd, bytes) { (fd === 1 ? console.log : console.error)(decoder.decode(bytes)); },
     });
     if (!app?.done) throw new Error("无法启动 Scoop UI (" + app + ")");
-    app.done.then(cleanup, cleanup);
+    done = app.done.then(code => fatal ? 1 : code);
+    done.then(cleanup, cleanup);
     options.signal?.addEventListener("abort", destroy, { once:true });
     options.signal?.throwIfAborted();
     await Promise.race([connected, app.done.then(code => {
       if (starting) throw new Error("编辑器初始化中断 (" + code + ")");
     })]);
     options.signal?.throwIfAborted();
+    if (fatal) throw fatal;
     starting = false;
     if (options.readOnly) call(6, "1");
     return Object.freeze({
       get state() { return state; },
       get renderer() { return app.renderer; },
-      onChange: subscribe, done: app.done, destroy, open,
+      onChange: subscribe, done, destroy, open,
       newDocument: kind => command("new" + kindIndex(kind)),
       switchTo: kind => command(kind === "home" ? kind : commands[kindIndex(kind)]),
       setReadOnly(value) {

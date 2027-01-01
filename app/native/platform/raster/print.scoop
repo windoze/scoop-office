@@ -19,7 +19,7 @@ private fun printPage(target: Ptr<Unit>, width: Int, height: Int, rgba: Ptr<Byte
 
 /** GDI and GTK request one page at a time, in the user's page order.
  * Limit the raster footprint for custom paper sizes. PDF export stays vector. */
-private fun printRaster(pages: PrintDocument, target: Ptr<Unit>, index: Int): Int {
+private fun printRaster(pages: PrintDocument, target: Ptr<Unit>, index: Int): Int !{} {
     try {
         val size = pages.size(index.toLong())
         val scale = min(3.0, 4096.0 / max(size.width, size.height))

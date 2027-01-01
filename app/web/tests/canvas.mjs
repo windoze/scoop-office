@@ -1,4 +1,9 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+
+const list = depth => readFile(new URL(
+  "../../native/tests/word/fixtures/list-depth-" + depth + ".odt", import.meta.url
+));
 
 // Exercise the shipping URL and then embed the same module in a host page.
 // These tests use the public API and real keyboard events, including two
@@ -48,6 +53,31 @@ export async function canvasEditor(page, home, runtime) {
   await page.keyboard.type("B");
   await page.waitForFunction(() => left.state.dirty, null, {timeout:6000});
   assert(await page.evaluate(() => left.export().length > 100 && left.state.dirty));
+  // Exercise the same synthetic ODTs as the native worker. A rejected
+  // import must not replace a dirty tab or stop the shared UI callbacks.
+  const good = await list(2);
+  const deep = await list(10);
+  for (const [data, reason] of [[good.subarray(0, -10), "损坏"], [deep, "不支持"]]) {
+    const result = await page.evaluate(async bytes => {
+      const { id, revision } = left.state;
+      try {
+        await left.open("bad.odt", new Uint8Array(bytes));
+        return ["accepted"];
+      } catch (error) {
+        const { information, busy, prompt } = left.state;
+        left.confirm(false);
+        return [information, busy, prompt === error.message, id === left.state.id,
+          revision === left.state.revision, left.state.dirty, left.export().length > 100, prompt];
+      }
+    }, Array.from(data));
+    assert(result.pop().includes(reason));
+    assert.deepEqual(result, [true, false, true, true, true, true, true]);
+  }
+  const opened = await page.evaluate(async bytes => {
+    const state = await right.open("levels.odt", new Uint8Array(bytes));
+    return [state.name, state.busy, state.readOnly, new TextDecoder().decode(right.export("pdf").subarray(0,4))];
+  }, Array.from(good));
+  assert.deepEqual(opened, ["levels.odt", false, true, "%PDF"]);
   for (const expected of [1,2]) {
     await page.evaluate(() => left.save());
     await page.waitForFunction(n => transfers.length === n && !left.state.busy, expected, {timeout:10000});

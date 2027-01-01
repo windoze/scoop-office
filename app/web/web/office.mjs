@@ -10,9 +10,18 @@ function report(error) {
 
 async function start() {
   const params = new URLSearchParams(location.search);
-  const editor = await mountOffice(canvas, {
+  let editor;
+  editor = await mountOffice(canvas, {
     onTitle: title => { document.title = title || "Scoop Office"; },
-    onError: error => console.error(error),
+    onError(error) {
+      // Decoder failures already have a dismissible dialog in the canvas.
+      if (editor?.state.information || error.name === "AbortError") return;
+      if (error.name === "RangeError") window.alert(error.message);
+      else {
+        console.error(error);
+        window.alert("无法完成操作，请检查文件和访问权限后重试。");
+      }
+    },
   });
   const kind = { text: "word", sheet: "sheet", slide: "slides" }[params.get("app")];
   if (kind) editor.switchTo(kind);

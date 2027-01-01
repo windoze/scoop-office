@@ -12,7 +12,8 @@ internal class BackgroundPages(private val studio: Studio) : Closeable {
     fun display(doc: Story, through: Long = 1L, focus: Position? = None): Book {
         val prior = current
         if (prior.isSome && sameStory(doc, prior!!.story)) return prior!!
-        val book = layout.layout(doc)
+        val book = layout.forDisplay(doc)
+        if (book.unavailable) layout = WordLayout(studio.layout)
         current = Some(book)
         return book
     }

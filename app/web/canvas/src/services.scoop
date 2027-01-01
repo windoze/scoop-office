@@ -51,7 +51,7 @@ private class WindowTask(private val done: UiAction) : Continuation<Unit> {
 
     public override fun resume(value: Unit) {
         running = None
-        done()
+        wakeOffice(done)
     }
 
     public override fun resumeWithException(exception: Throwable) {
@@ -100,13 +100,9 @@ internal class OfficeIO(
     run: () -> OfficeResult !UiEffects,
     wake: UiAction
 ) {
-    private val result = try {
-        run()
-    } catch (_: Throwable) {
-        OfficeResult.Failed
-    }
+    private val result = officeOperation(run)
     init {
-        wake()
+        wakeOffice(wake)
     }
     private var accepted: Boolean? = when (result) {
         case Written -> None
@@ -133,7 +129,7 @@ internal class FilePages(
                 val book = WordLayout(studio.layout).layout(source)
                 writeOfficeTarget(studio.png(book, minSize(book.count - 1L, page)), path, true)
             }
-        post()
+        wakeOffice(post)
     }
     val ready: Boolean get() = true
     fun result(): Story? = None

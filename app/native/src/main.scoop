@@ -1,6 +1,7 @@
 package scoop.office.app
 
-import scoop.office.format.inspectOfficeInput
+import scoop.office.format.*
+import scoop.text.layout.LayoutException
 import scoop.asyncio.currentEventLoop
 import scoop.document.editor.*
 import scoop.platform.fs.*
@@ -185,10 +186,17 @@ private class SuiteProbe(private val suite: Suite) {
     }
 }
 
-fun main(args: Array<String>): Int {
+fun main(args: Array<String>): Int !{} {
     try {
         runOffice(args)
         return 0
+    } catch (error: OfficeException) {
+        eprintln(officeProblem(error.kind))
+        if (error.kind == OfficeFailure.Internal) (error.cause ?: error).printStackTrace()
+        return 1
+    } catch (error: LayoutException) {
+        eprintln(layoutProblem(error.kind))
+        return 1
     } catch (error: Exception) {
         eprintln(error.message ?: "Scoop Office 运行失败")
         return 1

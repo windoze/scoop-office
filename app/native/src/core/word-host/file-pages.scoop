@@ -3,7 +3,6 @@ package scoop.office.app
 import scoop.document.editor.*
 import scoop.platform.concurrent.Thread
 import scoop.platform.fs.Path
-import scoop.platform.fs.writeAllBytes
 import scoop.text.layout.*
 import scoop.text.layout.skia.SkiaFonts
 
@@ -35,7 +34,7 @@ internal class FilePages(
     private val done = AtomicBoolean(false)
     val ready: Boolean get() = done.load()
     private var opened: Story? = None
-    private var failed = false
+    private var failure: Throwable? = None
     private val worker = Thread
         .start {
             try {
@@ -51,19 +50,23 @@ internal class FilePages(
                             val book = WordLayout(studio.layout)
                                 .layout(source, cancel = Some(control))
                             val bytes = studio.png(book, minSize(book.count - 1L, page))
-                            if (!stopping.load()) path.writeAllBytes(bytes)
+                            if (!stopping.load()) writeOfficeTarget(bytes, path, true)
                             Unit
                         }
                 }
-            } catch (_: Throwable) {
-                failed = true
+            } catch (error: Throwable) {
+                failure = Some(error)
             } finally {
                 done.store(true)
-                post()
+                wakeOffice(post)
             }
         }
     fun result(): Story? {
-        if (!ready || failed) throw IllegalStateException(Some("file operation failed"))
+        if (!ready) throw IllegalStateException(Some("file operation in progress"))
+        when (failure) {
+            case Some(val error) -> throw error
+            case None -> Unit
+        }
         return opened
     }
     public override fun close() {

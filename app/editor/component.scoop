@@ -71,10 +71,12 @@ private fun bindEditor(
         }
     }
     desktop.refresh = { suite.redraw() }
-    desktop.recoverOpen = {
-        if (suite.recoverOpening()) {
-            desktop.ui = desktop.host.attach(desktop.window, { mount -> editor.root(mount) })
-            true
+    desktop.recoverRoot = { error ->
+        if (suite.recoverView(error)) {
+            desktop.ui = desktop
+                .host
+                .attach(desktop.window, { mount -> editor.root(mount) }, desktop.rootFonts)
+            desktop.ui.isSome
         } else
             false
     }
@@ -125,7 +127,13 @@ public class OfficeEditor internal constructor(
     )
 
     public fun event(active: ActiveApplication, event: ApplicationEvent) {
-        if (!closed) suite.event(active, event)
+        if (closed) return
+        try {
+            suite.event(active, event)
+        } catch (error: Throwable) {
+            if (suite.smoke) throw error
+            suite.reportOperation(error)
+        }
     }
 
     public fun command(id: String) {

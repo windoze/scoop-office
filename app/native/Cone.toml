@@ -3,26 +3,29 @@ schema = 1
 [cone]
 group = "scoop"
 name = "scoop-office"
-version = "0.8.0"
+version = "0.8.1"
 kind = "executable"
 
+[diagnostics]
+unhandled-throw = "error"
+
 [dependencies]
-"scoop:scoop.office.format" = { path = "../../vendor/scoop-text/src/scoop.office.format", version = "0.2.0" }
+"scoop:scoop.office.format" = { path = "../../vendor/scoop-text/src/scoop.office.format", version = "0.2.1" }
 "scoop:scoop.llm.compat" = { path = "../../app/assistant/scoop.llm.compat", version = "0.1.0" }
 "scoop:scoop.printing" = { version = "0.2.0", when = { os = "darwin" } }
 "scoop:scoop.printing.ui" = { version = "0.2.0", when = { os = "darwin" } }
-"scoop:scoop.document.editor" = { path = "../../vendor/scoop-text/src/scoop.document.editor", version = "0.2.1" }
+"scoop:scoop.document.editor" = { path = "../../vendor/scoop-text/src/scoop.document.editor", version = "0.2.2" }
 "scoop:scoop.office.opc" = { path = "../../vendor/scoop-text/src/scoop.office.opc", version = "0.2.0" }
 "scoop:scoop.window.asyncio" = "0.2.0"
 "scoop:scoop.http.client" = "0.2.0"
 "scoop:scoop.llm.client" = "0.2.0"
 "scoop:scoop.asyncio" = "0.2.0"
 "scoop:scoop.url" = "0.2.0"
-"scoop:scoop.office.editing" = { path = "../../vendor/scoop-text/src/scoop.office.editing", version = "0.2.2" }
+"scoop:scoop.office.editing" = { path = "../../vendor/scoop-text/src/scoop.office.editing", version = "0.2.3" }
 "scoop:scoop.office.xlsx" = { path = "../../vendor/scoop-text/src/scoop.office.xlsx", version = "0.2.0" }
 "scoop:scoop.office.pptx" = { path = "../../vendor/scoop-text/src/scoop.office.pptx", version = "0.2.2" }
 "scoop:scoop.math" = "0.2.0"
-"scoop:scoop.office" = { path = "../../vendor/scoop-text/src/scoop.office", version = "0.2.0" }
+"scoop:scoop.office" = { path = "../../vendor/scoop-text/src/scoop.office", version = "0.2.1" }
 "scoop:scoop.office.docx" = { path = "../../vendor/scoop-text/src/scoop.office.docx", version = "0.2.1" }
 "scoop:scoop.office.objects" = { path = "../../vendor/scoop-text/src/scoop.office.objects", version = "0.2.0" }
 "scoop:scoop.document.view" = { path = "../../vendor/scoop-text/src/scoop.document.view", version = "0.2.0" }

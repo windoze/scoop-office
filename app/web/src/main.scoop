@@ -1,5 +1,6 @@
 package scoop.office.app
 
+import scoop.office.format.OfficeException
 import scoop.office.format.inspectOfficeInput
 import scoop.office.format.officePayload
 import scoop.document.editor.*
@@ -574,11 +575,18 @@ internal class WebEditor {
         describe()
     }
 
-    fun dispatch(command: Int): Int {
+    fun dispatch(command: Int): Int !{} {
         try {
             execute(command)
+        } catch (ex: OfficeException) {
+            reply(2, officeProblem(ex.kind))
+        } catch (ex: LayoutException) {
+            reply(2, layoutProblem(ex.kind))
         } catch (ex: Exception) {
             reply(2, ex.message ?: "无法处理文档或执行此操作")
+        } catch (error: Throwable) {
+            error.printStackTrace()
+            reply(2, "无法处理文档或执行此操作")
         }
         return 1
     }

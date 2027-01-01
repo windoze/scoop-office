@@ -3,8 +3,8 @@
 宿主认证用户和服务，选中文档实例，授予范围和能力，串行调用编辑接口。模型可发出候选操作，最终是否批准由用户控制。这里的连接是进程内接口。网络层、持久化审计、账户认证和模型服务由集成方提供。
 
 - [共享编辑协议和文字模型](../vendor/scoop-text/docs/10-editor-transactions.md)负责依赖校验、历史、保存点和事件。
-- [原生文字](../app/native/src/word/sources.scoop)、[工作簿](../app/native/src/sheet/sources.scoop)和[演示](../app/native/src/slides/history.scoop)是文档宿主适配器。调用方与键盘共用 UI 队列。
-- 浏览器从当前发行目录的 [editor.mjs](../app/web/web/editor.mjs) 获取连接。宿主保留端口，按需转发数据。不要把 JS 模块、编辑器、worker、审批权限或整个端口交给不受信任的代码。相同来源页面内的脚本仍处于同一信任域。
+- [原生文字](../app/editor/word/sources.scoop)、[工作簿](../app/editor/sheet/sources.scoop)和[演示](../app/editor/slides/history.scoop)是文档宿主适配器。调用方与键盘共用 UI 队列。
+- 原有 JS 事务接口使用发行目录的 `compat.html` 页面，从同目录的 [editor.mjs](../app/web/web/editor.mjs) 获取连接。宿主保留端口，按需转发数据。不要把 JS 模块、编辑器、worker、审批权限或整个端口交给不受信任的代码。相同来源页面内的脚本仍处于同一信任域。
 
 ## 文字
 

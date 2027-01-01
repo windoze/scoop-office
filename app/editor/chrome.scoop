@@ -18,7 +18,7 @@ private struct OfficeFrame(
 
 internal class SuiteRoot(private val suite: Suite, scope: ComponentScope) : Component(scope) {
     private var pulse: Long by state(0L)
-    private val controls = officeControls(scope.nativeWindow)
+    private val controls = if (suite.desktop.embedded) None else officeControls(scope.nativeWindow)
     public override fun onMount() {
         suite.redraw = { pulse += 1L }
     }

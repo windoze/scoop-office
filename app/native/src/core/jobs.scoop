@@ -3,13 +3,6 @@ package scoop.office.app
 import scoop.asyncio.EventLoop
 import scoop.window.asyncio.currentApplicationScope
 
-internal typealias OfficeTask = suspend CoroutineScope.() -> Unit
-    !{Context<EventLoop>, Context<Job>, Throw<Throwable>}
-
-internal interface OfficeTasks {
-    fun start(work: OfficeTask, done: UiAction): UiAction !UiEffects
-}
-
 /** Both window hosts bind the network jobs to the application scope.
  * The parent owns shutdown. A UI callback must never join the loop it runs on. */
 internal class WindowTasks : OfficeTasks {

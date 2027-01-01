@@ -1,0 +1,30 @@
+package scoop.office.app
+
+import scoop.document.editor.*
+import scoop.text.*
+import scoop.text.layout.*
+
+internal class BackgroundPages(private val studio: Studio) : Closeable {
+    private var layout = WordLayout(studio.layout)
+    private var current: Book? = None
+    var canAdopt: (Book) -> Boolean? !UiEffects = { _ -> None }
+
+    fun display(doc: Story, through: Long = 1L, focus: Position? = None): Book {
+        val prior = current
+        if (prior.isSome && sameStory(doc, prior!!.story)) return prior!!
+        val book = layout.layout(doc)
+        current = Some(book)
+        return book
+    }
+    fun seek(page: Long, through: Long = page) {}
+    fun advance(): Book? = None
+    fun cancel() {
+        current = None
+        layout = WordLayout(studio.layout)
+    }
+    public override fun close() {
+        current = None
+    }
+}
+
+internal fun editorPager(studio: Studio, wake: UiAction): BackgroundPages = BackgroundPages(studio)

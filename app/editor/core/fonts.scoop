@@ -1,0 +1,37 @@
+package scoop.office.app
+
+import scoop.text.layout.skia.FontPack
+
+internal fun familyLabel(name: String): String = when (name) {
+    case "sans-serif" -> "默认字体"
+    case "serif" -> "衬线体"
+    case "monospace" -> "等宽字体"
+    case "PingFang SC" -> "苹方"
+    case "Songti SC" -> "宋体"
+    case "Kaiti SC" -> "楷体"
+    case "Heiti SC" -> "黑体"
+    case "Hiragino Sans GB" -> "冬青黑体"
+    case "Microsoft YaHei" -> "微软雅黑"
+    case "DengXian" -> "等线"
+    case "SimSun" -> "宋体"
+    case "SimHei" -> "黑体"
+    case "KaiTi" -> "楷体"
+    case "FangSong" -> "仿宋"
+    case "Noto Sans CJK SC" -> "思源黑体"
+    case "Noto Serif CJK SC" -> "思源宋体"
+    case "" -> "默认字体"
+    else -> name
+}
+
+internal fun officeFamilies(pack: FontPack): Array<String> {
+    val names = ArrayList<String>()
+    names.add("sans-serif")
+    for (entry in pack.entries) {
+        if (entry.fallback || entry.family == "") continue
+        var seen = false
+        for (name in names)
+            if (name == entry.family) seen = true
+        if (!seen) names.add(entry.family)
+    }
+    return names.toArray()
+}

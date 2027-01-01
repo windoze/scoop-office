@@ -3,7 +3,7 @@ schema = 1
 [cone]
 group = "scoop"
 name = "scoop-office"
-version = "0.7.2"
+version = "0.8.0"
 kind = "executable"
 supported-targets = ["wasm32-unknown-wasmgc"]
 
@@ -43,6 +43,8 @@ supported-targets = ["wasm32-unknown-wasmgc"]
 c_flags = ["-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter"]
 [[native.sources]]
 path = "native/transport.c"
+[[native.sources]]
+path = "native/slide_font.c"
 
 [registry]
 default = "https://registry.scoop-lang.org/"

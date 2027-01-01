@@ -3,7 +3,6 @@ package scoop.office.app
 import scoop.collections.*
 import scoop.json.*
 import scoop.text.trim
-import scoop.platform.env.homeDirectory
 import scoop.platform.fs.*
 
 // Only connection preferences are shared. A document owns its own editor and dialogue.
@@ -17,9 +16,7 @@ internal struct AssistantProfile(
 
 internal class AssistantSettings(private val file: Path? = None) {
     companion object {
-        val shared = AssistantSettings(
-            homeDirectory()?.resolve(Path.fromString(".config/scoop-office/ai.json"))
-        )
+        val shared = AssistantSettings(assistantProfileFile())
     }
 
     private val documents = ArrayList<AssistantHost>()
@@ -51,9 +48,7 @@ internal class AssistantSettings(private val file: Path? = None) {
     }
 
     private fun read(path: Path): AssistantProfile {
-        if (!path.exists()) return AssistantProfile()
-        aiRequire(path.metadata().size <= 32768L)
-        val prefs = Json.parse(path.readText())
+        val prefs = Json.parse(readProfile(path) ?: return AssistantProfile())
         val base = prefs.aiString("endpoint").trim()
         val name = prefs.aiString("model").trim()
         val _ = assistantUrl(base)
@@ -67,7 +62,7 @@ internal class AssistantSettings(private val file: Path? = None) {
 
     private fun write(path: Path, value: AssistantProfile) {
         if (value.endpoint == "") {
-            if (path.exists()) path.delete()
+            storeProfile(path, [])
             return
         }
         val data = jsonObject {
@@ -79,8 +74,7 @@ internal class AssistantSettings(private val file: Path? = None) {
         }
         val bytes = Json.stringify(data).toByteArray()
         aiRequire(bytes.size <= 32768L)
-        path.parent!!.createDirectories(0x1c0)
-        path.writeAtomically(bytes, replaceExisting = true)
+        storeProfile(path, bytes)
     }
 
     fun save(value: AssistantProfile) {

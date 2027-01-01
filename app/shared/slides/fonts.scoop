@@ -1,0 +1,52 @@
+package scoop.office.app
+
+import scoop.graphics.text.FontCollection
+import scoop.office.pptx.*
+
+@Extern(name = "office_slide_font")
+private fun unpackFont(data: Ptr<Byte>, count: Long, out: Ptr<Byte>, capacity: Long): Int !{}
+
+internal fun slideEmbeddedFont(bytes: Array<Byte>, budget: Long): Array<Byte> {
+    if (bytes.size < 82L) return []
+    @Unsafe {
+        return bytes
+            .withDataPointer { p, count ->
+                @Unsafe {
+                    val capacity = unpackFont(p, count, p, 0L).toLong()
+                    if (capacity <= 0L || capacity > budget) return@withDataPointer []
+                    val output = MutableArray<Byte>(capacity) { _ -> 0.toByte() }
+                    val n = output
+                        .withDataPointer { q, size ->
+                            @Unsafe {
+                                return@withDataPointer unpackFont(p, count, q, size).toLong()
+                            }
+                        }
+                    return@withDataPointer if (n > 0L && n <= capacity)
+                        output.copyOfPrefix(n)
+                    else
+                        []
+                }
+            }
+    }
+}
+
+/** Register only on a collection private to this presentation. */
+internal fun registerEmbeddedSlideFonts(fonts: FontCollection, deck: PptxPresentation) {
+    var budget = 134217728L
+    var attempts = 0L
+    for (face in deck.fonts) {
+        for (file in face.files) {
+            if (attempts >= 32L || budget <= 0L) break
+            attempts += 1L
+            try {
+                val sfnt = slideEmbeddedFont(file.bytes, budget)
+                if (sfnt.size > 0L) {
+                    budget -= sfnt.size
+                    fonts.register(sfnt, face.family)
+                }
+            } catch (_: Exception) {
+                // Fall back to installed fonts for unsupported or invalid data.
+            }
+        }
+    }
+}

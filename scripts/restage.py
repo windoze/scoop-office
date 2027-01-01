@@ -13,7 +13,7 @@ site = root / "build/web"
 with tempfile.TemporaryDirectory(dir=site.parent) as tmp:
     temp = Path(tmp)
     bundle = temp / "bundle"
-    for folder in ("engine.web", "panels.web", "assistant.web", "licenses"):
+    for folder in ("office.web", "engine.web", "panels.web", "assistant.web", "licenses"):
         shutil.copytree(old / folder, bundle / folder)
     shutil.copyfile(root / "app/web/about.html", bundle / "licenses/index.html")
     stage(temp / "next", bundle)

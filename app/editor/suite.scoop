@@ -9,38 +9,12 @@ import scoop.document.editing.EditSource
 import scoop.graphics.Rect
 import scoop.graphics.text.FontCollection
 import scoop.platform.fs.Path
-import scoop.platform.fs.exists
 import scoop.platform.system.PlatformErrorKind
 import scoop.text.*
 import scoop.ui.*
 import scoop.ui.component.ToastId
 import scoop.ui.component.ToastState
 import scoop.window.*
-
-internal fun mountSuite(desktop: Desktop, smoke: Boolean, reading: Boolean): Suite {
-    val suite = Suite(desktop, smoke, reading)
-    desktop.release = { suite.close() }
-    desktop.event = { app, event -> suite.event(app, event) }
-    desktop.closeRequested = { suite.command("close") }
-    desktop.openAtHome = { path ->
-        if (suite.show >= 0L || suite.busy || suite.prompt != "") {
-            false
-        } else {
-            suite.open(path)
-            true
-        }
-    }
-    desktop.refresh = { suite.redraw() }
-    desktop.recoverOpen = {
-        if (suite.recoverOpening()) {
-            desktop.ui = desktop.host.attach(desktop.window, { mount -> SuiteRoot(suite, mount) })
-            true
-        } else
-            false
-    }
-    desktop.mountRoot { mount -> SuiteRoot(suite, mount) }
-    return suite
-}
 
 internal class OfficeTab(
     val kind: Long,
@@ -85,7 +59,7 @@ internal class OfficeTab(
 private class Request(val label: String, val action: UiAction, val title: String = "")
 
 internal class Suite(
-    val desktop: Desktop,
+    val desktop: EditorHost,
     val smoke: Boolean,
     private val initiallyReading: Boolean
 ) {
@@ -105,6 +79,7 @@ internal class Suite(
         slideEvents = Some(pane)
         return pane
     }
+    var readOnly = false
     var show: Long = -1L
     private var nextId = 0L
     var redraw: UiAction = {}
@@ -123,6 +98,7 @@ internal class Suite(
         redraw()
     }
     private var job: OfficeIO? = None
+    val currentJob: OfficeIO? get() = job
     val openingWord: String
         get() {
             if (saving || job?.ready == None) return ""
@@ -154,7 +130,8 @@ internal class Suite(
             case Some(val d) -> (if (d.dirty) "• " else "") + d.name
             case None -> "Scoop Office"
         }
-        desktop.shell.title(if (show < 0L) name else name + "   ·   Scoop Office")
+        if (!desktop.embedded)
+            desktop.shell.title(if (show < 0L) name else name + "   ·   Scoop Office")
         desktop.currentFile = doc?.path ?: None
         desktop.titleChanged(name)
         redraw()
@@ -228,7 +205,7 @@ internal class Suite(
     fun spawn(start: (Suite) -> Unit !UiEffects): Boolean {
         if (show < 0L) return false
         val observeFrames = smoke
-        return desktop.openWindow { owner -> start(mountSuite(owner, observeFrames, false)) }
+        return desktop.openWindow { owner -> start(mountEditor(owner, observeFrames, false).suite) }
     }
     fun navigate(k: Long) {
         if (pending?.label != None || busy) return
@@ -288,7 +265,7 @@ internal class Suite(
             }
         )
         link.exportFile = { name, ext, done: PathReceiver -> askDialog(Some(name), [ext], done) }
-        link.reading = initiallyReading
+        link.reading = initiallyReading || readOnly
         link.showContext = { point, menu ->
             if (tab?.id != Some(link.documentId) || busy || prompt != "" || exiting)
                 false
@@ -515,16 +492,31 @@ internal class Suite(
         }
     }
     fun changeMode() {
+        if (readOnly) return
         val current = tab ?: return
+        applyMode(current, !current.bridge.reading)
+        announce("")
+    }
+
+    fun restrict(value: Boolean) {
+        finishDraft()
+        readOnly = value
+        for (k in 0L..2L) {
+            val doc = at(k) ?: continue
+            if (doc.bridge.reading != value) applyMode(doc, value)
+        }
+        redraw()
+    }
+
+    private fun applyMode(current: OfficeTab, reading: Boolean) {
         current.assistant?.revoke()
         current.panel?.leavePreview()
         when (current.panel) {
             case Some(val ui) -> ui.open = false
             case None -> Unit
         }
-        current.bridge.reading = !current.bridge.reading
+        current.bridge.reading = reading
         current.pane.modeChanged()
-        announce("")
     }
     private fun askDialog(name: String?, extensions: Array<String>, done: PathReceiver) {
         if (busy) return
@@ -654,11 +646,13 @@ internal class Suite(
             )
         )
     }
-    fun open(path: Path) {
+    fun open(path: Path, contents: Array<Byte>? = None) {
         if (busy) return
         val suffix = officeSuffix(path)
-        if (desktop.fileInUse(path, true)) return
-        if (spawn { next -> next.open(path) }) return
+        if (!contents.isSome) {
+            if (desktop.fileInUse(path, true)) return
+            if (spawn { next -> next.open(path) }) return
+        }
         val faces = desktop.studio.faces
         job = Some(
             OfficeIO(
@@ -673,11 +667,12 @@ internal class Suite(
                                         officeCopyName(name, collaborationSuffix)
                                     else
                                         name,
-                                    if (copy) None else Some(path)
+                                    if (copy || contents.isSome) None else Some(path)
                                 ) { link -> textPane(link, edits) }
                                 tab!!.opening = Some(path)
                                 if (copy) announce("文件内容为 Word Lite 协作稿，已作为副本打开")
-                                if (!initiallyReading) textEvents?.toggleCollaboration()
+                                if (!initiallyReading && !readOnly)
+                                    textEvents?.toggleCollaboration()
                             }
 
                         case Opened(val source, val edits) -> {
@@ -700,7 +695,7 @@ internal class Suite(
                                 install(
                                     k,
                                     title,
-                                    if (copy) None else Some(path),
+                                    if (copy || contents.isSome) None else Some(path),
                                     source.archive
                                 ) { link ->
                                     when (model) {
@@ -764,7 +759,12 @@ internal class Suite(
                             )
                     }
                 },
-                { openOfficeDocument(path, suffix, faces) },
+                {
+                    when (contents) {
+                        case Some(val data) -> prepareOfficeFile(data, suffix, faces)
+                        case None -> openOfficeDocument(path, suffix, faces)
+                    }
+                },
                 desktop.wake
             )
         )
@@ -943,7 +943,7 @@ internal class Suite(
                         if (!busy &&
                             !desktop
                                 .openWindow { owner ->
-                                    val _ = mountSuite(owner, observeFrames, false)
+                                    val _ = mountEditor(owner, observeFrames, false).suite
                                 }
                         )
                             navigate(-1L)

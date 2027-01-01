@@ -102,7 +102,7 @@ async function serveAt(endpoint, directory, port, preset) {
       const type = types[extname(file)];
       if (!type || !file.startsWith(root + sep)) return res.writeHead(404).end();
       let content = await readFile(file);
-      if (path === "/" || path === "/index.html") {
+      if (path === "/" || path === "/index.html" || path.endsWith("/compat.html")) {
         content = content.toString().replace("<head>", '<head><meta name="office-model-relay" content="v1">');
       }
       res.writeHead(200, { "Content-Type": type }).end(content);

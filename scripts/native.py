@@ -10,6 +10,8 @@ import subprocess
 import sys
 import tomllib
 
+from editor_sources import stage_editor
+
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "app/native"
 TEXT = ROOT / "vendor/scoop-text"
@@ -33,16 +35,6 @@ def run(*cmd, **kwargs):
     subprocess.run(cmd, check=True, **kwargs)
 
 
-def write_glyphs(destination):
-    # A native paint pass only needs numeric path commands. Embed the shared
-    # paths as constants, so opening a toolbar never reads or parses a file.
-    data = json.loads((ROOT / "app/assets/lucide.json").read_text("utf-8"))
-    cases = "".join(f'    case "{key}" -> "{value}"\n' for key, value in data["paths"].items())
-    destination.write_text(
-        'package scoop.office.app\n\ninternal fun lucidePath(name: String): String = when (name) {\n'
-        + cases + '    else -> ""\n}\n', "utf-8")
-
-
 def stage(project, pane=None, local_window=None):
     """Stage Office host code. The editor is a regular library dependency."""
     project.mkdir(parents=True, exist_ok=True)
@@ -62,25 +54,19 @@ def stage(project, pane=None, local_window=None):
                 source = APP / name / part
                 if source.is_dir():
                     shutil.copytree(source, dest / part)
-    write_glyphs(project / "src/core/glyphs.scoop")
+    stage_editor(project)
     if (project / "platform").exists():
         shutil.rmtree(project / "platform")
     shutil.copytree(APP / "platform", project / "platform")
     shutil.copyfile(ROOT / "packaging/icon.png", project / "platform/desktop/icon.png")
     (project / "headers/gtk").mkdir(parents=True, exist_ok=True)
-    shutil.copytree(ROOT / "app/workspace", project / "src/workspace")
-    shutil.copyfile(ROOT / "app/assistant/client.scoop", project / "src/assistant-client.scoop")
-    shutil.copytree(ROOT / "app/collaboration/src", project / "src/collaboration")
-    shutil.copyfile(ROOT / "app/collaboration/native.scoop", project / "src/collaboration/clock.scoop")
     for test in (ROOT / "app/collaboration/tests").glob("*.scoop"):
         if not pane or pane == ("slides" if test.name.startswith("slides-") else "word"):
             dest = project / "tests/collaboration"
             dest.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(test, dest / test.name)
-    shutil.copytree(ROOT / "app/shared", project / "src/shared")
     if pane:
         (project / "src/probe.scoop").write_text("package scoop.office.app\nfun main() {}\n")
-    shutil.copyfile(ROOT / "app/graphics/pictures.scoop", project / "src/word-pictures.scoop")
     manifest = (APP / "Cone.toml").read_text(encoding="utf-8")
     if local_window:
         window = local_window.resolve()

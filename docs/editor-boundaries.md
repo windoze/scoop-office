@@ -1,6 +1,6 @@
 # 编辑器职责与验收
 
-修改文档内容时，先判断规则是否依赖窗口或浏览器。给定同一份文档、编辑命令、来源和时间，两端应得出相同的内容与冲突判断。输入法、命中测试、窗口生命周期和系统文件访问各由宿主处理。
+修改文档内容时，先判断规则是否依赖窗口或浏览器。给定同一份文档、编辑命令、来源和时间，两端应得出相同的内容与冲突判断。[共享编辑器](../app/editor) 处理命中测试、输入法编辑、选区、工具栏和快捷键。宿主连接系统输入、窗口生命周期和文件访问。
 
 ## 审阅项与代码入口
 
@@ -10,7 +10,7 @@
 | 拖放 | 文字编辑库处理选区与富文本。工作簿库处理重叠区域、合并单元格、溢出和引用移位。演示库处理页面、分节与对象坐标 | 原生复用窗口的拖放路由，Web 使用浏览器事件。Office 按文件类型和落点决定打开或插入，图片解码完成后复核原文档和目标 |
 | 文字编辑器 | [scoop.document.editor](../vendor/scoop-text/src/scoop.document.editor) 提供 `Story`、`Editor`、批量编辑、结构校验、阅读锚点和文件交换。Word Lite 示例和 Office 都通过包依赖调用 | [Office 的观察者](../app/collaboration/src/editor.scoop) 在提交时记录署名，在替换文档时重建服务。AI 的临时草稿独立收集变更。模板、词典、系统字体和后台分页由宿主提供 |
 | 工作簿 | [scoop.office.xlsx](../vendor/scoop-text/src/scoop.office.xlsx) 承担单元格格式、日期、计算及公式移位。[scoop.office.editing](../vendor/scoop-text/src/scoop.office.editing) 的 `WorkbookCells`、`WorkbookEdits` 和 `WorkbookPort` 负责输入、填充、排序、审批、过期及冲突判断 | 宿主为同一事务提供一次本地时间，管理选区、公式栏和绘制。Web 只在文档实例、修订号和时间都相符时复用计算结果 |
-| 演示 | [scoop.office.pptx](../vendor/scoop-text/src/scoop.office.pptx) 处理稳定编号、分节和动画引用。两端用 `PresentationPatch`、`PresentationEdits` 与 `EditSession` 处理事务、审批和按来源撤销 | 缩略图、手势、选区和媒体导入在宿主。浏览器[放映播放](../app/web/web/slide-player.mjs)独立于编辑。保留原生审批者独立撤销、网页审批票据与工具栏共用撤销的已有约定 |
+| 演示 | [scoop.office.pptx](../vendor/scoop-text/src/scoop.office.pptx) 处理稳定编号、分节和动画引用。两端用 `PresentationPatch`、`PresentationEdits` 与 `EditSession` 处理事务、审批和按来源撤销 | 缩略图、手势和选区由共享组件处理。浏览器[放映播放](../app/web/web/slide-player.mjs)独立于编辑。保留原生审批者独立撤销、网页审批票据与工具栏共用撤销的已有约定 |
 | 打印 | [共用页面生成](../app/shared) 决定表格分页和演示可见页。macOS 将 PDF 快照交给 `scoop.printing` 与 `scoop.printing.ui` | Windows 与 Linux 保留逐页绘制，避免强制整稿转 PDF。鸿蒙沿用系统打印，网页使用 PDF 预览 |
 | 异步与文件 | [窗口任务](../app/native/src/core/jobs.scoop) 复用 `scoop.window.asyncio` 应用作用域，应用退出时取消子任务 | 阻塞文件操作与重排留在后台。桌面和鸿蒙根据平台文件授权选择原子替换或单文件写入 |
 | 模型协议 | [scoop.llm.compat](../app/assistant/scoop.llm.compat) 独立于文档，复用 `scoop.llm.client` 的协议与历史回放。校验流式工具调用的完整性、ID 和参数。浏览器和原生共用地址测试样本 | [Office 助手](../app/assistant/client.scoop) 负责轮次、凭据使用、工具调度与取消。工具能力和会话服务留在应用 |

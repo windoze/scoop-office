@@ -1,0 +1,80 @@
+package scoop.office.app
+
+import scoop.document.editor.*
+import scoop.platform.fs.Path
+import scoop.ui.*
+import scoop.ui.style.ThemeSource
+import scoop.window.*
+
+// Window and component callbacks may throw, but must not require a task binding.
+internal effectalias UiEffects = {Throw<Throwable>}
+
+internal typealias UiAction = () -> Unit !UiEffects
+
+internal typealias OfficeMount = (EditorHost, ActiveApplication) -> Unit !UiEffects
+
+internal typealias OfficeRoot = (ComponentScope) -> Component !UiEffects
+
+internal typealias OfficeWindowSetup = (EditorHost) -> Unit !UiEffects
+
+private object OfficeTheme {
+    val source = ThemeSource(officePlatformTheme())
+}
+
+internal val officeTheme: ThemeSource get() = OfficeTheme.source
+
+internal enum TitleMode {
+    Standard, Leading, Client
+}
+
+internal class EditorHost(
+    val studio: Studio,
+    val background: BackgroundPages,
+    val host: UiHost,
+    val window: Window,
+    val wake: UiAction,
+    val shell: OfficeShell
+) {
+    var embedded = false
+    var event: (ActiveApplication, ApplicationEvent) -> Unit !UiEffects = { _, _ -> Unit }
+    var release: UiAction = {}
+    var ui: UiWindow? = None
+    // Desktop windows may already be displaying a lightweight launch view.
+    var mountRoot: (OfficeRoot) -> Unit !UiEffects = { create: OfficeRoot ->
+        ui = host.attach(window, create)
+    }
+    // Single-window hosts keep their existing in-place document navigation.
+    var openWindow: (OfficeWindowSetup) -> Boolean !UiEffects = { _ -> false }
+    var currentFile: Path? = None
+    var pendingFile: Path? = None
+    var fileInUse: (Path, Boolean) -> Boolean !UiEffects = { _, _ -> false }
+    var documentUnavailable: UiAction = {}
+    var documentUsed: (Path) -> Unit !UiEffects = { _ -> Unit }
+    var recoverOpen: () -> Boolean !UiEffects = { false }
+    var openAtHome: (Path) -> Boolean !UiEffects = { _ -> false }
+    var titleChanged: (String) -> Unit !UiEffects = { _ -> Unit }
+    var suggestName: (String, String) -> String !UiEffects = { base, ext -> base + ext }
+    var refresh: UiAction = {}
+    var closeRequested: UiAction = {}
+    var closeCancelled: UiAction = {}
+    var quit: UiAction = { closeRequested() }
+    var closeWindow: (ActiveApplication) -> Unit !UiEffects = { active -> shell.exit(active) }
+    var menu: (View, OfficeMenuState) -> View !UiEffects = { view, _ -> view }
+}
+
+internal struct OfficeMenuState(
+    val document: Boolean,
+    val text: Boolean,
+    val available: Boolean,
+    val editable: Boolean,
+    val preview: Boolean,
+    val command: (String) -> Unit !UiEffects
+)
+
+internal interface OfficeFrameControls {
+    public fun decorate(content: View, full: Boolean): View !UiEffects = content
+    public fun observe(scope: ComponentScope, changed: (Double, Double) -> Unit !UiEffects)
+        !UiEffects
+    public fun drag(window: Window, pointer: PointerState, count: Int) !UiEffects
+    public fun menu(window: Window): Boolean !UiEffects
+}

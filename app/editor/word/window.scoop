@@ -3,7 +3,6 @@ package scoop.office.app
 import scoop.document.editor.*
 import scoop.graphics.*
 import scoop.platform.fs.Path as FilePath
-import scoop.platform.fs.writeText
 import scoop.graphics.text.InlineKey
 import scoop.graphics.text.FontCollection
 import scoop.document.view.PrintDocument
@@ -323,7 +322,7 @@ private class WordSession(val bridge: OfficeBridge, val edits: WordEdits) {
         try {
             when (fileAction) {
                 case "导出 RTF" -> {
-                    path.writeText(rtf(edits.committed))
+                    writeOfficeTarget(rtf(edits.committed).toByteArray(), path, true)
                     bridge.notify("已导出 RTF")
                 }
 

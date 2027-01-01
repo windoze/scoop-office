@@ -405,6 +405,7 @@ internal class Panels {
                 .use { fonts ->
                     for (entry in pack.entries)
                         fonts.register(entry.data, entry.family, entry.collectionIndex)
+                    registerEmbeddedSlideFonts(fonts, deck)
                     officePresentationPrintDocument(fonts, deck).pdf()
                 }
         else -> throw IllegalArgumentException(Some("请选择工作簿或演示文稿"))

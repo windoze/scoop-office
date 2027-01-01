@@ -1,0 +1,171 @@
+package scoop.office.app
+
+import scoop.document.editor.Studio
+import scoop.office.*
+import scoop.platform.fs.Path
+import scoop.ui.*
+import scoop.window.*
+
+/** Immutable document and host state. The active document ID is local to the session. */
+public struct OfficeEditorState(
+    val kind: String,
+    val name: String,
+    val id: Long,
+    val revision: Long,
+    val dirty: Boolean,
+    val unsaved: Boolean,
+    val readOnly: Boolean,
+    val busy: Boolean,
+    val prompt: String,
+    val information: Boolean
+)
+
+/** Create an unmounted editor to embed in a Scoop UI component tree.
+ * The host passes events to event(), mounts view() once, and owns the
+ * window, UiHost and Studio. The session owns its pager and documents. */
+public fun createOfficeEditor(
+    host: UiHost,
+    window: Window,
+    studio: Studio,
+    wake: () -> Unit !{Throw<Throwable>},
+    onClose: () -> Unit !{Throw<Throwable>},
+    readOnly: Boolean = false
+): OfficeEditor {
+    val pages = editorPager(studio, wake)
+    try {
+        val owner = EditorHost(studio, pages, host, window, wake, OfficeShell(window))
+        owner.embedded = true
+        owner.closeWindow = { _ -> onClose() }
+        val editor = bindEditor(owner, false, false, true)
+        editor.setReadOnly(readOnly)
+        return editor
+    } catch (error: Throwable) {
+        pages.close()
+        throw error
+    }
+}
+
+internal fun mountEditor(desktop: EditorHost, smoke: Boolean, reading: Boolean): OfficeEditor {
+    val editor = bindEditor(desktop, smoke, reading, false)
+    desktop.mountRoot { mount -> editor.root(mount) }
+    return editor
+}
+
+private fun bindEditor(
+    desktop: EditorHost,
+    smoke: Boolean,
+    reading: Boolean,
+    ownPager: Boolean
+): OfficeEditor {
+    val suite = Suite(desktop, smoke, reading)
+    val editor = OfficeEditor(suite, ownPager)
+    desktop.release = { editor.close() }
+    desktop.event = { app, event -> editor.event(app, event) }
+    desktop.closeRequested = { suite.command("close") }
+    desktop.openAtHome = { path ->
+        if (suite.show >= 0L || suite.busy || suite.prompt != "") {
+            false
+        } else {
+            suite.open(path)
+            true
+        }
+    }
+    desktop.refresh = { suite.redraw() }
+    desktop.recoverOpen = {
+        if (suite.recoverOpening()) {
+            desktop.ui = desktop.host.attach(desktop.window, { mount -> editor.root(mount) })
+            true
+        } else
+            false
+    }
+    return editor
+}
+
+/** A single editor session. The host owns its window, rendering surface and
+ * font resources. Closing a session never closes the host application. */
+public class OfficeEditor internal constructor(
+    internal val suite: Suite,
+    private val ownPager: Boolean
+) : Closeable {
+    private var closed = false
+    private fun checkLive() {
+        if (closed) throw IllegalStateException(Some("编辑器已关闭"))
+    }
+
+    public val state: OfficeEditorState
+        get() {
+            checkLive()
+            val doc = suite.tab
+            return OfficeEditorState(
+                if (suite.show < 0L) "home" else ["word", "sheet", "slides"][suite.show],
+                doc?.name ?: "", doc?.id ?: -1L, doc?.pane?.history?.currentPoint?.id ?: -1L,
+                doc?.dirty ?: false, suite.at(0L)?.dirty ==
+                    Some(true) ||
+                    suite.at(1L)?.dirty ==
+                    Some(true) ||
+                    suite.at(2L)?.dirty ==
+                    Some(true),
+                doc?.bridge?.reading ?: suite.readOnly, suite.busy, suite.prompt, suite.information
+            )
+        }
+
+    public fun setReadOnly(value: Boolean) {
+        checkLive()
+        suite.restrict(value)
+    }
+
+    public fun root(scope: ComponentScope): Component {
+        checkLive()
+        return SuiteRoot(suite, scope)
+    }
+
+    public fun view(key: ViewKey = ViewKey.Position): View = component(
+        { scope -> root(scope) },
+        key
+    )
+
+    public fun event(active: ActiveApplication, event: ApplicationEvent) {
+        if (!closed) suite.event(active, event)
+    }
+
+    public fun command(id: String) {
+        checkLive()
+        suite.command(id)
+    }
+
+    /** A name supplied by another application is never a writable local path. */
+    public fun open(name: String, data: Array<Byte>) {
+        checkLive()
+        if (suite.busy || suite.prompt != "") throw IllegalStateException()
+        if (name == "" || data.size > officeImportLimit) throw IllegalArgumentException()
+        suite.tab?.bridge?.commitDraft()
+        suite.open(Path.fromString(name), Some(data))
+    }
+
+    /** Export is a snapshot. Only confirmed saves move the history's save point. */
+    public fun exportBytes(format: String): Array<Byte> {
+        checkLive()
+        val doc = suite.tab ?: throw IllegalStateException()
+        if (suite.busy || suite.prompt != "" || doc.previewing) throw IllegalStateException()
+        doc.bridge.commitDraft()
+        if (format == "pdf") return doc.pane.printDocument(suite.printFonts!!).pdf()
+        val ext = if (format == "") officeExtensions[doc.kind * 4L] else format
+        if (officeKind(ext) != doc.kind || officeDocumentFormat(ext) != ext)
+            throw IllegalArgumentException()
+        if (ext == collaborationSuffix) return doc.manuscript!!.saveCollaboration().toByteArray()
+        return encodeOfficeFile(
+            doc.pane.snapshot(), ext, doc.pane.position,
+            if (ext == officeNativeExtensions[doc.kind]) doc.revisions?.checkpoint() else None
+        )
+    }
+
+    public override fun close() {
+        if (closed) return
+        closed = true
+        try {
+            suite.close()
+        } finally {
+            if (ownPager) suite.desktop.background.close()
+        }
+    }
+}

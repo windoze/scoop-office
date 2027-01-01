@@ -251,7 +251,7 @@ private fun runOffice(args: Array<String>) {
     val cmd = if (i < args.size) args[i] else ""
     val value = if (i + 1L < args.size) args[i + 1L] else ""
     runDesktop("Scoop Office", wordExample(true)) { desktop, _ ->
-        val suite = mountSuite(desktop, smoke, reading)
+        val suite = mountEditor(desktop, smoke, reading).suite
         if (cmd == "--open" && value != "")
             suite.open(officeAbsolutePath(Path.fromString(value)))
         else if (cmd == "--new" || cmd == "--sample") {

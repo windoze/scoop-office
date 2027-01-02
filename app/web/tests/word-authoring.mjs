@@ -21,6 +21,25 @@ export function checkWordTools(run) {
   const roundTrip = () => run("open", "docx", [], run("export", "docx").bytes);
   const field = (name, key) => form(name).fields.find(item => item.key === key).value;
   run("new");
+  run("type", "面积是_________平方厘米。");
+  function caretAtSpacing(command) {
+    const state = run("command", command);
+    run("paginate", "", [0, state.generation]);
+    const { caret } = run("geometry", "", [0, state.generation]);
+    assert(caret.h > 0 && caret.h <= state.size * 1.15 + 0.01);
+    return caret;
+  }
+  const normalBar = caretAtSpacing("单倍行距");
+  const tallLineBar = caretAtSpacing("双倍行距");
+  assert(Math.abs(normalBar.h - tallLineBar.h) < 0.01);
+  assert(tallLineBar.y > normalBar.y);
+  const saved = run("save");
+  const marked = run("command", "显示/隐藏编辑标记");
+  assert(marked.showAllMarks);
+  assert.equal(marked.historyId, saved.historyId);
+  assert.equal(run("save").source, saved.source);
+  assert(!run("command", "显示/隐藏编辑标记").showAllMarks);
+  run("new");
   run("type", "Native graphics");
   submit("图表", { series:"甲,乙", values:"1,2,3;4,5,6" });
   submit("SmartArt", { kind:"hierarchy", nodes:"主管,>设计,>开发" });

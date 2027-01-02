@@ -28,6 +28,7 @@ export async function startEngine(progress = () => {}) {
         output.canRedo = !!(output.tracking & 4);
         output.superscript = !!(output.tracking & 8);
         output.subscript = !!(output.tracking & 16);
+        output.showAllMarks = !!(output.tracking & 32);
         output.tracking = !!(output.tracking & 1);
       }
       return output;

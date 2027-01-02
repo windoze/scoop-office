@@ -148,6 +148,7 @@ internal class WebEditor {
                 if (style.font.slant == Slant.Italic) 1 else 0,
                 (style.paintId and 2147483647L).toInt(), (if (editor.tracking) 1 else 0) +
                     (if (editor.canUndo) 2 else 0) +
+                    (if (editor.viewOptions.showAllMarks) 32 else 0) +
                     (if (editor.canRedo) 4 else 0) +
                     (if (wordScript(style) == "上标") 8 else if (wordScript(style) == "下标") 16 else 0)
             )
@@ -582,7 +583,7 @@ internal class WebEditor {
         }
         val annotations = command ==
             8 &&
-            "|检查文档|忽略|加入词典|清除标记|显示编辑标记|标记选项|".contains("|" + text + "|")
+            "|检查文档|忽略|加入词典|清除标记|显示/隐藏编辑标记|显示编辑标记|标记选项|".contains("|" + text + "|")
         if (e === editor && (before != e.documentVersion || annotations)) {
             pages.reset(false, if (command == 6 || command == 7) page else -1L)
             generation += 1

@@ -1374,7 +1374,22 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
                         case _ -> Unit
                     }
                 }
-                if (input !==
+                if (input ===
+                    editor &&
+                    editor.marked ==
+                    None &&
+                    key.modifiers.shift &&
+                    !key.modifiers.alt &&
+                    (key.modifiers.control || key.modifiers.superKey) &&
+                    (
+                        key.logicalKey ==
+                            LogicalKey.Character("8") ||
+                            key.logicalKey ==
+                            LogicalKey.Character("*")
+                    )
+                ) {
+                    action("显示/隐藏编辑标记")
+                } else if (input !==
                     editor &&
                     input.marked ==
                     None &&
@@ -1731,6 +1746,7 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
     private fun highlights(name: String): Boolean {
         val style = editor.current
         return when (name) {
+            case "显示/隐藏编辑标记" -> editor.viewOptions.showAllMarks
             case "加粗" -> style.font.weight >= 600
             case "斜体" -> style.font.slant == Slant.Italic
             case "下划线" -> (style.paintId and 8L) != 0L
@@ -1788,7 +1804,13 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
                 val name = tools[session.tab][i]
                 if (styles && name == "多级编号") b.tool("编号模板", "编号模板")
                 val id = buttonCommand(session.tab, i)
-                b.tool(id ?: name, name, highlights(name), kind = if (id != None) "command" else "")
+                b
+                    .tool(
+                        id ?: name,
+                        if (name == "显示/隐藏编辑标记") "¶" else name,
+                        highlights(name),
+                        kind = if (id != None) "command" else ""
+                    )
             }
         } else {
             val style = editor.current
@@ -1828,6 +1850,7 @@ private class Desk(private val props: Props<DeskProps>, scope: ComponentScope) :
             for (name in ["居左", "居中", "居右", "两端", "项目符号", "编号"])
                 b.tool(name, name, highlights(name))
             b.gap()
+            b.tool("显示/隐藏编辑标记", "¶", editor.viewOptions.showAllMarks)
             b.tool("段落设置", "段落设置")
             for (
                 name in [

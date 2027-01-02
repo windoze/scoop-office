@@ -32,16 +32,35 @@ private class CanvasEditor : Closeable {
             fonts.register(entry.data, entry.family, entry.collectionIndex)
         val current = createOfficeEditor(host, window, studio, wake, { send(8, "close") })
         editor = Some(current)
-        current.suite.desktop.ui = host
-            .attach(window, { scope -> current.root(scope) }, Some(fonts))
+        val owner = current.suite.desktop
+        owner.rootFonts = Some(fonts)
+        owner.titleChanged = { title -> owner.shell.title(title) }
+        owner.ui = host.attach(window, { scope -> current.root(scope) }, owner.rootFonts)
         wake()
     }
 
-    fun dispatch(kind: Int): Int {
+    // UiHost retires a failing surface before reporting it. Reattach once
+    // with this instance's fonts. Never propagate into a Wasm callback.
+    fun recover(error: Throwable, surface: Boolean) !{} {
+        try {
+            val current = editor ?: throw error
+            if (surface) {
+                if (!current.suite.desktop.recoverRoot(error)) throw error
+            } else {
+                current.suite.reportOperation(error)
+            }
+            publish(current.state)
+        } catch (failure: Throwable) {
+            failure.printStackTrace()
+            send(12, "编辑器无法继续显示，请重新打开。")
+        }
+    }
+
+    fun dispatch(kind: Int): Int !{} {
         try {
             applyCommand(kind)
-        } catch (_: Throwable) {
-            send(11, "无法执行操作，请检查文档、格式和编辑器状态")
+        } catch (error: Throwable) {
+            send(11, operationProblem(error, "无法执行操作，请检查文档、格式和编辑器状态"))
         }
         return 1
     }
@@ -96,20 +115,47 @@ private class CanvasEditor : Closeable {
     }
 
     public override fun close() {
-        editor?.close()
+        val current = editor
         editor = None
-        studio.close()
-        fonts.close()
+        try {
+            current?.close()
+        } finally {
+            try {
+                studio.close()
+            } finally {
+                fonts.close()
+            }
+        }
     }
 }
 
-fun main() {
+fun main(): Int !{} {
+    try {
+        handle(Context(officeTheme)) {
+            startCanvas()
+        }
+        return 0
+    } catch (error: Throwable) {
+        error.printStackTrace()
+        return 1
+    }
+}
+
+private fun startCanvas() {
     val canvas = CanvasEditor()
-    handle(Context(officeTheme)) {
-        val ui = UiHost { host, active, event ->
-            when (event) {
-                case SceneConnected(val window) -> canvas.connect(host, active, window)
-                else -> canvas.event(active, event)
+    var mounted = false
+    try {
+        val ui = UiHost(
+            onRootError = { _, error -> canvas.recover(error, true) },
+            onApplicationError = { error -> canvas.recover(error, false) }
+        ) { host, active, event ->
+            try {
+                when (event) {
+                    case SceneConnected(val window) -> canvas.connect(host, active, window)
+                    else -> canvas.event(active, event)
+                }
+            } catch (error: Throwable) {
+                canvas.recover(error, false)
             }
         }
         try {
@@ -123,10 +169,11 @@ fun main() {
                 },
                 { canvas.close() }
             )
-        } catch (error: Throwable) {
-            ui.close()
-            canvas.close()
-            throw error
+            mounted = true
+        } finally {
+            if (!mounted) ui.close()
         }
+    } finally {
+        if (!mounted) canvas.close()
     }
 }

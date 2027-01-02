@@ -12,7 +12,7 @@ private fun bind(
 /** Release both callbacks on failed mount and retire the owner on app.close(). */
 internal fun mountOffice(
     panel: Boolean,
-    dispatch: (Int) -> Int !{Throw<Throwable>},
+    dispatch: (Int) -> Int !{},
     close: () -> Unit !{Throw<Throwable>}
 ) {
     @Unsafe {
@@ -25,12 +25,15 @@ internal fun mountOffice(
                 {
                     try {
                         close()
+                        1
+                    } catch (error: Throwable) {
+                        error.printStackTrace()
+                        0
                     } finally {
                         @Unsafe {
                             releaseForeignCallback(calls)
                         }
                     }
-                    1
                 }, 0, ForeignCallbackMode.OneShot
             )
             try {

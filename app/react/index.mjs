@@ -16,7 +16,8 @@ function openDocument(editor, source) {
 }
 
 function errorHandler(props, error) {
-  (props.current.onError ?? console.error)(error);
+  const notify = props.current.onError ?? console.error;
+  return Promise.resolve().then(() => notify(error)).catch(reason => console.error(reason));
 }
 
 /** The canvas belongs to the effect, not to a render. Strict Mode can
@@ -120,7 +121,7 @@ export const ScoopOfficeEditor = forwardRef(function ScoopOfficeEditor({
       session.data = data;
       if (!stale && !session.disposed && !session.ready) {
         session.ready = true;
-        latest.current.onReady?.(session.editor);
+        await latest.current.onReady?.(session.editor);
       }
     }).catch(error => {
       if (!stale && !session.disposed) errorHandler(latest, error);

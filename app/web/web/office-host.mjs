@@ -1,3 +1,4 @@
+import { captureFrame } from "./word-forms.mjs";
 import { destination, deliver, fileTarget } from "./file-access.mjs";
 
 // Optional browser integrations. Embedders can supply these operations or
@@ -17,7 +18,9 @@ export function browserServices(canvas, signal, options) {
       opening = undefined;
     }
     const known = targets.get(next.kind);
-    if (known && known.id !== next.id) targets.delete(next.kind);
+    // An incoming tab can still fail on its first frame. Keep the previous
+    // tab's handle until the replacement has actually been presented.
+    if (!next.busy && known && known.id !== next.id) targets.delete(next.kind);
   }
   function download(name, blob) {
     if (signal.aborted) return false;
@@ -41,11 +44,12 @@ export function browserServices(canvas, signal, options) {
     const plan = requested?.name === name ? requested.plan : await destination("write", original, name, extension(name));
     if (plan.cancelled || signal.aborted) return false;
     const result = await deliver(plan, name, new Blob([bytes]), () => {}, download);
-    if (result.target && result.target.ext !== "pdf" && result.target.ext !== "png" && result.target.ext !== "rtf")
+    if (result.target && !requested?.exportOnly)
       targets.set(kind, { id, target:result.target });
     return result.saved;
   }
   async function pick(name, accept) {
+    if (!name && accept === ".scoopcapture") return captureFrame();
     const types = accept.split(",");
     if (name) {
       const proposed = await chooseName(name, types);
@@ -53,7 +57,8 @@ export function browserServices(canvas, signal, options) {
       const plan = await destination("save-as", undefined, proposed, extension(proposed));
       if (plan.cancelled || signal.aborted) return null;
       const selected = plan.target?.handle.name ?? proposed;
-      saving = { name:selected, plan };
+      const exportOnly = types.length === 1 && ![".wordlite", ".sheetlite", ".slidelite"].includes(types[0]);
+      saving = { name:selected, plan, exportOnly };
       return selected;
     }
     if (globalThis.showOpenFilePicker) {
@@ -64,7 +69,7 @@ export function browserServices(canvas, signal, options) {
         if (!handle || signal.aborted) return null;
         const file = await handle.getFile();
         const target = fileTarget(handle, file, extension(file.name));
-        if (target && !options.save && types.includes(".docx"))
+        if (target && !options.save && types.includes(".docx") && types.includes(".xls"))
           opening = { id:state.id, name:file.name, target };
         return file;
       } catch (error) {
@@ -211,6 +216,7 @@ export function browserServices(canvas, signal, options) {
   }
   return {
     changed,
+    cancelPick() { opening = saving = undefined; },
     get pick() { return options.pick ?? pick; },
     get save() { return options.save ?? save; },
     get print() { return options.print ?? print; },

@@ -3,6 +3,7 @@ package scoop.office.app
 import scoop.document.editor.*
 import scoop.test.*
 import scoop.json.*
+import scoop.office.docx.readDocx
 import scoop.text.*
 
 @Test
@@ -73,5 +74,122 @@ private class WordFormatToolsTest {
         assertEquals(1L, n.levels[1L].start)
         e.undo()
         assertEquals(0L, e.numberingAtCursor().level)
+    }
+}
+
+private fun paragraphValues(form: WordForm, edits: JsonValue): JsonValue = jsonObject {
+    for (setting in form.fields)
+        add(setting.key, edits[setting.key] ?: JsonValue.fromString(setting.value))
+}
+
+private fun paragraphValue(form: WordForm, key: String): String {
+    for (setting in form.fields)
+        if (setting.key == key) return setting.value
+    throw IllegalArgumentException(Some("missing " + key))
+}
+
+@Test
+private class ParagraphDialogTest {
+    @Test
+    fun appliesTheWordExampleInOneEdit() {
+        val e = WordEdits(wordExample(true)).editor
+        e.type("正文\n下一段")
+        e.select(ByteRange(0L, 7L))
+        val form = wordForm(e, "段落设置")
+        val edits = Json
+            .parse(
+                "{\"align\":\"both\",\"special\":\"first\",\"by\":\"2 字符\",\"before\":\"9\",\"after\":\"9\",\"lineRule\":\"oneHalf\",\"mirror\":\"1\",\"adjust\":\"0\",\"tabs\":\"36， 72\",\"tabAlign\":\"right\",\"leader\":\"dot\"}"
+            )
+        val version = e.documentVersion
+        applyWordForm(e, form.title, "", "both", paragraphValues(form, edits))
+        assertEquals(version + 1L, e.documentVersion)
+        val f = e.doc.formats[0L]
+        assertTrue(f.mirrorIndents && !f.adjustRightInd)
+        assertEquals(Some(2.0), f.firstLineChars)
+        assertEquals(12.0, f.before)
+        assertEquals(12.0, f.after)
+        assertEquals("right", e.selectedParagraphs()[0L].tabs[1L].alignment)
+        assertEquals("dot", e.selectedParagraphs()[0L].tabs[1L].leader)
+        assertEquals("oneHalf", paragraphValue(wordForm(e, form.title), "lineRule"))
+        assertTrue(e.doc.formats[1L].firstLineChars == None)
+        e.undo()
+        assertTrue(e.doc.formats[0L].firstLineChars == None)
+        e.redo()
+        val saved = Editor(importDocument(readDocx(exportDocument(e.doc))))
+        val actual = wordForm(saved, form.title)
+        assertEquals("2 字符", paragraphValue(actual, "by"))
+        assertEquals("9", paragraphValue(actual, "before"))
+        assertEquals("both", paragraphValue(actual, "align"))
+    }
+
+    @Test
+    fun mixedValuesPreserveDistinctSettingsAndRejectInvalidGeometry() {
+        val e = WordEdits(wordExample(true)).editor
+        e.type("one\ntwo")
+        e.select(ByteRange(0L, 0L))
+        applyWordForm(
+            e,
+            "段落设置",
+            "",
+            "both",
+            Json
+                .parse(
+                    "{\"before\":\"12\",\"special\":\"hanging\",\"by\":\"10 磅\",\"keepNext\":\"1\"}"
+                )
+        )
+        e.select(ByteRange(0L, 7L))
+        val form = paragraphForm(e)
+        assertEquals("", paragraphValue(form, "before"))
+        assertEquals("", paragraphValue(form, "keepNext"))
+        val initial = e.documentVersion
+        for (
+            bad in [
+                "{\"left\":\"999\"}",
+                "{\"right\":\"NaN\"}",
+                "{\"heading\":\"10\"}",
+                "{\"lineRule\":\"exact\",\"line\":\"0\"}",
+                "{\"tabs\":\"36,12\"}"
+            ]
+        ) {
+            assertFailsWith<IllegalArgumentException> {
+                applyWordForm(e, form.title, "", "both", paragraphValues(form, Json.parse(bad)))
+            }
+        }
+        applyWordForm(e, form.title, "", "both", paragraphValues(form, Json.parse("{}")))
+        assertEquals(initial, e.documentVersion)
+        applyWordForm(
+            e,
+            form.title,
+            "",
+            "both",
+            paragraphValues(
+                form,
+                Json
+                    .parse(
+                        "{\"lineRule\":\"exact\",\"line\":\"18\",\"latin\":\"1\",\"page\":\"1\"}"
+                    )
+            )
+        )
+        val paragraphs = e.selectedParagraphs()
+        assertEquals(12.0, paragraphs[0L].before)
+        assertEquals(-10.0, paragraphs[0L].firstLine)
+        assertTrue(paragraphs[0L].keepNext && !paragraphs[1L].keepNext)
+        for (p in paragraphs) {
+            assertEquals("exact", p.lineRule)
+            assertEquals(18.0, p.line)
+            assertTrue(p.autoSpaceDE && p.pageBefore)
+        }
+    }
+
+    @Test
+    fun setDefaultChangesOnlyThisDocumentAndCanBeUndone() {
+        val e = WordEdits(wordExample(true)).editor
+        val id = e.doc.styles().defaultId("paragraph")
+        val prior = e.doc.styles().resolve(id).before
+        applyWordForm(e, "段落设置", "", "default", Json.parse("{\"before\":\"17\"}"))
+        assertEquals(17.0, e.doc.styles().resolve(id).before)
+        assertEquals(prior, WordEdits(wordExample(true)).editor.doc.styles().resolve(id).before)
+        e.undo()
+        assertEquals(prior, e.doc.styles().resolve(id).before)
     }
 }

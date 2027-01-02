@@ -1,5 +1,7 @@
 package scoop.office.app
 
+import scoop.compiler.includeBytes
+import scoop.office.format.*
 import scoop.document.editor.*
 import scoop.graphics.GraphicsException
 import scoop.graphics.Image
@@ -245,6 +247,32 @@ private class WordOpeningTest {
     }
 
     @Test
+    fun rejectedInputsDoNotPreventTheNextOpenOrExport() {
+        // Both synthetic files declare ten levels. The body depth alone differs.
+        val good = includeBytes("fixtures/list-depth-2.odt")
+        val deep = includeBytes("fixtures/list-depth-10.odt")
+        Studio()
+            .use { studio ->
+                val damaged = Array<Byte>(good.size - 10L) { i -> good[i] }
+                when (open(studio, damaged, "odt")) {
+                    case Rejected(val kind) -> assertEquals(OfficeFailure.Damaged, kind)
+                    case _ -> throw IllegalStateException(Some("truncated ODT accepted"))
+                }
+                when (open(studio, deep, "odt")) {
+                    case Rejected(val kind) -> assertEquals(OfficeFailure.Unsupported, kind)
+                    case _ -> throw IllegalStateException(Some("unsupported ODT accepted"))
+                }
+                val story = when (open(studio, good, "odt")) {
+                    case Opened(_, val edits) -> edits!!.committed
+                    case _ -> throw IllegalStateException(Some("ODT failed to load"))
+                }
+                assertTrue(story.text().contains("Line 2"))
+                assertFalse(WordLayout(studio.layout).forDisplay(story).unavailable)
+                assertTrue(exportDocument(story).size > 0L)
+            }
+    }
+
+    @Test
     fun workerHandsOffEditableManuscriptsAfterReleasingItsLayoutEngine() {
         Studio()
             .use { studio ->
@@ -277,7 +305,7 @@ private class WordOpeningTest {
                     assertEquals(text, item.editor.doc.text())
                 }
                 when (open(studio, "{".toByteArray(), collaborationSuffix)) {
-                    case UnknownFormat -> Unit
+                    case Rejected(val kind) -> assertEquals(OfficeFailure.Damaged, kind)
                     case _ -> throw IllegalStateException(Some("malformed archive accepted"))
                 }
             }

@@ -18,7 +18,7 @@ internal class WindowTasks : OfficeTasks {
                     } catch (_: Throwable) {
                         // Raw transport errors may contain private request data.
                     } finally {
-                        done()
+                        wakeOffice(done)
                     }
                 }
         }

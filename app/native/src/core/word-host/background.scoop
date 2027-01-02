@@ -99,7 +99,7 @@ internal class BackgroundPages(private val faces: SkiaFonts) : Closeable {
                 if (!notify) return@withLock { -> Unit }
                 wake
             }
-        post()
+        wakeOffice(post)
     }
 
     private fun run() {
@@ -122,11 +122,11 @@ internal class BackgroundPages(private val faces: SkiaFonts) : Closeable {
                             deliver(job, result)
                         } catch (error: LayoutException) {
                             if (error.kind != LayoutError.Cancelled)
-                                deliver(job, pages.unavailable(job.doc))
-                        } catch (_: Exception) {
+                                deliver(job, pages.unavailable(job.doc, Some(error)))
+                        } catch (error: Throwable) {
                             // Keep the window's worker available to the next document.
                             pages = WordLayout(owned)
-                            deliver(job, pages.unavailable(job.doc))
+                            deliver(job, pages.unavailable(job.doc, Some(error)))
                         }
                     }
                 }
@@ -137,7 +137,7 @@ internal class BackgroundPages(private val faces: SkiaFonts) : Closeable {
                     changed.broadcast()
                     wake
                 }
-            post()
+            wakeOffice(post)
         }
     }
 
@@ -335,7 +335,7 @@ internal class BackgroundPages(private val faces: SkiaFonts) : Closeable {
                 if (demand == None) return@withLock { -> Unit }
                 wake
             }
-        post()
+        wakeOffice(post)
     }
 
     private fun nextView(): ViewJob? = lock
@@ -381,7 +381,8 @@ internal class BackgroundPages(private val faces: SkiaFonts) : Closeable {
                         } catch (_: LayoutException) {
                             // A failed preview leaves the independent pager running.
                             completed(job, None)
-                        } catch (_: Exception) {
+                        } catch (error: Throwable) {
+                            error.printStackTrace()
                             pages = None
                             owner = None
                             completed(job, None)
@@ -395,7 +396,7 @@ internal class BackgroundPages(private val faces: SkiaFonts) : Closeable {
                     changed.broadcast()
                     wake
                 }
-            post()
+            wakeOffice(post)
         }
     }
 

@@ -1,6 +1,6 @@
 package scoop.office.app
 
-import scoop.office.format.inspectOfficeInput
+import scoop.office.format.*
 import scoop.document.editor.*
 import scoop.office.*
 import scoop.platform.fs.Path
@@ -16,27 +16,49 @@ internal fun readCollaboration(data: String, layout: LayoutEngine): WordEdits {
     return loaded
 }
 
-internal fun openOfficeDocument(path: Path, suffix: String, faces: SkiaFonts): OfficeResult {
+internal fun openOfficeDocument(path: Path, suffix: String, faces: SkiaFonts): OfficeResult !{} {
     val data = try {
         officeRead(path, officeImportLimit)
+    } catch (error: OfficeException) {
+        return OfficeResult.Rejected(error.kind)
     } catch (error: PlatformException) {
         return OfficeResult.ReadError(error.kind)
+    } catch (_: IllegalArgumentException) {
+        return OfficeResult.Rejected(OfficeFailure.LimitExceeded)
+    } catch (error: Throwable) {
+        error.printStackTrace()
+        return OfficeResult.Failed
     }
     return prepareOfficeFile(data, suffix, faces)
 }
 
 // OfficeIO creates the layout engine on its own thread and closes it before
 // publishing the result. Neither the live Studio nor its caches are shared.
-internal fun prepareOfficeFile(data: Array<Byte>, suffix: String, faces: SkiaFonts): OfficeResult {
+internal fun prepareOfficeFile(data: Array<Byte>, suffix: String, faces: SkiaFonts): OfficeResult
+    !{} = officeOperation { decodeOfficeFile(data, suffix, faces) }
+
+private fun decodeOfficeFile(data: Array<Byte>, suffix: String, faces: SkiaFonts): OfficeResult {
     val input = try {
         inspectOfficeInput(data, suffix)
-    } catch (_: Exception) {
+    } catch (_: IllegalArgumentException) {
         return OfficeResult.UnknownFormat
     }
+    try {
+        return loadOfficeInput(input, suffix, faces)
+    } catch (_: IllegalArgumentException) {
+        return OfficeResult.Rejected(OfficeFailure.Damaged)
+    } catch (_: DecodingException) {
+        return OfficeResult.Rejected(OfficeFailure.Damaged)
+    } catch (_: CharacterCodingException) {
+        return OfficeResult.Rejected(OfficeFailure.Damaged)
+    }
+}
+
+private fun loadOfficeInput(input: OfficeInput, suffix: String, faces: SkiaFonts): OfficeResult {
     if (input.format == collaborationSuffix)
         return engine(faces)
             .use { layout ->
-                OfficeResult.Collaboration(readCollaboration(String.fromUtf8(data), layout))
+                OfficeResult.Collaboration(readCollaboration(String.fromUtf8(input.bytes), layout))
             }
     val source = input.openWorkspace(suffix)
     val manuscript = when (source.model) {

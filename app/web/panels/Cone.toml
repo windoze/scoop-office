@@ -3,13 +3,16 @@ schema = 1
 [cone]
 group = "scoop"
 name = "office-panels"
-version = "0.8.0"
+version = "0.9.0"
 kind = "executable"
 supported-targets = ["wasm32-unknown-wasmgc"]
 
+[diagnostics]
+unhandled-throw = "error"
+
 [dependencies]
 "scoop:scoop.office.objects" = { path = "../scoop.office.objects", version = "0.2.0" }
-"scoop:scoop.office.editing" = { path = "../scoop.office.editing", version = "0.2.2" }
+"scoop:scoop.office.editing" = { path = "../scoop.office.editing", version = "0.2.3" }
 "scoop:scoop.office.xlsx" = { path = "../scoop.office.xlsx", version = "0.2.0" }
 "scoop:scoop.office.pptx" = { path = "../scoop.office.pptx", version = "0.2.2" }
 "scoop:scoop.document.editing" = { path = "../scoop.document.editing", version = "0.2.0" }

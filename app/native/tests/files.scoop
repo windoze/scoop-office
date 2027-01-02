@@ -1,5 +1,6 @@
 package scoop.office.app
 
+import scoop.compiler.includeBytes
 import scoop.office.format.inspectOfficeInput
 import scoop.office.format.officePayload
 import scoop.document.editor.*
@@ -11,6 +12,17 @@ import scoop.test.*
 
 @Test
 private class NativeFiles {
+    @Test
+    fun lossyObjectsAndMacrosNeverInheritTheOriginalSaveTarget() {
+        val bytes = includeBytes("word/fixtures/embedded.odt")
+        val input = inspectOfficeInput(bytes, "odt")
+        val opened = input.openWorkspace("odt")
+        assertEquals("odt", opened.copyFormat)
+        assertEquals(objectNotice, opened.copyNotice)
+        val plain = inspectOfficeInput(exportDocument(wordExample(true)), "docx")
+        assertEquals(macroNotice, plain.{macros: true}.openWorkspace("docx").copyNotice)
+    }
+
     @Test
     fun contentDeterminesTheParserAndMismatchesHaveNoOriginalWriteTarget() {
         val word = WordEdits(wordExample(true)).editor

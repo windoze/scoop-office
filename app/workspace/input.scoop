@@ -2,17 +2,24 @@ package scoop.office.app
 
 import scoop.office.*
 import scoop.office.docx.*
-import scoop.office.format.OfficeInput
+import scoop.office.format.*
 import scoop.text.*
 
 internal const val collaborationSuffix = "wordlite"
 
-// The binary DOC reader exposes unhandled drawing anchors as passive objects.
-// Saving them to DOC would flatten the placeholder into text.
-internal fun hasDrawingPlaceholder(doc: DocxDocument): Boolean {
+internal const val macroNotice = "此文件包含宏。编辑器不会运行或保存宏，已作为副本打开，请保留原文件。"
+
+internal const val objectNotice = "部分图形或嵌入对象只能显示占位符，已作为副本打开，请保留原文件。"
+
+// Binary DOC flattens unknown drawings. The ODT writer emits placeholder
+// text for all embedded objects, even when the source has a preview.
+internal fun hasLossyObjects(doc: DocxDocument, format: String): Boolean {
+    if (format != "odt" && format != "doc" && format != "wps") return false
     fun missing(p: DocxParagraph): Boolean {
-        for (run in p.runs)
-            if (run.embedded?.kind == Some("drawing")) return true
+        for (run in p.runs) {
+            val item = run.embedded ?: continue
+            if (format == "odt" || item.kind == "drawing") return true
+        }
         return false
     }
     for (block in doc.blocks) {
@@ -31,9 +38,17 @@ internal fun hasDrawingPlaceholder(doc: DocxDocument): Boolean {
 }
 
 internal fun OfficeInput.openWorkspace(hint: String): WorkspaceFile {
-    val file = readWorkspace(bytes, format)
-    return if (format == hint.lowercaseAscii())
+    val file = officeCodec { readWorkspace(bytes, format) }
+    val ext = officeDocumentFormat(format)
+    val notice = if (macros)
+        macroNotice
+    else
+        when (file.model) {
+            case Document(val doc) -> if (hasLossyObjects(doc, ext)) objectNotice else ""
+            case _ -> ""
+        }
+    return if (format == hint.lowercaseAscii() && notice == "")
         file
     else
-        file.{copyFormat: officeDocumentFormat(format)}
+        file.{copyFormat: ext, copyNotice: notice}
 }

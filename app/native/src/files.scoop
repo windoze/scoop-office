@@ -1,17 +1,56 @@
 package scoop.office.app
 
-import scoop.document.editor.*
-import scoop.office.*
 import scoop.platform.concurrent.Thread
 import scoop.platform.fs.*
-import scoop.platform.system.PlatformErrorKind
-import scoop.text.*
+import scoop.office.format.*
+import scoop.platform.io.readFully
+import scoop.platform.memory.NativeByteBuffer
+
+internal val browserCapture = false
+
+@Extern(name = "office_capture_png")
+private fun capturePng(bytes: Ptr<Byte>, capacity: Int): Int !{}
+
+private fun capturedBytes(bytes: Array<Byte>): Int {
+    @Unsafe {
+        return bytes
+            .withDataPointer { p, _ ->
+                @Unsafe {
+                    return@withDataPointer capturePng(p, 16777216)
+                }
+            }
+    }
+}
+
+internal fun captureImage(): Array<Byte> {
+    val bytes = Array<Byte>(16777216L) { _ -> 0.toByte() }
+    val count = capturedBytes(bytes)
+    if (count < 1 || count > 16777216) throw IllegalArgumentException(Some("未获取截图"))
+    return officeDropImage(Array<Byte>(count.toLong()) { i -> bytes[i] })
+}
 
 internal fun officeRead(path: Path, limit: Long): Array<Byte> {
-    if (path.metadata().size > limit) throw IllegalArgumentException(Some("file too large"))
-    val data = path.readAllBytes()
-    if (data.size > limit) throw IllegalArgumentException(Some("file too large"))
-    return data
+    // Reject devices and pipes before opening. Allocate from the opened
+    // file's size, so an appending writer cannot bypass the input budget.
+    if (path.metadata().kind != FileKind.Regular)
+        throw OfficeException(OfficeFailure.Unsupported, "Expected a regular file")
+    return File
+        .open(path)
+        .use { file ->
+            val before = file.metadata()
+            if (before.kind != FileKind.Regular || before.size < 0L)
+                throw OfficeException(OfficeFailure.Unsupported, "Expected a regular file")
+            if (before.size > limit) throw IllegalArgumentException(Some("file too large"))
+            NativeByteBuffer
+                .allocate(before.size)
+                .use { buffer ->
+                    file.readFully(buffer)
+                    val after = file.metadata()
+                    if (after.size != before.size || after.modifiedAt != before.modifiedAt)
+                        throw OfficeException(OfficeFailure.Damaged, "File changed while reading")
+                    buffer.readBytes(before.size)
+                }
+        }
 }
 
 /** The worker owns its entire result until join. UI resources never cross this boundary. */
@@ -25,14 +64,9 @@ internal class OfficeIO(
     val ready: Boolean get() = finished.load()
     private val worker = Thread
         .start {
-            try {
-                value = run()
-            } catch (_: Throwable) {
-                value = OfficeResult.Failed
-            } finally {
-                finished.store(true)
-                wake()
-            }
+            value = officeOperation(run)
+            finished.store(true)
+            wakeOffice(wake)
         }
     fun join(): OfficeResult {
         worker.join()

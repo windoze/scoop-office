@@ -34,7 +34,7 @@ private fun reply(error: Int, text: String) {
     }
 }
 
-private fun dispatch(kind: Int): Int {
+private fun dispatch(kind: Int): Int !{} {
     try {
         val data = request()
         val result = when (kind) {
@@ -45,10 +45,19 @@ private fun dispatch(kind: Int): Int {
         reply(0, Json.stringify(result))
     } catch (e: Exception) {
         reply(1, e.message ?: "无法执行此编辑操作")
+    } catch (error: Throwable) {
+        error.printStackTrace()
+        reply(1, "无法执行此编辑操作")
     }
     return 1
 }
 
-fun main() {
-    mountOffice(true, { kind -> dispatch(kind) }, {})
+fun main(): Int !{} {
+    try {
+        mountOffice(true, { kind -> dispatch(kind) }, {})
+        return 0
+    } catch (error: Throwable) {
+        error.printStackTrace()
+        return 1
+    }
 }

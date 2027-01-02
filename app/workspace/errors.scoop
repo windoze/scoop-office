@@ -1,0 +1,23 @@
+package scoop.office.app
+
+import scoop.office.format.*
+import scoop.text.layout.LayoutError
+
+// File content and low-level errors can contain paths, XML and private text.
+// Keep diagnostic detail out of messages sent across the browser bridge.
+internal fun officeProblem(kind: OfficeFailure): String !{} = when (kind) {
+    case Damaged -> "文件损坏或内容不完整，请重新获取文件或恢复备份。"
+    case Encrypted -> "文件已加密，请先在原应用中解除密码保护。"
+    case Unsupported -> "文件使用了暂不支持的功能，请在原应用中简化内容或另存为其他格式。"
+    case LimitExceeded -> "文件过大或解压后超出处理限制，请拆分文件。单个输入文件上限为 128 MiB。"
+    case Internal -> "处理文档时发生内部错误，请保留原件并尝试其他格式。"
+}
+
+internal fun layoutProblem(kind: LayoutError): String !{} = when (kind) {
+    case Cancelled -> "排版已取消。"
+    case LimitExceeded -> "页面或内容超出排版限制，请简化文档。"
+    case Unsupported -> "文档使用了暂不支持的排版功能。"
+    case FontMismatch -> "文档字体与排版环境不匹配。"
+    case MissingGlyph -> "当前字体无法显示文档中的部分字符。"
+    case BackendFailure -> "排版引擎无法显示文档内容。"
+}

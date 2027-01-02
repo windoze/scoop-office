@@ -10,7 +10,8 @@ internal struct WorkspaceFile(
     val model: OfficeFile,
     val position: OfficePosition? = None,
     val archive: WorkspaceHistory? = None,
-    val copyFormat: String = ""
+    val copyFormat: String = "",
+    val copyNotice: String = ""
 )
 
 internal class WorkspaceHistory(val line: SnapshotHistory<WorkspaceFrame>, var name: String)
@@ -234,7 +235,7 @@ internal fun readWorkspace(data: Array<Byte>, ext: String): WorkspaceFile {
     val position = readPosition(state, ext, page)
     val model = WorkspaceFrame(position, Some(file)).open(ext)
     if (version == 1L) return WorkspaceFile(model, Some(position))
-    val index = state["frames"]!!
+    val index = state["frames"] ?: throw IllegalArgumentException(Some("missing revision list"))
     val name = state.aiString("name")
     checkWorkspace(name.trim() != "" && index.size > 0L && index.size <= maxWorkspaceFrames)
     checkWorkspace(archive.contentType(historyPart) == historyType)

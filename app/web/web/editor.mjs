@@ -1,6 +1,6 @@
 import { commandHint } from "./shortcuts.mjs";
 import { fileTarget, destination, deliver } from "./file-access.mjs";
-import { showWordForm } from "./word-forms.mjs";
+import { showWordForm, captureFrame } from "./word-forms.mjs";
 import { showContextMenu, watchMenuScroll } from "./context-menu.mjs";
 import { clipboardAction } from "./clipboard.mjs";
 import { fontPicker, syncFont } from "./type-controls.mjs";
@@ -131,6 +131,7 @@ const home = createHome({ workspace, focus:focusEditor, status, notify, onOpen:o
 });
 const printDocument = createPrinter({ workspace, notify, enabled: () => !!state && !fileBusy && !composing && !stopped });
 call("state").then(async result => {
+  await loadWordTools();
   apply(result, true);
   $("loading").hidden = true;
   document.querySelector("header").inert = false;
@@ -1187,12 +1188,12 @@ document.addEventListener("keydown", event => {
   event.preventDefault();
 });
 const ribbons = {
-  开始: "粘贴 剪切 复制 | 字体 字号 字号+ 字号− | 加粗 斜体 下划线 删除线 高亮 字色 自动色 | 样式 | 居左 居中 居右 两端 | 项目符号 编号 行距 段距 | 缩进− 缩进+ | 全选",
+  开始: "粘贴 剪切 复制 | 字体 字号 字号+ 字号− | 加粗 斜体 下划线 删除线 高亮 字色 自动色 | 样式 | 居左 居中 居右 两端 段落设置 | 项目符号 编号 行距 段距 | 缩进− 缩进+ | 全选",
   样式: "管理样式 样式 | 标题 正文 | 格式刷 应用格式 清除格式 | 编号模板 多级编号 升级 降级 重新编号 继续编号 自定编号 | 上标 下标",
-  段落: "居左 居中 居右 两端 分散 | 项目符号 编号 | 缩进− 缩进+ | 行距 单倍行距 1.5倍行距 双倍行距 段前距 段距",
-  插入: "图片 裁剪图片 重置裁剪 移除图片 题注 | 插入表格 表格 表头 上方插行 下方插行 删除行 左侧插列 右侧插列 删除列 删除表格 | 组件 公式 编辑公式 | 文本框 锚定框 目录 更新目录 | 脚注 尾注 链接 移除链接 书签 | 分页符 分栏符 软回车 制表符 特殊符号 | 上标 下标",
+  段落: "段落设置 复制段落格式 应用段落格式 清除段落格式 | 居左 居中 居右 两端 分散 | 项目符号 编号 | 缩进− 缩进+ | 行距 单倍行距 1.5倍行距 双倍行距 段前距 段距",
+  插入: "图片 屏幕截图 嵌入对象 提取附件 裁剪图片 重置裁剪 移除图片 题注 | 插入表格 表格 表头 上方插行 下方插行 删除行 左侧插列 右侧插列 删除列 删除表格 | 组件 公式 编辑公式 | 文本框 锚定框 目录 更新目录 | 脚注 尾注 链接 移除链接 书签 | 分页符 分栏符 软回车 制表符 特殊符号 | 上标 下标",
   布局: "单栏 双栏 | 横向 纵向 竖排 横排 窄边距 常规 | 页眉 页脚 | 段中不分 与下段同页",
-  审阅: "批注 下一批注 回复批注 解决批注 删除批注 | 设置作者 字数统计",
+  审阅: "比较文档 批注 下一批注 回复批注 解决批注 删除批注 | 设置作者 字数统计",
   修订: "修订 | 上一修订 下一修订 | 接受 拒绝 全部接受 全部拒绝",
   校对: "检查文档 | 上个问题 下个问题 | 其他建议 应用建议 | 忽略 加入词典 清除标记",
   公式: "公式 编辑公式 | 上标 下标",
@@ -1240,14 +1241,68 @@ async function action(name) {
     if (workspace.current === "text" && !home.visible) focusEditor();
     return;
   }
-  if (name === "管理样式" || name === "编号模板") {
+  if (name === "屏幕截图" || name === "嵌入对象" || name === "提取附件") {
+    if (!state || fileBusy || reading) return;
+    const owner = state;
+    try {
+      if (name === "提取附件") {
+        const result = await call("extract");
+        const url = URL.createObjectURL(new Blob([result.bytes],{type:"application/octet-stream"}));
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = result.source;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 30000);
+        return;
+      }
+      const capture = name === "屏幕截图";
+      const file = capture ? await captureFrame() : await new Promise(resolve => {
+        const input = document.createElement("input");
+        input.type = "file";
+        input.accept = ".docx,.xlsx,.pptx,.odt,.ods,.odp,.pdf,.csv,.txt";
+        input.onchange = () => resolve(input.files[0]);
+        input.oncancel = () => resolve(null);
+        input.click();
+      });
+      if (!file) return;
+      if (!capture && file.size > 8*1024*1024) throw Error("请选择 8 MiB 以内的附件");
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (reading || fileBusy || state !== owner || workspace.current !== "text") throw Error("编辑位置已变化，请重新插入");
+      await edit(capture ? "image" : "attach", file.name, [current], bytes);
+    } catch (error) { if (error.name !== "AbortError") notify(error.message); }
+    finally { focusEditor(); }
+    return;
+  }
+  if (name === "比较文档") {
+    if (!state || fileBusy || reading) return;
+    const owner = state;
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = ".docx,.odt,.doc,.wps";
+    input.onchange = async () => {
+      const file = input.files[0];
+      if (!file) return;
+      try {
+        if (file.size > 64 * 1024 * 1024) throw Error("比较文档不能超过 64 MiB");
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        if (reading || fileBusy || state !== owner || workspace.current !== "text") throw Error("请重新选择要比较的文档");
+        await call("compare", file.name.split(".").pop().toLowerCase(), [], bytes);
+        await action("比较文本");
+      } catch (error) { notify(error.message); }
+      finally { await call("compare").catch(error => notify(error.message)); }
+    };
+    input.click();
+    return;
+  }
+  if (formNames.has(name)) {
     if (!state || fileBusy || reading) return;
     const { generation, position } = state;
     try {
       await showWordForm(name,
-        async selected => JSON.parse((await call("promptValue", name, [], selected)).source),
+        async selected => JSON.parse((await call("promptValue", name, [0, Date.now() - new Date().getTimezoneOffset() * 60000], selected)).source),
         async data => {
           if (reading || fileBusy || workspace.current !== "text") throw Error("文档暂时无法编辑");
+          data.localMillis = Date.now() - new Date().getTimezoneOffset() * 60000;
           const next = await call("command", name, [current, generation, position[0], position[2]], JSON.stringify(data));
           apply(next);
         });
@@ -1364,13 +1419,22 @@ function updateControls() {
     if (select.value !== size) select.value = size;
   }
 }
-for (const title of Object.keys(ribbons)) {
+const formNames = new Set(["管理样式", "编号模板", "段落设置"]);
+async function loadWordTools() {
+  const groups = JSON.parse((await call("promptValue", "word.commands")).source);
+  for (const [title, ...names] of groups) {
+    ribbons[title] = (ribbons[title] ? ribbons[title] + " | " : "") + names.join(" ");
+    for (const name of names) formNames.add(name);
+  }
+  ribbons.开始 += " | 文本效果 字体修饰 中文字号 更改大小写 样式库 显示编辑标记 边框和底纹";
+  for (const title of Object.keys(ribbons)) {
   const item = document.createElement("button");
   item.textContent = title;
   item.onclick = () => tab(title);
   $("tabs").append(item);
+  }
+  tab("开始");
 }
-tab("开始");
 $("mode").onclick = () => {
   bandInput?.blur();
   stopDrag();
@@ -1449,7 +1513,7 @@ async function replaceDocument(kind, file, ext = "", handle, data = "") {
     if (next.source === "partial") {
       handle = undefined;
       if (!$("name").value.endsWith(" - 副本")) $("name").value += " - 副本";
-      notify("部分旧版图形只能显示占位符，已作为副本打开，请保留原文件。");
+      notify("部分图形或嵌入对象只能显示占位符，已作为副本打开，请保留原文件。");
     }
     workspace.bindWordFile(fileTarget(handle, file, ext));
     apply(next, true);
@@ -1470,12 +1534,14 @@ async function openFile(file, handle) {
   const dot = file.name.lastIndexOf(".");
   const hint = dot < 0 ? "" : file.name.slice(dot + 1).toLowerCase();
   // Determine the destination before asking to replace any unsaved editor.
-  let data, ext;
+  let data, ext, notice;
   fileBusy = true;
   status();
   try {
     data = new Uint8Array(await file.arrayBuffer());
-    ext = (await call("inspect", hint, [], data)).source;
+    const info = await call("inspect", hint, [], data);
+    ext = info.source;
+    notice = info.message;
     if (!familyOf(ext)) throw new Error("unknown format");
   } catch {
     notify("无法确定文件的实际格式。请检查文件是否完整，或用原应用另存为支持的格式。");
@@ -1485,7 +1551,7 @@ async function openFile(file, handle) {
     status();
   }
   const family = familyOf(ext);
-  const copy = ext !== hint && !(hint === "json" && ext === "wordlite");
+  const copy = !!notice || (ext !== hint && !(hint === "json" && ext === "wordlite"));
   if (copy) {
     const base = dot > 0 ? file.name.slice(0, dot) : file.name;
     file = { name: base + (documentFormat(ext) === ext ? " - 副本." : ".") + ext, size: file.size };
@@ -1495,7 +1561,7 @@ async function openFile(file, handle) {
   const opened = family === "text"
     ? await replaceDocument(ext === "wordlite" ? "load" : "open", file, ext, handle, data)
     : await workspace.open(family, file, ext, handle, data);
-  if (opened && copy) notify("文件内容为 " + ext.toUpperCase() + "，已作为副本打开");
+  if (opened && copy) notify(notice || "文件内容为 " + ext.toUpperCase() + "，已作为副本打开");
   return opened;
 }
 function saveCurrent(as) {

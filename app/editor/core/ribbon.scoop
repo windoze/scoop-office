@@ -15,6 +15,7 @@ internal fun commandHint(title: String): String {
     val mac = operatingSystem == OperatingSystem.Darwin
     val shifted = if (mac) "⇧⌘" else "Ctrl+Shift+"
     val primary = if (mac) "⌘" else "Ctrl+"
+    if (title == "¶") return "显示/隐藏编辑标记   " + shifted + "8"
     val key = when (title) {
         case "首页" -> shifted + "H"
         case "新建" -> primary + "N"
@@ -235,6 +236,8 @@ private fun glyph(c: Canvas, studio: Studio, b: BarItem, color: Color, icons: Of
                 Paint(if (!b.enabled) barMute else if (b.value == "") color else shade(b.value))
             )
         caretDown(c, r.x + r.width - 9.0, y, color)
+    } else if (t == "¶") {
+        boxLabel(c, studio, r, t, 16.0, color, true)
     } else if (b.tab < 0L && compact(t)) {
         icons.draw(c, t, x, y, 16.0, color, if (t == "加粗") 2.85 else 1.95)
         if (t == "高亮") c.drawRect(Rect(x - 7.0, y + 8.0, 14.0, 2.0), Paint(Color(0.95, 0.68, 0.08)))
@@ -346,7 +349,7 @@ internal class OfficeBand(val width: Double, val accent: Color, val soft: Color)
             case "colors" -> 37.0
             case "tint" -> 37.0
             else ->
-                if (compact(title))
+                if (compact(title) || title == "¶")
                     26.0
                 else
                     (if (lucidePath(title) != "") 30.0 else 14.0) + cells(title) * 12.5

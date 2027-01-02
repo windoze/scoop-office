@@ -12,8 +12,16 @@
   <link rel="stylesheet" href="./assistant.css">
   <link rel="stylesheet" href="./collaboration.css">
   <script type="module" src="./editor.mjs"></script>
+  <link rel="stylesheet" href="./loading.css">
 </head>
 <body data-family="text">
+  <output id="loading" role="status">
+    <img src="./mark.svg" width="56" height="56" alt="">
+    <strong>正在准备 Scoop Office…</strong>
+    <progress max="1" aria-label="编辑器资源下载进度"></progress>
+    <small>首次加载需要下载编辑器和字体</small>
+    <button type="button" hidden>重新加载</button>
+  </output>
   <section id="home" aria-label="Scoop Office 起始页" tabindex="-1">
     <div class="mast">
       <div class="home-width">
@@ -130,7 +138,6 @@
     <button type="button" id="reopen-nav" data-icon="side" aria-controls="document-nav" aria-label="打开导航窗格"></button>
     <div id="viewport" tabindex="0" aria-label="文档视图">
       <div id="paper"></div>
-      <div id="loading" role="status"><div class="spin"></div>正在准备文档和中文字体…</div>
     </div>
     <div id="ai-point" hidden>
       <button id="ai-bind" class="primary" data-icon="批注">问 AI</button>

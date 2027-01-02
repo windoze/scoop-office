@@ -46,11 +46,25 @@ async function manuscript(page, url) {
     await file.delete();
     return doc;
   }
-  return { tab, act, saved, select };
+  return { tab, act, saved, select, button };
 }
 
 export async function wordRibbon(page, url) {
-  const { tab, act, saved, select } = await manuscript(page, url);
+  const { tab, act, saved, select, button } = await manuscript(page, url);
+  const marks = button("显示/隐藏编辑标记");
+  assert.equal(await marks.innerText(), "¶");
+  await marks.click();
+  await page.locator('#ribbon [data-command="显示/隐藏编辑标记"][aria-pressed="true"]').waitFor();
+  await tab("段落");
+  assert.equal(await marks.getAttribute("aria-pressed"), "true");
+  await page.locator("#ime").focus();
+  await page.keyboard.press("Control+Shift+8");
+  await page.locator('#ribbon [data-command="显示/隐藏编辑标记"][aria-pressed="false"]').waitFor();
+  assert(await page.locator("#panel-undo").isDisabled());
+  await tab("插入");
+  assert.equal(await button("编辑 SmartArt").count(), 1);
+  assert.equal(await button("SmartArt").count(), 1);
+  await tab("开始");
   await page.locator("#ime").focus();
   const text = "河岸观察";
   await page.keyboard.insertText(text);

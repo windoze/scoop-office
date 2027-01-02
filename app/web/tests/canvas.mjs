@@ -11,10 +11,29 @@ const list = depth => readFile(new URL(
 export async function canvasEditor(page, home, runtime) {
   const loaded = [];
   page.on("request", request => loaded.push(new URL(request.url()).pathname));
-  await page.goto(home + "?app=sheet");
+  // Hold the larger binary while fonts arrive. The visible progress must
+  // reflect an incomplete transfer, including on a server without a length.
+  const pattern = "**/office.web/app.wasm";
+  let resume;
+  const gate = new Promise(resolve => { resume = resolve; });
+  await page.route(pattern, async route => {
+    await gate;
+    await route.continue();
+  }, { times:1 });
+  try {
+    await page.goto(home + "?app=sheet", { waitUntil:"domcontentloaded" });
+    await page.waitForFunction(() => {
+      const meter = document.querySelector("#loading progress");
+      return meter?.value > 0 && meter.value < 1 && !meter.closest("output").hidden;
+    }, null, { timeout:30000 });
+    assert.match(await page.locator("#loading small").innerText(), /MiB.*%/);
+  } finally {
+    resume();
+  }
   await page.waitForFunction(() => document.querySelector("output")?.hidden, null, {timeout:60000});
   assert.equal(await page.locator("canvas").count(), 1);
-  assert(loaded.some(path => path.endsWith("/office.web/app.wasm")));
+  for (const binary of ["app.wasm", "native.wasm"])
+    assert.equal(loaded.filter(path => path.endsWith("/office.web/" + binary)).length, 1);
   assert(!loaded.some(path => /\/(engine|panels)\.web\//.test(path)));
 
   const url = home + "?embedding";

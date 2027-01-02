@@ -1,3 +1,4 @@
+import { loadingScreen } from "./loading.mjs";
 import { commandHint } from "./shortcuts.mjs";
 import { fileTarget, destination, deliver } from "./file-access.mjs";
 import { showWordForm, captureFrame } from "./word-forms.mjs";
@@ -26,7 +27,8 @@ let wordLiteFile = false;
 let state, changed = false, reading = false, current = 0, scale = 1;
 let fit = small.matches, timer, fileBusy = false, composing = false;
 let stopped = false;
-const session = new Session({ progress, complete, ink, fail, warn: notify,
+const loading = loadingScreen($("loading"));
+const session = new Session({ onLoad:loading.update, progress, complete, ink, fail, warn: notify,
   presenceChanged: () => { if (state && !stopped) refreshGeometry(); },
   readingPoint: () => {
     if (!state || workspace.current !== "text" || !viewport.clientHeight) return;
@@ -49,8 +51,7 @@ function fail(error) {
   stopped = true;
   assistant.release(true);
   $("status").textContent = "加载失败";
-  $("loading").hidden = false;
-  $("loading").textContent = "请使用支持 WebAssembly GC 的新版浏览器，检查网络并刷新。";
+  loading.fail("请使用支持 WebAssembly GC 的新版浏览器，并检查网络连接。");
   notify(error);
 }
 const workspace = createWorkspace({
@@ -1164,6 +1165,11 @@ document.addEventListener("keydown", event => {
     return;
   }
   if (event.target !== ime && event.target !== viewport) return;
+  if (mod && event.shiftKey && !event.altKey && (event.code === "Digit8" || key === "8" || key === "*")) {
+    event.preventDefault();
+    if (!event.repeat && !event.isComposing) command("显示/隐藏编辑标记");
+    return;
+  }
   if(mod&&["=","+","-","0"].includes(key)){
     event.preventDefault();
     zoom(key==="0"?1:scale+(key==="-"?-.1:.1));return;
@@ -1188,9 +1194,9 @@ document.addEventListener("keydown", event => {
   event.preventDefault();
 });
 const ribbons = {
-  开始: "粘贴 剪切 复制 | 字体 字号 字号+ 字号− | 加粗 斜体 下划线 删除线 高亮 字色 自动色 | 样式 | 居左 居中 居右 两端 段落设置 | 项目符号 编号 行距 段距 | 缩进− 缩进+ | 全选",
+  开始: "粘贴 剪切 复制 | 字体 字号 字号+ 字号− | 加粗 斜体 下划线 删除线 高亮 字色 自动色 | 样式 | 显示/隐藏编辑标记 居左 居中 居右 两端 段落设置 | 项目符号 编号 行距 段距 | 缩进− 缩进+ | 全选",
   样式: "管理样式 样式 | 标题 正文 | 格式刷 应用格式 清除格式 | 编号模板 多级编号 升级 降级 重新编号 继续编号 自定编号 | 上标 下标",
-  段落: "段落设置 复制段落格式 应用段落格式 清除段落格式 | 居左 居中 居右 两端 分散 | 项目符号 编号 | 缩进− 缩进+ | 行距 单倍行距 1.5倍行距 双倍行距 段前距 段距",
+  段落: "显示/隐藏编辑标记 段落设置 复制段落格式 应用段落格式 清除段落格式 | 居左 居中 居右 两端 分散 | 项目符号 编号 | 缩进− 缩进+ | 行距 单倍行距 1.5倍行距 双倍行距 段前距 段距",
   插入: "图片 屏幕截图 嵌入对象 提取附件 裁剪图片 重置裁剪 移除图片 题注 | 插入表格 表格 表头 上方插行 下方插行 删除行 左侧插列 右侧插列 删除列 删除表格 | 组件 公式 编辑公式 | 文本框 锚定框 目录 更新目录 | 脚注 尾注 链接 移除链接 书签 | 分页符 分栏符 软回车 制表符 特殊符号 | 上标 下标",
   布局: "单栏 双栏 | 横向 纵向 竖排 横排 窄边距 常规 | 页眉 页脚 | 段中不分 与下段同页",
   审阅: "比较文档 批注 下一批注 回复批注 解决批注 删除批注 | 设置作者 字数统计",
@@ -1333,7 +1339,13 @@ function tab(title) {
   for (const item of $("tabs").children) item.classList.toggle("active", item.textContent === title);
   const tools = $("ribbon");
   tools.replaceChildren();
-  for (const name of ribbons[title].split(" ")) {
+  const items = ribbons[title].split(" ").filter(Boolean);
+  const extra = extraTools.get(title);
+  if (extra?.length) {
+    if (items.length) items.push("|");
+    items.push(...extra);
+  }
+  for (const name of items) {
     if (name === "|") {
       const sep = document.createElement("span");
       sep.className = "sep";
@@ -1385,6 +1397,11 @@ function tab(title) {
       button.dataset.command = name;
       if (!iconsOnly.includes(name)) button.textContent = name;
       decorate(button, name === "图片" ? "image" : name);
+      if (name === "显示/隐藏编辑标记") {
+        button.textContent = "¶";
+        button.setAttribute("aria-label", name);
+        button.classList.add("letter");
+      }
       commandHint(button, name);
       button.onclick = () => action(name);
       tools.append(button);
@@ -1395,7 +1412,7 @@ function tab(title) {
 }
 function updateControls() {
   if (!state) return;
-  const active = { 加粗: state.bold, 斜体: state.italic, 下划线: state.flags & 8,
+  const active = { "显示/隐藏编辑标记": state.showAllMarks, 加粗: state.bold, 斜体: state.italic, 下划线: state.flags & 8,
     上标: state.superscript, 下标: state.subscript,
     删除线: state.flags & 16, 高亮: state.flags & 32, 修订: state.tracking };
   for (const button of $("ribbon").querySelectorAll("button")) {
@@ -1419,11 +1436,14 @@ function updateControls() {
     if (select.value !== size) select.value = size;
   }
 }
+// Keep command names intact, including spaces in labels such as 编辑 SmartArt.
+const extraTools = new Map();
 const formNames = new Set(["管理样式", "编号模板", "段落设置"]);
 async function loadWordTools() {
   const groups = JSON.parse((await call("promptValue", "word.commands")).source);
   for (const [title, ...names] of groups) {
-    ribbons[title] = (ribbons[title] ? ribbons[title] + " | " : "") + names.join(" ");
+    ribbons[title] ??= "";
+    extraTools.set(title, [...(extraTools.get(title) ?? []), ...names]);
     for (const name of names) formNames.add(name);
   }
   ribbons.开始 += " | 文本效果 字体修饰 中文字号 更改大小写 样式库 显示编辑标记 边框和底纹";

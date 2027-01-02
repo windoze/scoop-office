@@ -4,7 +4,7 @@ const bindings = {
   起始页:"Shift+H", 导航窗格:"Shift+L", "AI 助手":"Shift+A", 协作:"Shift+K", 查找:"F",
   撤销:"Z", 重做:mac ? "Shift+Z" : "Y", 剪切:"X", 复制:"C", 粘贴:"V",
   加粗:"B", 斜体:"I", 下划线:"U", 全选:"A", 修订:"Shift+E", 链接:"K",
-  批注:"Alt+M", 分页符:"Enter",
+  "显示/隐藏编辑标记":"Shift+8", 批注:"Alt+M", 分页符:"Enter",
 };
 
 // Context labels can differ from ribbon labels and from one editor to the next.

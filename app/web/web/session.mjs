@@ -1,3 +1,4 @@
+import { loadAssets } from "./loading.mjs";
 // The editor never runs the pager or rasterizer. A foreground layout worker
 // answers viewport requests while a separate worker runs the forward pager.
 // Only accepted commands are replayed. No Wasm pointer or font handle crosses
@@ -56,26 +57,8 @@ const spawn = name => new Worker(new URL("./worker.mjs", import.meta.url), { typ
 
 // Each Wasm instance owns a private heap. Fetch the large immutable inputs
 // once per tab. Blob clones can share their backing store without SAB/COOP.
-async function loadAssets() {
-  const names = ["app.wasm", "native.wasm", "resources.json", "NotoSansCJKsc-Regular.otf", "DejaVuSans.ttf", "DejaVuSerif.ttf", "DejaVuSansMono.ttf"];
-  return new Map(await Promise.all(names.map(async name => {
-    const url = new URL("./engine.web/" + name, import.meta.url);
-    for (const cache of ["default", "no-store"]) {
-      try {
-        const response = await fetch(url, { cache });
-        if (!response.ok) throw new Error("HTTP " + response.status);
-        const blob = await response.blob();
-        if (!blob.size) throw new Error("空文件");
-        return [url.href, blob];
-      } catch (error) {
-        if (cache === "no-store") throw new Error("资源加载失败 " + name + " " + error.message);
-      }
-    }
-  })));
-}
-
 export class Session {
-  constructor({ progress, complete, fail, warn, ink, readingPoint, presenceChanged, create = spawn }) {
+  constructor({ onLoad, progress, complete, fail, warn, ink, readingPoint, presenceChanged, create = spawn }) {
     this.version = 0;
     this.finished = false;
     this.queue = Promise.resolve();
@@ -94,7 +77,7 @@ export class Session {
     this.editor = channel("word-edit");
     this.view = channel("word-viewport");
     this.pager = channel("word-pagination");
-    if (create === spawn) loadAssets().then(assets => {
+    if (create === spawn) loadAssets("engine.web", onLoad).then(assets => {
       if (!this.closed) for (const channel of [this.editor, this.view, this.pager])
         channel.worker.postMessage({ assets });
     }).catch(error => {

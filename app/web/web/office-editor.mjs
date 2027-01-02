@@ -191,6 +191,7 @@ export async function mountOffice(canvas, options = {}) {
   if (options.onChange) subscribe(options.onChange);
   try {
     app = await mount({
+      assets: options.assets, locateFile: options.locateFile,
       canvas, renderer: options.renderer ?? "auto",
       write(fd, bytes) { (fd === 1 ? console.log : console.error)(decoder.decode(bytes)); },
     });

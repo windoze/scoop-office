@@ -318,6 +318,27 @@ def compile_office(work, bundle, offline):
     notices(work, bundle, sdk, dependencies)
 
 
+def connect_assets(entry):
+    """Give the generated host a per-instance resource map. Keep the SDK fallback."""
+    source = entry.read_text()
+    if "function applicationBytes(url, assets)" in source:
+        return
+    for before, after in (
+        ("function applicationBytes(url) {", "function applicationBytes(url, assets) {\n"
+         "    if (assets?.has(url.href)) return assets.get(url.href).arrayBuffer();"),
+        ("function loadResources()", "function loadResources(assets)"),
+        ('"./resources.json", import.meta.url))', '"./resources.json", import.meta.url), assets)'),
+        ("await applicationBytes(url)", "await applicationBytes(url, assets)"),
+        ('"./app.wasm", import.meta.url))', '"./app.wasm", import.meta.url), options.assets)'),
+        ("loadResources().then", "loadResources(options.assets).then"),
+        ("createNative({ scoopResources,", "createNative({ locateFile: options.locateFile, scoopResources,"),
+    ):
+        if source.count(before) != 1:
+            raise RuntimeError(f"Unexpected Wasm host loader in {entry}: {before}")
+        source = source.replace(before, after)
+    entry.write_text(source)
+
+
 def stage(site, bundle):
     glyphs = json.loads((HERE.parent / "assets/lucide.json").read_text("utf-8"))
     shapes = json.dumps({**glyphs["paths"], **glyphs["extra"]}, ensure_ascii=False)
@@ -326,6 +347,19 @@ def stage(site, bundle):
         if path.suffix in (".mjs", ".css", ".svg"):
             shutil.copyfile(path, bundle / path.name)
     shutil.copyfile(HERE / "web/compat.html", bundle / "compat.html")
+    shared = ROOT / "examples/web-word-lite"
+    shutil.copyfile(shared / "web/loading.css", bundle / "loading.css")
+    connect_assets(bundle / "office.web/app.mjs")
+    connect_assets(bundle / "panels.web/app.mjs")
+    sizes = {}
+    for folder in ("engine.web", "office.web", "panels.web"):
+        directory = bundle / folder
+        names = ["app.wasm", "native.wasm", "resources.json", *json.loads((directory / "resources.json").read_text())]
+        sizes[folder] = {name: (directory / name).stat().st_size for name in names}
+    loader = (shared / "web/loading.mjs").read_text()
+    if "/*sizes*/{}" not in loader:
+        raise RuntimeError("Missing loading manifest placeholder")
+    (bundle / "loading.mjs").write_text(loader.replace("/*sizes*/{}", json.dumps(sizes)))
     release = "releases/" + release_id(bundle)
     html = (HERE / "web/index.html").read_text()
     (site / "releases").mkdir(parents=True)
